@@ -1,21 +1,27 @@
 #ifndef FW_PATCH_H
 #define FW_PATCH_H
-// The milestone-1 patch, wired in code:
+// The hard-wired patch (milestones 1-2):
 //
 //   KEYBOARD.pitch -> VCO.pitch, VCF.pitch (keytrack)
 //   VCO.saw/pulse/tri + NOISE.white -> MIXER -> VCF.in
 //   KEYBOARD.gate/trig -> FILTER ENV, AMP ENV
 //   FILTER ENV -> VCF.cv        AMP ENV -> VCA.cv
-//   VCF.lp -> VCA -> OUTPUT (mono, normalled to both sides)
+//   VCF.lp -> VCA -> MIX.synth
+//   TEST CLOCK.trig/accent -> KICK.trig/accent (plus manual hits from the UI)
+//   KICK -> MIX.kick
+//   MIX -> OUTPUT (mono, normalled to both sides)
 //
 // All modules live inside this struct: no allocation anywhere.
 
 #include "dsp/adsr.h"
 #include "dsp/keyboard.h"
+#include "dsp/kick.h"
+#include "dsp/mixbus.h"
 #include "dsp/mixer.h"
 #include "dsp/noise.h"
 #include "dsp/output.h"
 #include "dsp/rack.h"
+#include "dsp/tempclock.h"
 #include "dsp/vca.h"
 #include "dsp/vcf.h"
 #include "dsp/vco.h"
@@ -29,6 +35,9 @@ typedef struct {
     FwAdsr fenv, aenv;
     FwVcf vcf;
     FwVca vca;
+    FwTempClock clock;
+    FwKick kick;
+    FwMixBus bus;
     FwOutput out;
     FwRack rack;
 } FwPatch;

@@ -1,7 +1,7 @@
-// Fernwire app: window, knob panels, computer-keyboard piano, record button,
-// output meter. The UI thread only talks to the audio thread through
-// lock-free paths: param atomics, the keyboard event ring, the recorder ring
-// and the output meter atomics.
+// Fernwire app: window, knob panels, computer-keyboard piano, kick pad,
+// record button, output meter. The UI thread only talks to the audio thread
+// through lock-free paths: param atomics, the keyboard and kick event rings,
+// the recorder ring and the output meter / kick hit atomics.
 
 #include <math.h>
 #include <stdio.h>
@@ -14,10 +14,11 @@
 #include "raylib.h"
 
 #define WIN_W 1400
-#define WIN_H 690
-#define KNOB_R 20.0f
-#define CELL_W 78
-#define CELL_H 92
+#define WIN_H 800 // fits a 1600x900 screen with the title bar and taskbar
+#define KNOB_R 18.0f
+#define CELL_W 74
+#define CELL_H 80
+#define PAD_W 96
 #define PANEL_HEAD 34
 #define PANEL_GAP 14
 #define PERIOD_FRAMES 256 // 5.3 ms at 48 kHz
@@ -40,6 +41,9 @@ typedef struct {
     Color accent;
     Rectangle rect;
     int cols;
+    bool row_break; // start a new row with this panel
+    bool has_pad;   // draw the kick pad after the knobs
+    const char* tag; // small text at the right of the header
 } Panel;
 
 typedef struct {
@@ -54,26 +58,32 @@ typedef struct {
     double limit_lamp_until;
     char status[600];
     bool audio_ok;
+    unsigned kick_hits_seen;
+    float pad_flash;
 } App;
 
 // ---------------------------------------------------------------- layout
 
-static void add_panel(App* a, FwModule* m, Color accent) {
+static Panel* add_panel(App* a, FwModule* m, Color accent) {
     Panel* p = &a->panels[a->n_panels++];
+    memset(p, 0, sizeof *p);
     p->m = m;
     p->accent = accent;
+    if (strcmp(m->label, m->cls->name) != 0) p->tag = m->cls->name; // e.g. "ADSR"
     const int n = m->cls->n_params;
-    p->cols = n <= 4 ? n : 3;
+    // Up to 4 knobs in a row; 5-6 in rows of 3; more in two rows.
+    p->cols = n <= 4 ? n : (n <= 6 ? 3 : (n + 1) / 2);
     const int rows = (n + p->cols - 1) / p->cols;
     p->rect.width = (float)(p->cols * CELL_W + 20);
     p->rect.height = (float)(PANEL_HEAD + rows * CELL_H + 6);
+    return p;
 }
 
 static void layout_panels(App* a, float x0, float y0, float max_x) {
     float x = x0, y = y0, row_h = 0;
     for (int i = 0; i < a->n_panels; ++i) {
         Panel* p = &a->panels[i];
-        if (x + p->rect.width > max_x && x > x0) {
+        if ((p->row_break || x + p->rect.width > max_x) && x > x0) {
             x = x0;
             y += row_h + PANEL_GAP;
             row_h = 0;
@@ -112,6 +122,7 @@ static void handle_note_keys(App* a) {
     const float step = 1.0f / 6.0f; // the octave knob spans -3..+3
     if (IsKeyPressed(KEY_UP)) fw_param_set_norm(oct, fw_param_get_norm(oct) + step);
     if (IsKeyPressed(KEY_DOWN)) fw_param_set_norm(oct, fw_param_get_norm(oct) - step);
+    if (IsKeyPressed(KEY_ONE)) fw_kick_trigger(&g_engine.patch.kick, 1.0f);
 }
 
 // ---------------------------------------------------------------- record
@@ -142,17 +153,48 @@ static void draw_panel(App* a, Panel* p, int panel_index) {
     DrawRectangleRoundedLinesEx(p->rect, 0.06f, 6, 1.0f, UI_PANEL_EDGE);
     DrawRectangle((int)p->rect.x + 10, (int)p->rect.y + 10, 4, 14, p->accent);
     DrawText(m->label, (int)p->rect.x + 20, (int)p->rect.y + 10, 10, UI_TEXT);
-    // Small class tag at the right of the header, e.g. "ADSR".
-    if (strcmp(m->label, m->cls->name) != 0) {
-        int w = MeasureText(m->cls->name, 10);
-        DrawText(m->cls->name, (int)(p->rect.x + p->rect.width - 10 - w), (int)p->rect.y + 10, 10, UI_TEXT_DIM);
+    if (p->tag) {
+        int w = MeasureText(p->tag, 10);
+        DrawText(p->tag, (int)(p->rect.x + p->rect.width - 10 - w), (int)p->rect.y + 10, 10, UI_TEXT_DIM);
     }
     for (int i = 0; i < m->cls->n_params; ++i) {
         const int col = i % p->cols, row = i / p->cols;
         Vector2 c = {p->rect.x + 10 + col * CELL_W + CELL_W / 2.0f,
                      p->rect.y + PANEL_HEAD + row * CELL_H + KNOB_R + 8};
-        ui_knob(&a->ui, (panel_index + 1) * 100 + i + 1, c, KNOB_R, &m->params[i], p->accent);
+        FwParam* prm = &m->params[i];
+        if (prm->desc->unit && strcmp(prm->desc->unit, "on/off") == 0)
+            ui_toggle(c, KNOB_R, prm, p->accent);
+        else
+            ui_knob(&a->ui, (panel_index + 1) * 100 + i + 1, c, KNOB_R, prm, p->accent);
     }
+}
+
+// The kick pad: click to hit; higher on the pad = harder (velocity 0.3..1).
+// It flashes on every hit, whatever started it (pad, 1 key, test clock).
+static void draw_kick_pad(App* a, Panel* p) {
+    FwKick* kick = &g_engine.patch.kick;
+    Rectangle r = {p->rect.x + 10 + p->cols * CELL_W + 4, p->rect.y + PANEL_HEAD, PAD_W,
+                   p->rect.height - PANEL_HEAD - 12};
+    const Vector2 mouse = GetMousePosition();
+    const bool over = CheckCollisionPointRec(mouse, r);
+    if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && a->ui.active == 0) {
+        const float rel = (mouse.y - r.y) / r.height; // 0 top .. 1 bottom
+        fw_kick_trigger(kick, 1.0f - 0.7f * rel);
+    }
+    const unsigned hits = fw_kick_hits(kick);
+    if (hits != a->kick_hits_seen) {
+        a->kick_hits_seen = hits;
+        a->pad_flash = 1.0f;
+    }
+    a->pad_flash = fmaxf(0.0f, a->pad_flash - GetFrameTime() * 6.0f);
+    Color base = over ? (Color){62, 58, 50, 255} : (Color){50, 47, 41, 255};
+    DrawRectangleRounded(r, 0.12f, 6, base);
+    if (a->pad_flash > 0.0f) DrawRectangleRounded(r, 0.12f, 6, Fade(UI_WARN, 0.75f * a->pad_flash));
+    DrawRectangleRoundedLinesEx(r, 0.12f, 6, 1.0f, UI_PANEL_EDGE);
+    ui_text_centered("KICK", r.x + r.width / 2, r.y + r.height / 2 - 14, 20, UI_TEXT);
+    ui_text_centered("click or 1", r.x + r.width / 2, r.y + r.height / 2 + 10, 10, UI_TEXT_DIM);
+    ui_text_centered("loud", r.x + r.width / 2, r.y + 6, 10, UI_TEXT_DIM);
+    ui_text_centered("soft", r.x + r.width / 2, r.y + r.height - 16, 10, UI_TEXT_DIM);
 }
 
 static bool is_black(int note) {
@@ -161,7 +203,7 @@ static bool is_black(int note) {
 }
 
 static void draw_piano(App* a, float x0, float y0) {
-    const float ww = 42, wh = 140, bw = 26, bh = 86;
+    const float ww = 42, wh = 110, bw = 26, bh = 68;
     const int sounding = fw_keyboard_sounding(&g_engine.patch.kb);
     const int octave = (int)lroundf(fw_param_target_value(&g_engine.patch.kb.m.params[FW_KB_P_OCTAVE]));
     Rectangle rects[FW_KB_NOTES];
@@ -246,7 +288,7 @@ static void draw_meters(App* a, float x, float y, float h) {
 static void draw_top_bar(App* a) {
     DrawRectangle(0, 0, WIN_W, 56, (Color){24, 27, 25, 255});
     DrawText("FERNWIRE", 20, 14, 30, UI_FERN);
-    DrawText("modular synth  /  milestone 1", 20 + MeasureText("FERNWIRE", 30) + 14, 26, 10, UI_TEXT_DIM);
+    DrawText("modular synth + kick  /  milestone 2", 20 + MeasureText("FERNWIRE", 30) + 14, 26, 10, UI_TEXT_DIM);
 
     FwRecorder* rec = &g_engine.rec;
     const bool recording = fw_recorder_is_recording(rec);
@@ -280,14 +322,25 @@ int main(void) {
 
     fw_engine_init(&g_engine, FW_SAMPLE_RATE);
     FwPatch* p = &g_engine.patch;
+    // Row 1: the synth voice. Row 2: its envelopes and the main mix.
+    // Row 3: drums.
     add_panel(a, &p->kb.m, UI_FERN);
     add_panel(a, &p->vco.m, (Color){240, 170, 80, 255});
     add_panel(a, &p->noise.m, (Color){190, 190, 176, 255});
     add_panel(a, &p->mixer.m, (Color){120, 180, 225, 255});
     add_panel(a, &p->vcf.m, (Color){86, 204, 192, 255});
-    add_panel(a, &p->fenv.m, (Color){182, 146, 232, 255});
+    add_panel(a, &p->fenv.m, (Color){182, 146, 232, 255})->row_break = true;
     add_panel(a, &p->vca.m, (Color){232, 124, 156, 255});
     add_panel(a, &p->aenv.m, (Color){182, 146, 232, 255});
+    add_panel(a, &p->bus.m, UI_FERN)->tag = "SYNTH + KICK";
+    Panel* kickp = add_panel(a, &p->kick.m, (Color){240, 122, 84, 255});
+    kickp->row_break = true;
+    kickp->tag = p->kick.model->name; // the sound model behind the knobs
+    Panel* clockp = add_panel(a, &p->clock.m, UI_WARN);
+    clockp->tag = "TEMPORARY";
+    clockp->has_pad = true;
+    clockp->rect.width += PAD_W + 8;
+    clockp->rect.height = kickp->rect.height;
     layout_panels(a, 20, 72, WIN_W - 150);
     // OUTPUT: a tall column on the right, holding its knob and the meters.
     add_panel(a, &p->out.m, UI_FERN);
@@ -320,6 +373,8 @@ int main(void) {
             if (frame == 10) toggle_record(a);
             a->key_down[12] = frame >= 10 && frame < 70; // C4
             a->key_down[19] = frame >= 30 && frame < 70; // G4 (last-note priority)
+            if (frame == 12) fw_kick_trigger(&g_engine.patch.kick, 1.0f);
+            if (frame == 40) fw_param_set_value(&g_engine.patch.clock.m.params[FW_CLOCK_P_RUN], 1.0f);
         }
         if (IsKeyPressed(KEY_SPACE)) toggle_record(a);
         fw_recorder_pump(&g_engine.rec);
@@ -328,18 +383,28 @@ int main(void) {
         BeginDrawing();
         ClearBackground(UI_BG);
         draw_top_bar(a);
-        for (int i = 0; i < a->n_panels; ++i) draw_panel(a, &a->panels[i], i);
+        for (int i = 0; i < a->n_panels; ++i) {
+            draw_panel(a, &a->panels[i], i);
+            if (a->panels[i].has_pad) draw_kick_pad(a, &a->panels[i]);
+        }
         draw_piano(a, 20, piano_y);
         sync_notes(a); // after the piano so mouse notes count this frame
         draw_meters(a, outp->rect.x + 16, outp->rect.y + 150, outp->rect.height - 222);
 
-        DrawText("PATCH  keyboard -> VCO (saw / pulse / tri) + noise -> mixer -> VCF -> VCA -> output"
-                 "      filter env -> VCF cutoff      amp env -> VCA      keyboard pitch -> VCF keytrack",
-                 20, (int)piano_y + 160, 10, UI_TEXT_DIM);
-        DrawText("PLAY  Z..M = C3..B3, Q..I = C4..C5   UP/DOWN octave   SPACE record   "
-                 "KNOBS  drag (Shift = fine), wheel, double/right-click = default",
-                 20, (int)piano_y + 180, 10, UI_TEXT_DIM);
-        if (!a->audio_ok) DrawText("No audio device: running silent.", 20, (int)piano_y + 204, 20, UI_REC);
+        const float tx = 20 + 15 * 42 + 24; // text to the right of the piano
+        DrawText("PATCH", (int)tx, (int)piano_y, 10, UI_TEXT);
+        DrawText("keyboard -> VCO (saw/pulse/tri) + noise -> mixer -> VCF -> VCA -> MIX", (int)tx,
+                 (int)piano_y + 16, 10, UI_TEXT_DIM);
+        DrawText("filter env -> VCF cutoff,  amp env -> VCA,  keyboard pitch -> VCF keytrack", (int)tx,
+                 (int)piano_y + 30, 10, UI_TEXT_DIM);
+        DrawText("test clock (trig + accent) -> KICK -> MIX -> OUTPUT", (int)tx, (int)piano_y + 44, 10,
+                 UI_TEXT_DIM);
+        DrawText("PLAY", (int)tx, (int)piano_y + 66, 10, UI_TEXT);
+        DrawText("Z..M = C3..B3,  Q..I = C4..C5,  UP/DOWN octave,  1 = kick,  SPACE = record", (int)tx,
+                 (int)piano_y + 82, 10, UI_TEXT_DIM);
+        DrawText("knobs: drag (Shift = fine), wheel, double/right-click = default", (int)tx, (int)piano_y + 96,
+                 10, UI_TEXT_DIM);
+        if (!a->audio_ok) DrawText("No audio device: running silent.", (int)tx, (int)piano_y + 116, 20, UI_REC);
         EndDrawing();
         if (smoke && ++frame == 10) t10 = GetTime();
         if (smoke && frame > 10 && GetFrameTime() > worst) worst = GetFrameTime();

@@ -37,6 +37,17 @@ int g_failures = 0;
     X(test_oversampler)                   \
     X(test_output_stage)                  \
     X(test_output_limiter_aliasing)       \
+    X(test_kick_pitch_envelope)           \
+    X(test_kick_amp_shape)                \
+    X(test_kick_accent)                   \
+    X(test_kick_no_dc)                    \
+    X(test_kick_no_clicks)                \
+    X(test_kick_drive_aliasing)           \
+    X(test_kick_level_in_patch)           \
+    X(test_kick_cpu)                      \
+    X(test_kick_model_interface)          \
+    X(test_tempclock)                     \
+    X(test_mixbus)                        \
     X(test_wav_writer)                    \
     X(test_recorder)                      \
     X(test_patch_integration)

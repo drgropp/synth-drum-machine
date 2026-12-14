@@ -20,7 +20,7 @@
 #define FW_BLOCK 64
 #define FW_MAX_IN 8
 #define FW_MAX_OUT 8
-#define FW_MAX_PARAMS 12
+#define FW_MAX_PARAMS 16
 
 typedef enum {
     FW_PORT_AUDIO, // ~ +/-5 V

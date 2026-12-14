@@ -2,7 +2,7 @@
 
 Each milestone ends with all tests passing and a commit.
 
-## 1. Engine + core modules + WAV recording  ✅ (current)
+## 1. Engine + core modules + WAV recording  ✅
 - Module interface: inputs, outputs, params, `process()`. Eurorack-style CV
   (1 V/oct, gates 0/10 V).
 - Knob values go from the UI to the audio thread lock-free (atomics), and
@@ -17,11 +17,14 @@ Each milestone ends with all tests passing and a commit.
   on the VCA and the filter.
 - UI: a raylib knob panel per module, a record indicator, and an output meter.
 
-## 2. Kick module v1
+## 2. Kick module v1  ✅ (current)
 - Pitch envelope with an adjustable curve (start pitch, end pitch, time, shape).
 - Transient click/noise layer with its own decay and tone.
 - Attack / length / sustain shaping.
 - Drive/color stage (oversampled).
+- The sound engine is a swappable "model" (one model, CLASSIC, for now).
+- Kick mixed with the synth on a MIX bus; pad, `1` key and a temporary
+  four-on-the-floor test clock (replaced in milestone 5).
 
 ## 3. MIDI input
 - Notes, CC, and clock (24 PPQN) in.

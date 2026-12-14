@@ -135,7 +135,7 @@ void fw_param_format(const FwParamDesc* d, float v, char* buf, int buflen) {
     } else if (strcmp(u, "on/off") == 0) {
         snprintf(buf, (size_t)buflen, "%s", v > 0.5f ? "on" : "off");
     } else if (d->curve == FW_CURVE_STEP) {
-        snprintf(buf, (size_t)buflen, "%+.0f %s", v, u);
+        snprintf(buf, (size_t)buflen, d->min < 0.0f ? "%+.0f %s" : "%.0f %s", v, u);
     } else if (fabsf(v) >= 100.0f) {
         snprintf(buf, (size_t)buflen, "%.0f %s", v, u);
     } else {

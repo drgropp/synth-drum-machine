@@ -15,6 +15,9 @@ void fw_patch_init(FwPatch* p, float sample_rate) {
     fw_adsr_init(&p->aenv, "AMP ENV", sample_rate);
     fw_vcf_init(&p->vcf, "VCF", sample_rate);
     fw_vca_init(&p->vca, "VCA", sample_rate);
+    fw_tempclock_init(&p->clock, "TEST CLOCK", sample_rate);
+    fw_kick_init(&p->kick, "KICK", sample_rate, &fw_kick_model_classic, 0xB00Du);
+    fw_mixbus_init(&p->bus, "MIX", sample_rate);
     fw_output_init(&p->out, "OUTPUT", sample_rate);
 
     // Processing order follows the signal flow (no one-block delays).
@@ -27,6 +30,9 @@ void fw_patch_init(FwPatch* p, float sample_rate) {
     fw_rack_add(&p->rack, &p->aenv.m);
     fw_rack_add(&p->rack, &p->vcf.m);
     fw_rack_add(&p->rack, &p->vca.m);
+    fw_rack_add(&p->rack, &p->clock.m);
+    fw_rack_add(&p->rack, &p->kick.m);
+    fw_rack_add(&p->rack, &p->bus.m);
     fw_rack_add(&p->rack, &p->out.m);
 
     fw_connect(&p->kb.m, FW_KB_OUT_PITCH, &p->vco.m, FW_VCO_IN_PITCH);
@@ -43,7 +49,11 @@ void fw_patch_init(FwPatch* p, float sample_rate) {
     fw_connect(&p->fenv.m, FW_ADSR_OUT_ENV, &p->vcf.m, FW_VCF_IN_CV);
     fw_connect(&p->vcf.m, FW_VCF_OUT_LP, &p->vca.m, FW_VCA_IN_AUDIO);
     fw_connect(&p->aenv.m, FW_ADSR_OUT_ENV, &p->vca.m, FW_VCA_IN_CV);
-    fw_connect(&p->vca.m, FW_VCA_OUT_AUDIO, &p->out.m, FW_OUT_IN_L);
+    fw_connect(&p->vca.m, FW_VCA_OUT_AUDIO, &p->bus.m, FW_BUS_IN_SYNTH);
+    fw_connect(&p->clock.m, FW_CLOCK_OUT_TRIG, &p->kick.m, FW_KICK_IN_TRIG);
+    fw_connect(&p->clock.m, FW_CLOCK_OUT_ACCENT, &p->kick.m, FW_KICK_IN_ACCENT);
+    fw_connect(&p->kick.m, FW_KICK_OUT, &p->bus.m, FW_BUS_IN_KICK);
+    fw_connect(&p->bus.m, FW_BUS_OUT, &p->out.m, FW_OUT_IN_L);
 
     // A playable starting sound: plucky saw bass/lead.
     set(&p->mixer.m, FW_MIX_P_L1, 0.8f);

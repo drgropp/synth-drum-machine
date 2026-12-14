@@ -2,8 +2,8 @@
 
 A virtual modular synthesizer and drum machine, written in C17. See
 [VISION.md](VISION.md) for what it is meant to become and
-[ROADMAP.md](ROADMAP.md) for the plan. **Milestone 1** (engine, core modules,
-WAV recording) is complete.
+[ROADMAP.md](ROADMAP.md) for the plan. **Milestones 1** (engine, core
+modules, WAV recording) **and 2** (kick module v1) are complete.
 
 ## Build and run (Windows, MinGW gcc)
 
@@ -23,7 +23,8 @@ The exe is statically linked and can be run from anywhere. Recordings go to
 `./recordings/` relative to the current directory.
 
 Smoke test of the live app (opens the window and audio device, plays two
-notes, records them, saves a screenshot, exits):
+notes and kicks, runs the test clock, records it all, saves a screenshot,
+exits):
 
 ```sh
 FERNWIRE_SMOKE=build/smoke.png ./build/fernwire.exe
@@ -37,19 +38,43 @@ FERNWIRE_SMOKE=build/smoke.png ./build/fernwire.exe
 | `Q 2 W 3 E R 5 T 6 Y 7 U I` | C4 … C5 |
 | Mouse on the on-screen piano | play notes |
 | Up / Down | octave shift |
+| `1` or the KICK pad | hit the kick (higher on the pad = harder) |
+| TEST CLOCK `RUN` | temporary four-on-the-floor clock for the kick, `BPM` knob |
 | Space or the REC button | start/stop recording (24-bit 48 kHz stereo WAV) |
 | Knobs | drag vertically (Shift = fine), mouse wheel, double-click or right-click = default |
 
 The keyboard is mono with last-note priority. RETRIG on means every new
 key restarts the envelopes; with it off, legato playing doesn't.
 
-## The patch (hard-wired in milestone 1)
+## The kick
+
+| Knob | What it does |
+|---|---|
+| PITCH | where the pitch sweep ends (the note of the kick), 25–200 Hz; the `pitch` input adds 1 V/oct |
+| P DEPTH | how far above PITCH the sweep starts, in octaves |
+| P CURVE | sweep shape: 0% smooth glide … 100% fast, snappy drop |
+| P DECAY | time for the sweep to land on PITCH |
+| ATTACK / HOLD / LENGTH | raised-cosine fade-in, time held at full level, decay to -60 dB |
+| PHASE | start phase of the body: 0° starts at zero (soft), 90° starts at the peak (built-in click) |
+| TRS LVL / TRS DEC / TRS TONE | transient layer: click + band-passed noise burst, its level, decay and brightness |
+| DRIVE | clean → saturated, 2x oversampled, level-matched |
+| ACCENT | how much the accent CV (or pad velocity) changes the level |
+| LEVEL | output level |
+
+A hit that arrives while the previous one rings fades the old one out over
+4 ms (raised cosine): no clicks, no cut-off tails. The sound engine is a
+*model* (`dsp/kick_model.h`), a table of functions behind the same knobs;
+milestone 6 adds more models.
+
+## The patch (hard-wired until milestone 4)
 
 ```
 KEYBOARD.pitch ──► VCO.pitch            KEYBOARD.pitch ──► VCF.pitch (keytrack)
-VCO.saw / pulse / tri + NOISE.white ──► MIXER ──► VCF ──► VCA ──► OUTPUT (L, normalled to R)
+VCO.saw / pulse / tri + NOISE.white ──► MIXER ──► VCF ──► VCA ──► MIX.synth
 KEYBOARD.gate/trig ──► FILTER ENV ──► VCF.cv
 KEYBOARD.gate/trig ──► AMP ENV ───► VCA.cv
+TEST CLOCK.trig/accent ──► KICK ──► MIX.kick       (+ pad / 1 key hits)
+MIX ──► OUTPUT (L, normalled to R)
 ```
 
 ## Architecture
@@ -110,13 +135,18 @@ tests         unit tests for every module, linked without raylib or miniaudio
 | `src/dsp/keyboard.h/.c` | Keyboard module: note events → 1 V/oct + gate + trigger, last-note priority, glide |
 | `src/dsp/oversample.h/.c` | 2x polyphase half-band up/down sampler for nonlinear stages |
 | `src/dsp/output.h/.c` | Output stage: volts → full scale, DC blocker, oversampled soft limiter, peak meters |
-| `src/dsp/patch.h/.c` | The hard-wired milestone-1 patch and the interleaved stereo render loop |
+| `src/dsp/kick_model.h` | Kick model interface (param snapshot + voice init/trigger/render table) |
+| `src/dsp/kick_model_classic.c` | CLASSIC kick model: phase-reset sine body, curved pitch sweep, attack/hold/decay, click + noise transient |
+| `src/dsp/kick.h/.c` | KICK module: trig/accent/pitch inputs, voice pool with raised-cosine retrigger fade, oversampled DRIVE, DC blocker, lock-free manual hits |
+| `src/dsp/tempclock.h/.c` | TEMPORARY four-on-the-floor test clock with accent CV (replaced in milestone 5) |
+| `src/dsp/mixbus.h/.c` | MIX bus: synth + kick with separate levels |
+| `src/dsp/patch.h/.c` | The hard-wired patch and the interleaved stereo render loop |
 | `src/io/wav_writer.h/.c` | 24-bit PCM WAV writer with TPDF dither |
 | `src/io/recorder.h/.c` | Real-time-safe recorder: audio thread → ring → WAV file on the UI thread |
 | `src/engine/engine.h/.c` | Patch + recorder behind one render callback |
 | `src/platform/audio_out.h/.c` | miniaudio playback device (private static copy), FTZ/DAZ on the audio thread |
-| `src/app/ui.h/.c` | raylib widgets: knob, button, segmented dB meter, palette |
-| `src/app/main.c` | App: window, panel layout, computer-keyboard and mouse piano, record toggle, meters, smoke mode |
+| `src/app/ui.h/.c` | raylib widgets: knob, on/off toggle, button, segmented dB meter, palette |
+| `src/app/main.c` | App: window, panel layout, piano, kick pad + `1` key, record toggle, meters, smoke mode |
 | `tests/test.h` | Minimal CHECK / CHECK_NEAR test macros |
 | `tests/test_util.h/.c` | Test helpers: render a module, RMS/peak/DFT, sine-gain measurement |
 | `tests/test_main.c` | Test runner listing every test |
@@ -127,3 +157,4 @@ tests         unit tests for every module, linked without raylib or miniaudio
 | `tests/test_keyboard.c` | Last-note priority, voltages, octave, trigger/retrig, glide |
 | `tests/test_output.c` | Limiter curve, oversampler passband/stopband, DC blocker, metering, limiter aliasing |
 | `tests/test_io.c` | WAV format/bytes, dither bounds, recorder, full patch + engine integration |
+| `tests/test_kick.c` | Kick pitch sweep/timing/curve, amp shape, accent, DC, clicks at trigger/retrigger, drive aliasing, level vs limiter, CPU; test clock; MIX bus |

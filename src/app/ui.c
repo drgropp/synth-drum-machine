@@ -66,12 +66,12 @@ bool ui_knob(UiState* ui, int id, Vector2 c, float radius, FwParam* p, Color acc
     const bool lit = over || ui->active == id;
     DrawCircleV(c, radius + 3, (Color){12, 14, 13, 255});
     DrawCircleV(c, radius, lit ? (Color){54, 60, 56, 255} : (Color){46, 51, 48, 255});
-    DrawRing(c, radius + 4, radius + 7, KNOB_START_DEG, KNOB_START_DEG + KNOB_SWEEP_DEG, 48, (Color){50, 55, 52, 255});
+    DrawRing(c, radius + 4, radius + 7, KNOB_START_DEG, KNOB_START_DEG + KNOB_SWEEP_DEG, 28, (Color){50, 55, 52, 255});
     float from = 0.0f;
     if (d->min < 0.0f && d->max > 0.0f && d->curve != FW_CURVE_EXP) from = fw_param_unmap(d, 0.0f);
     float a0 = KNOB_START_DEG + KNOB_SWEEP_DEG * fminf(from, pos);
     float a1 = KNOB_START_DEG + KNOB_SWEEP_DEG * fmaxf(from, pos);
-    if (a1 - a0 > 0.5f) DrawRing(c, radius + 4, radius + 7, a0, a1, 48, accent);
+    if (a1 - a0 > 0.5f) DrawRing(c, radius + 4, radius + 7, a0, a1, 28, accent);
     const float ang = KNOB_START_DEG + KNOB_SWEEP_DEG * pos;
     DrawLineEx(polar(c, radius * 0.25f, ang), polar(c, radius - 2, ang), 3.0f, UI_TEXT);
 
@@ -81,6 +81,23 @@ bool ui_knob(UiState* ui, int id, Vector2 c, float radius, FwParam* p, Color acc
     fw_param_format(d, fw_param_map(d, pos), buf, sizeof buf);
     ui_text_centered(buf, c.x, c.y + radius + 23, 10, lit ? accent : UI_TEXT_DIM);
     return lit;
+}
+
+bool ui_toggle(Vector2 c, float radius, FwParam* p, Color accent) {
+    bool on = fw_param_get_norm(p) > 0.5f;
+    Rectangle r = {c.x - radius - 4, c.y - radius * 0.6f, 2 * radius + 8, radius * 1.2f};
+    const bool over = CheckCollisionPointRec(GetMousePosition(), r);
+    if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        on = !on;
+        fw_param_set_norm(p, on ? 1.0f : 0.0f);
+    }
+    DrawRectangleRounded(r, 0.5f, 8, on ? Fade(accent, 0.85f) : (Color){46, 51, 48, 255});
+    DrawRectangleRoundedLinesEx(r, 0.5f, 8, 1.0f, over ? UI_TEXT_DIM : UI_PANEL_EDGE);
+    const float knob_x = on ? r.x + r.width - r.height / 2 : r.x + r.height / 2;
+    DrawCircleV((Vector2){knob_x, r.y + r.height / 2}, r.height / 2 - 3, on ? UI_BG : UI_TEXT_DIM);
+    ui_text_centered(p->desc->name, c.x, c.y + radius + 10, 10, over ? UI_TEXT : UI_TEXT_DIM);
+    ui_text_centered(on ? "on" : "off", c.x, c.y + radius + 23, 10, on ? accent : UI_TEXT_DIM);
+    return on;
 }
 
 bool ui_button(Rectangle r, const char* text, Color fill, Color text_color) {

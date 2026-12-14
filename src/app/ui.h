@@ -33,6 +33,10 @@ void ui_begin(UiState* ui);
 // Returns true while the knob is hovered or being dragged.
 bool ui_knob(UiState* ui, int id, Vector2 center, float radius, FwParam* p, Color accent);
 
+// An on/off switch for a two-state param (unit "on/off"), drawn in a knob
+// cell. Click flips it. Returns the new state.
+bool ui_toggle(Vector2 center, float radius, FwParam* p, Color accent);
+
 bool ui_button(Rectangle r, const char* text, Color fill, Color text_color);
 
 // Vertical meter, dB scale. level/hold are linear peak values.

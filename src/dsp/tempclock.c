@@ -1,8 +1,13 @@
 #include "dsp/tempclock.h"
 
+#include <math.h>
+#include <string.h>
+
 #include "dsp/dsp_math.h"
 
 #define TRIG_MS 2.0f
+#define LOCK_GAIN 0.25   // fraction of the phase error corrected per tick
+#define LOCK_SNAP 0.25   // beats: further off than this, jump instead
 
 static const FwPortDesc k_out[FW_CLOCK_NUM_OUT] = {
     {"trig", FW_PORT_GATE},
@@ -13,6 +18,29 @@ static const FwParamDesc k_params[FW_CLOCK_NUM_PARAMS] = {
     {"BPM", "bpm", 40.0f, 240.0f, 124.0f, FW_CURVE_STEP, 0.0f},
 };
 
+static float bits_float(unsigned u) {
+    float f;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
+
+static unsigned float_bits(float f) {
+    unsigned u;
+    memcpy(&u, &f, sizeof u);
+    return u;
+}
+
+static double ext_bpm(const FwTempClock* c) {
+    const double period = fw_tempo_period(&c->tempo); // samples per tick
+    return period > 0.0 ? 60.0 * c->m.sample_rate / (period * FW_CLOCK_PPQN) : 0.0;
+}
+
+static void publish(FwTempClock* c) {
+    const int st = !c->ext_active ? FW_CLOCK_EXT_OFF : (c->ext_running ? FW_CLOCK_EXT_RUNNING : FW_CLOCK_EXT_STOPPED);
+    atomic_store_explicit(&c->ext_state, st, memory_order_relaxed);
+    atomic_store_explicit(&c->ext_bpm_bits, float_bits((float)ext_bpm(c)), memory_order_relaxed);
+}
+
 static void clock_reset(FwModule* m) {
     FwTempClock* c = (FwTempClock*)m;
     c->running = 0;
@@ -20,6 +48,14 @@ static void clock_reset(FwModule* m) {
     c->beat = 0;
     c->trig_remaining = 0;
     c->accent = FW_CLOCK_ACCENT_DOWNBEAT;
+    c->now = 0;
+    c->ext_active = c->ext_running = c->ext_armed = 0;
+    c->ext_last = 0;
+    c->ext_ticks = 0;
+    c->ext_pos = 0.0;
+    c->ext_fired = 0;
+    fw_tempo_reset(&c->tempo);
+    publish(c);
 }
 
 static void fire(FwTempClock* c) {
@@ -28,13 +64,105 @@ static void fire(FwTempClock* c) {
     c->beat = (c->beat + 1) & 3;
 }
 
+static void ext_take_over(FwTempClock* c) {
+    if (!c->ext_active) {
+        c->ext_active = 1;
+        c->ext_running = 0;
+        c->running = 0; // internal transport parked
+    }
+}
+
+void fw_tempclock_ext_tick(FwTempClock* c) {
+    ext_take_over(c);
+    fw_tempo_tick(&c->tempo, (double)c->now);
+    c->ext_last = c->now;
+    if (c->ext_armed) { // first tick after Start: the downbeat, right here
+        c->ext_armed = 0;
+        c->ext_running = 1;
+        c->ext_ticks = 0;
+        c->ext_pos = 0.0;
+        c->ext_fired = 0;
+        c->beat = 0;
+        fire(c);
+    } else if (c->ext_running) {
+        ++c->ext_ticks;
+        const double target = (double)c->ext_ticks / FW_CLOCK_PPQN;
+        const double err = target - c->ext_pos;
+        c->ext_pos += fabs(err) > LOCK_SNAP ? err : LOCK_GAIN * err;
+    }
+    publish(c);
+}
+
+void fw_tempclock_ext_start(FwTempClock* c) {
+    ext_take_over(c);
+    c->ext_armed = 1;
+    c->ext_running = 0;
+    c->ext_last = c->now;
+    publish(c);
+}
+
+void fw_tempclock_ext_stop(FwTempClock* c) {
+    ext_take_over(c);
+    c->ext_running = 0;
+    c->ext_armed = 0;
+    c->ext_last = c->now;
+    publish(c);
+}
+
+void fw_tempclock_ext_continue(FwTempClock* c) {
+    ext_take_over(c);
+    c->ext_armed = 0;
+    c->ext_running = 1;
+    c->ext_last = c->now;
+    publish(c);
+}
+
+void fw_tempclock_ext_release(FwTempClock* c) {
+    c->ext_active = c->ext_running = c->ext_armed = 0;
+    c->running = 0; // internal restarts on a downbeat if RUN is on
+    fw_tempo_reset(&c->tempo);
+    publish(c);
+}
+
 static void clock_process(FwModule* m, int n) {
     FwTempClock* c = (FwTempClock*)m;
     const int run = fw_param_advance(&m->params[FW_CLOCK_P_RUN], n) > 0.5f;
-    const double inc = fw_param_advance(&m->params[FW_CLOCK_P_BPM], n) / 60.0 / m->sample_rate;
+    const float bpm_knob = fw_param_advance(&m->params[FW_CLOCK_P_BPM], n);
     float* trig = m->out[FW_CLOCK_OUT_TRIG];
     float* accent = m->out[FW_CLOCK_OUT_ACCENT];
 
+    if (c->ext_active && (double)(c->now - c->ext_last) > FW_CLOCK_EXT_TIMEOUT_S * m->sample_rate)
+        fw_tempclock_ext_release(c); // the clock went away
+
+    if (c->ext_active) {
+        const double bpm = ext_bpm(c) > 0.0 ? ext_bpm(c) : bpm_knob;
+        const double inc = bpm / 60.0 / m->sample_rate;
+        // Between ticks the beat runs on at the tracked tempo, but only for a
+        // few tick periods: if the ticks stop, so do the beats.
+        const double tick_len = 60.0 * m->sample_rate / (bpm * FW_CLOCK_PPQN);
+        for (int s = 0; s < n; ++s) {
+            if (c->ext_running && (double)(c->now + s - c->ext_last) < 3.0 * tick_len) {
+                c->ext_pos += inc;
+                const int64_t b = (int64_t)floor(c->ext_pos);
+                if (b > c->ext_fired) {
+                    c->ext_fired = b;
+                    c->beat = (int)(b & 3);
+                    fire(c);
+                }
+            }
+            if (c->trig_remaining > 0) {
+                trig[s] = FW_GATE_HIGH_V;
+                --c->trig_remaining;
+            } else {
+                trig[s] = 0.0f;
+            }
+            accent[s] = c->accent;
+        }
+        c->now += n;
+        return;
+    }
+
+    const double inc = bpm_knob / 60.0 / m->sample_rate;
     if (run && !c->running) { // start: downbeat now
         c->phase = 0.0;
         c->beat = 0;
@@ -58,6 +186,7 @@ static void clock_process(FwModule* m, int n) {
         }
         accent[s] = c->accent;
     }
+    c->now += n;
 }
 
 const FwModuleClass fw_tempclock_class = {
@@ -66,5 +195,15 @@ const FwModuleClass fw_tempclock_class = {
 };
 
 void fw_tempclock_init(FwTempClock* c, const char* label, float sample_rate) {
+    atomic_init(&c->ext_state, FW_CLOCK_EXT_OFF);
+    atomic_init(&c->ext_bpm_bits, 0u);
     fw_module_init(&c->m, &fw_tempclock_class, label, sample_rate);
+}
+
+int fw_tempclock_ext_state(const FwTempClock* c) {
+    return atomic_load_explicit(&((FwTempClock*)c)->ext_state, memory_order_relaxed);
+}
+
+float fw_tempclock_ext_bpm(const FwTempClock* c) {
+    return bits_float(atomic_load_explicit(&((FwTempClock*)c)->ext_bpm_bits, memory_order_relaxed));
 }

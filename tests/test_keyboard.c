@@ -23,39 +23,39 @@ void test_keyboard_last_note_priority(void) {
     CHECK(gate(&k) == 0.0f);
     CHECK(fw_keyboard_sounding(&k) == -1);
 
-    fw_keyboard_note_on(&k, 12); // C4
+    fw_keyboard_note_on(&k, 60, 1.0f); // C4
     run(&k);
     CHECK(gate(&k) == 10.0f);
     CHECK_NEAR(pitch(&k), 0.0, 1e-6);
-    CHECK(fw_keyboard_sounding(&k) == 12);
+    CHECK(fw_keyboard_sounding(&k) == 60);
 
-    fw_keyboard_note_on(&k, 16); // E4, newest wins
+    fw_keyboard_note_on(&k, 64, 1.0f); // E4, newest wins
     run(&k);
     CHECK_NEAR(pitch(&k), 4.0 / 12.0, 1e-6);
 
-    fw_keyboard_note_on(&k, 19); // G4
+    fw_keyboard_note_on(&k, 67, 1.0f); // G4
     run(&k);
     CHECK_NEAR(pitch(&k), 7.0 / 12.0, 1e-6);
 
-    fw_keyboard_note_off(&k, 16); // releasing an older key changes nothing
+    fw_keyboard_note_off(&k, 64); // releasing an older key changes nothing
     run(&k);
     CHECK_NEAR(pitch(&k), 7.0 / 12.0, 1e-6);
 
-    fw_keyboard_note_off(&k, 19); // newest released: back to the newest held (C4)
+    fw_keyboard_note_off(&k, 67); // newest released: back to the newest held (C4)
     run(&k);
     CHECK_NEAR(pitch(&k), 0.0, 1e-6);
     CHECK(gate(&k) == 10.0f);
 
-    fw_keyboard_note_off(&k, 12);
+    fw_keyboard_note_off(&k, 60);
     run(&k);
     CHECK(gate(&k) == 0.0f);
     CHECK_NEAR(pitch(&k), 0.0, 1e-6); // pitch holds after release (for the release tail)
 
     // Range: lowest key C3 = -1 V, highest C5 = +1 V.
-    fw_keyboard_note_on(&k, 0);
+    fw_keyboard_note_on(&k, 48, 1.0f);
     run(&k);
     CHECK_NEAR(pitch(&k), -1.0, 1e-6);
-    fw_keyboard_note_on(&k, 24);
+    fw_keyboard_note_on(&k, 72, 1.0f);
     run(&k);
     CHECK_NEAR(pitch(&k), 1.0, 1e-6);
     fw_keyboard_all_off(&k);
@@ -63,8 +63,8 @@ void test_keyboard_last_note_priority(void) {
     CHECK(gate(&k) == 0.0f);
 
     // Out-of-range notes are ignored.
-    fw_keyboard_note_on(&k, 25);
-    fw_keyboard_note_on(&k, -1);
+    fw_keyboard_note_on(&k, 128, 1.0f);
+    fw_keyboard_note_on(&k, -1, 1.0f);
     run(&k);
     CHECK(gate(&k) == 0.0f);
 }
@@ -73,7 +73,7 @@ void test_keyboard_octave_trig_glide(void) {
     FwKeyboard k;
     fw_keyboard_init(&k, NULL, (float)SR);
     fw_param_set_value(&k.m.params[FW_KB_P_OCTAVE], -2.0f);
-    fw_keyboard_note_on(&k, 21); // A4 shifted down 2 octaves -> A2 = -1.25 V
+    fw_keyboard_note_on(&k, 69, 1.0f); // A4 shifted down 2 octaves -> A2 = -1.25 V
     run(&k);
     CHECK_NEAR(pitch(&k), 0.75 - 2.0, 1e-6);
     // 2 ms trigger at note start.
@@ -84,13 +84,13 @@ void test_keyboard_octave_trig_glide(void) {
     CHECK(trig_samples(&k) == 0);
 
     // RETRIG on: a legato note re-triggers. Off: it doesn't.
-    fw_keyboard_note_on(&k, 23);
+    fw_keyboard_note_on(&k, 71, 1.0f);
     run(&k);
     CHECK(trig_samples(&k) > 0);
     run(&k);
     run(&k);
     fw_param_set_value(&k.m.params[FW_KB_P_RETRIG], 0.0f);
-    fw_keyboard_note_on(&k, 12);
+    fw_keyboard_note_on(&k, 60, 1.0f);
     run(&k);
     CHECK(trig_samples(&k) == 0);
     CHECK(gate(&k) == 10.0f);
@@ -102,10 +102,10 @@ void test_keyboard_octave_trig_glide(void) {
     fw_param_set_value(&k.m.params[FW_KB_P_GLIDE], 0.2f);
     fw_param_snap(&k.m.params[FW_KB_P_GLIDE]);
     fw_param_snap(&k.m.params[FW_KB_P_OCTAVE]);
-    fw_keyboard_note_on(&k, 0); // first note: no glide from silence
+    fw_keyboard_note_on(&k, 48, 1.0f); // first note: no glide from silence
     run(&k);
     CHECK_NEAR(pitch(&k), -1.0, 1e-6);
-    fw_keyboard_note_on(&k, 24);
+    fw_keyboard_note_on(&k, 72, 1.0f);
     run(&k);
     float p1 = pitch(&k);
     CHECK(p1 > -1.0f && p1 < 0.0f); // on its way

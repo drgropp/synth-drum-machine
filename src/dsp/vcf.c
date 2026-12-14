@@ -11,6 +11,7 @@ static const FwPortDesc k_in[FW_VCF_NUM_IN] = {
     {"in", FW_PORT_AUDIO},
     {"cv", FW_PORT_CV},
     {"pitch", FW_PORT_PITCH},
+    {"mod", FW_PORT_CV},
 };
 static const FwPortDesc k_out[FW_VCF_NUM_OUT] = {
     {"lp", FW_PORT_AUDIO},
@@ -22,6 +23,7 @@ static const FwParamDesc k_params[FW_VCF_NUM_PARAMS] = {
     {"RES", "%", 0.0f, 1.0f, 0.2f, FW_CURVE_LINEAR, 15.0f},
     {"CV AMT", "oct/V", -1.0f, 1.0f, 0.0f, FW_CURVE_LINEAR, 15.0f},
     {"KEYTRK", "%", 0.0f, 1.0f, 0.0f, FW_CURVE_LINEAR, 15.0f},
+    {"MOD AMT", "oct/V", -1.0f, 1.0f, 0.3f, FW_CURVE_LINEAR, 15.0f},
 };
 
 float fw_vcf_damping(float res) {
@@ -42,6 +44,7 @@ static void vcf_process(FwModule* m, int n) {
     const float* in = m->in[FW_VCF_IN_AUDIO];
     const float* cv = m->in[FW_VCF_IN_CV];
     const float* pitch = m->in[FW_VCF_IN_PITCH];
+    const float* mod = m->in[FW_VCF_IN_MOD];
     float* lp = m->out[FW_VCF_OUT_LP];
     float* bp = m->out[FW_VCF_OUT_BP];
     float* hp = m->out[FW_VCF_OUT_HP];
@@ -52,8 +55,9 @@ static void vcf_process(FwModule* m, int n) {
         const float res = fw_param_next(&m->params[FW_VCF_P_RES]);
         const float cv_amt = fw_param_next(&m->params[FW_VCF_P_CV_AMT]);
         const float keytrk = fw_param_next(&m->params[FW_VCF_P_KEYTRACK]);
+        const float mod_amt = fw_param_next(&m->params[FW_VCF_P_MOD_AMT]);
 
-        float oct = cv[s] * cv_amt + pitch[s] * keytrk;
+        float oct = cv[s] * cv_amt + pitch[s] * keytrk + mod[s] * mod_amt;
         oct = fw_clampf(oct, -12.0f, 12.0f);
         const float fc = fw_clampf(cutoff * fw_exp2f(oct), 5.0f, max_fc);
 

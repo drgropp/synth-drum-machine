@@ -48,6 +48,16 @@ int g_failures = 0;
     X(test_kick_model_interface)          \
     X(test_tempclock)                     \
     X(test_mixbus)                        \
+    X(test_midi_parser)                   \
+    X(test_midi_inbox_placement)          \
+    X(test_keyboard_midi_cvs)             \
+    X(test_vca_velocity_vcf_mod)          \
+    X(test_tempo_tracker)                 \
+    X(test_tempclock_external)            \
+    X(test_midi_router)                   \
+    X(test_midi_learn_settings)           \
+    X(test_engine_event_placement)        \
+    X(test_midi_full_patch)               \
     X(test_wav_writer)                    \
     X(test_recorder)                      \
     X(test_patch_integration)

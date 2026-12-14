@@ -3,7 +3,8 @@
 A virtual modular synthesizer and drum machine, written in C17. See
 [VISION.md](VISION.md) for what it is meant to become and
 [ROADMAP.md](ROADMAP.md) for the plan. **Milestones 1** (engine, core
-modules, WAV recording) **and 2** (kick module v1) are complete.
+modules, WAV recording), **2** (kick module v1) **and 3** (MIDI input) are
+complete.
 
 ## Build and run (Windows, MinGW gcc)
 
@@ -23,8 +24,9 @@ The exe is statically linked and can be run from anywhere. Recordings go to
 `./recordings/` relative to the current directory.
 
 Smoke test of the live app (opens the window and audio device, plays two
-notes and kicks, runs the test clock, records it all, saves a screenshot,
-exits):
+notes and a kick through the MIDI path, connects the built-in MIDI test
+player, records it all, saves a screenshot, exits; it never touches the
+MIDI settings file):
 
 ```sh
 FERNWIRE_SMOKE=build/smoke.png ./build/fernwire.exe
@@ -41,7 +43,10 @@ FERNWIRE_SMOKE=build/smoke.png ./build/fernwire.exe
 | `1` or the KICK pad | hit the kick (higher on the pad = harder) |
 | TEST CLOCK `RUN` | temporary four-on-the-floor clock for the kick, `BPM` knob |
 | Space or the REC button | start/stop recording (24-bit 48 kHz stereo WAV) |
-| Knobs | drag vertically (Shift = fine), mouse wheel, double-click or right-click = default |
+| Knobs | drag vertically (Shift = fine), mouse wheel, double-click = default |
+| Right-click a knob | menu: MIDI learn / clear mapping / reset to default |
+| Esc | cancel MIDI learn |
+| Any MIDI input | see [MIDI](#midi) |
 
 The keyboard is mono with last-note priority. RETRIG on means every new
 key restarts the envelopes; with it off, legato playing doesn't.
@@ -66,14 +71,66 @@ A hit that arrives while the previous one rings fades the old one out over
 *model* (`dsp/kick_model.h`), a table of functions behind the same knobs;
 milestone 6 adds more models.
 
+## MIDI
+
+Pick an input in the MIDI panel (click a port, then CONNECT, or click it
+twice). RESCAN lists newly plugged devices.
+
+| MIDI | Goes to |
+|---|---|
+| Notes on the SYNTH CHANNEL (default 1, or OMNI) | the keyboard: pitch, gate, velocity |
+| Velocity | VCA level, scaled by its `VEL AMT` knob (square law; 0% = no effect) |
+| Pitch bend | ± `BEND` semitones (KEYBOARD panel, default 2) |
+| Mod wheel (CC 1) | VCF cutoff through the VCF's `MOD AMT` (default: full wheel = +3 octaves), unless a knob has MIDI-learned CC 1 |
+| CC 120 / 123 | all notes off |
+| KICK NOTE (default 36) on the KICK CHANNEL (default 10) | kick hit; velocity acts like the accent CV (through `ACCENT`) |
+| Clock, Start, Stop, Continue (CLOCK SOURCE = MIDI) | the TEST CLOCK follows: tempo from the clock, beats locked to every 24th tick; with no clock for 0.5 s it returns to its own RUN / BPM |
+| Any CC | knobs that learned it |
+
+**MIDI learn:** right-click a knob → *MIDI learn* → move a controller. The
+knob shows `CC74` (or whichever) from then on. Right-click it again →
+*Clear CC…* to forget it. One controller can drive several knobs.
+
+**Settings file:** the device, channels, kick note, clock source and all
+mappings are saved as plain text to `fernwire-midi.txt` next to the exe
+(`build/` when run with `make run`), on every change and on exit, and
+loaded at start. You can edit it by hand: `map 1 74 VCF / CUTOFF`.
+
+**Timing:** the computer keys, the on-screen piano and the pad send MIDI
+messages into the same timestamped queue as the MIDI device. Every event is
+played exactly one audio period later (5–10 ms) at its exact sample in the
+block, so the timing between events is kept, whatever the block size.
+
+### Testing without a MIDI keyboard
+
+1. **The built-in test player.** The last port in the list is always
+   *Fernwire test player (built-in)*. Connect it: it streams a 4-bar loop at
+   118 BPM as raw MIDI bytes through the same parser a device uses: clock
+   and Start (the kick locks to it, the MIDI panel shows `clock: 118.0 bpm`),
+   a bass line on channel 1 with running status and velocity-0 note-offs,
+   a mod-wheel sweep, a pitch-bend scoop, extra soft kicks on note 36 /
+   channel 10, and a sysex message that must be (and is) ignored. Watch
+   the MONITOR. Try MIDI learn with it: right-click any knob → *MIDI learn*,
+   and the next mod-wheel message (CC 1) maps it.
+2. **The computer keyboard, the piano and the pad** already go through the
+   MIDI path: their messages show up in the MONITOR as `UI`.
+3. **A virtual MIDI cable**, to drive Fernwire from a DAW or a software
+   keyboard: install a loopback driver (e.g. loopMIDI), send to it from
+   your DAW or a virtual piano app (e.g. VMPK), RESCAN, and connect to the
+   loopback port. Set the DAW to send MIDI clock to test external sync.
+4. **The unit tests** (`make test`) include a fake MIDI device that feeds
+   the test player's bytes, with timing jitter, through the full patch.
+
 ## The patch (hard-wired until milestone 4)
 
 ```
+MIDI / keys / piano / pad ──► inbox ──► router ──► KEYBOARD, KICK, TEST CLOCK, learned knobs
 KEYBOARD.pitch ──► VCO.pitch            KEYBOARD.pitch ──► VCF.pitch (keytrack)
+KEYBOARD.vel ──► VCA.vel               KEYBOARD.mod (mod wheel) ──► VCF.mod
 VCO.saw / pulse / tri + NOISE.white ──► MIXER ──► VCF ──► VCA ──► MIX.synth
 KEYBOARD.gate/trig ──► FILTER ENV ──► VCF.cv
 KEYBOARD.gate/trig ──► AMP ENV ───► VCA.cv
-TEST CLOCK.trig/accent ──► KICK ──► MIX.kick       (+ pad / 1 key hits)
+TEST CLOCK.trig/accent ──► KICK ──► MIX.kick       (+ kick-note hits)
 MIX ──► OUTPUT (L, normalled to R)
 ```
 
@@ -81,9 +138,10 @@ MIX ──► OUTPUT (L, normalled to R)
 
 ```
 src/dsp       all sound code: plain C17, no raylib, no allocation, no locks
-src/io        WAV writer + recorder (ring-buffered from the audio thread)
-src/engine    patch + recorder behind one render callback
-src/platform  miniaudio audio device (its own audio thread)
+src/midi      MIDI parser, timestamped inbox, router, learn table: same rules as dsp
+src/io        WAV writer + recorder, MIDI settings text file
+src/engine    patch + recorder + MIDI path behind one render callback
+src/platform  miniaudio audio device, WinMM MIDI input, monotonic clock
 src/app       raylib window, knobs, meters, piano: the only code that sees raylib
 tests         unit tests for every module, linked without raylib or miniaudio
 ```
@@ -97,8 +155,15 @@ tests         unit tests for every module, linked without raylib or miniaudio
 - **UI → audio**: each param's target is a single atomic word. The audio
   thread smooths the knob *position* with a one-pole filter and maps it
   through the param's curve, so exponential params glide evenly. Notes go
-  through a lock-free SPSC ring, recording goes back through another, and
-  the meters are atomics that are read and reset by the UI.
+  through the MIDI inbox (one lock-free SPSC ring per source: MIDI driver
+  thread, UI thread), recording goes back through another ring, and the
+  meters are atomics that are read and reset by the UI.
+- **MIDI**: the driver thread parses bytes (running status, sysex skipped,
+  realtime anywhere), stamps each message on one monotonic clock and pushes
+  it to its ring. The audio callback collects the events of the previous
+  period, splits its block at each event's sample and lets the router apply
+  them there. MIDI clock goes through a least-squares tempo tracker and a
+  gentle phase lock, so the kick is steadier than the incoming ticks.
 - **Sound quality**: PolyBLEP saw/pulse, PolyBLAMP triangle, a TPT
   (zero-delay-feedback) state-variable filter recomputed every sample, RC-style
   exponential envelopes, slow analog drift on the VCO, a 2x oversampled
@@ -106,8 +171,9 @@ tests         unit tests for every module, linked without raylib or miniaudio
   dither to 24 bits, and FTZ/DAZ on the audio thread. Per-sample math uses
   inline `exp2`/`sin`/`tan`/`tanh` that are tested against libm to within
   a few ulp. MinGW's libm versions are several times slower.
-- `make test` also runs `check-dsp`, which fails the build if `src/dsp`
-  references raylib/miniaudio or calls malloc/free/mutex functions.
+- `make test` also runs `check-dsp`, which fails the build if `src/dsp` or
+  `src/midi` references raylib/miniaudio/windows.h or calls
+  malloc/free/mutex functions.
 
 ## Files
 
@@ -143,10 +209,20 @@ tests         unit tests for every module, linked without raylib or miniaudio
 | `src/dsp/patch.h/.c` | The hard-wired patch and the interleaved stereo render loop |
 | `src/io/wav_writer.h/.c` | 24-bit PCM WAV writer with TPDF dither |
 | `src/io/recorder.h/.c` | Real-time-safe recorder: audio thread → ring → WAV file on the UI thread |
-| `src/engine/engine.h/.c` | Patch + recorder behind one render callback |
+| `src/io/midi_settings.h/.c` | MIDI settings + learn mappings as a plain text file (save/load, tolerant parser) |
+| `src/midi/midi.h/.c` | MIDI message types, decoding (vel-0 note-on = off, 14-bit bend), constructors, monitor text |
+| `src/midi/midi_parser.h/.c` | Byte-stream parser: running status, realtime anywhere, sysex skipped, Windows packed messages |
+| `src/midi/midi_inbox.h/.c` | Timestamped per-source SPSC queues; places events on their sample in the block (smoothed block clock) |
+| `src/midi/midi_learn.h/.c` | Lock-free CC → knob table, learn capture |
+| `src/midi/midi_router.h/.c` | Applies MIDI to the patch: synth channel, kick note, bend, mod wheel, clock, learned CCs; monitor ring |
+| `src/midi/midi_demo.h/.c` | The built-in test player's 4-bar MIDI loop as raw bytes |
+| `src/engine/engine.h/.c` | Patch + recorder + MIDI inbox/router behind one render callback (block split at event samples) |
 | `src/platform/audio_out.h/.c` | miniaudio playback device (private static copy), FTZ/DAZ on the audio thread |
-| `src/app/ui.h/.c` | raylib widgets: knob, on/off toggle, button, segmented dB meter, palette |
-| `src/app/main.c` | App: window, panel layout, piano, kick pad + `1` key, record toggle, meters, smoke mode |
+| `src/platform/clock.h/.c` | One monotonic clock (QueryPerformanceCounter) for all timestamps |
+| `src/platform/midi_in.h/.c` | MIDI ports: platform-neutral API (in/out listing), WinMM input backend, built-in test player port |
+| `src/app/ui.h/.c` | raylib widgets: knob, on/off toggle, buttons, segmented dB meter, palette, input blocking for popups |
+| `src/app/midi_ui.h/.c` | MIDI panel (ports, channels, kick note, clock source), monitor, learn menu and knob badges, settings autosave |
+| `src/app/main.c` | App: window, panel layout, piano / keys / pad as MIDI messages, record toggle, meters, smoke mode |
 | `tests/test.h` | Minimal CHECK / CHECK_NEAR test macros |
 | `tests/test_util.h/.c` | Test helpers: render a module, RMS/peak/DFT, sine-gain measurement |
 | `tests/test_main.c` | Test runner listing every test |
@@ -158,3 +234,4 @@ tests         unit tests for every module, linked without raylib or miniaudio
 | `tests/test_output.c` | Limiter curve, oversampler passband/stopband, DC blocker, metering, limiter aliasing |
 | `tests/test_io.c` | WAV format/bytes, dither bounds, recorder, full patch + engine integration |
 | `tests/test_kick.c` | Kick pitch sweep/timing/curve, amp shape, accent, DC, clicks at trigger/retrigger, drive aliasing, level vs limiter, CPU; test clock; MIX bus |
+| `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, router, learn + settings round trip, fake MIDI device through the full patch |

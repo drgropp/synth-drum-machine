@@ -1,19 +1,23 @@
 // Fernwire app: window, knob panels, computer-keyboard piano, kick pad,
-// record button, output meter. The UI thread only talks to the audio thread
-// through lock-free paths: param atomics, the keyboard and kick event rings,
-// the recorder ring and the output meter / kick hit atomics.
+// MIDI panel, record button, output meter. The UI thread only talks to the
+// audio thread through lock-free paths: param atomics, the engine's MIDI
+// inbox (computer keys, piano and pad send MIDI messages, the same path as
+// a MIDI device), the recorder ring and the meter / kick hit atomics.
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "app/midi_ui.h"
 #include "app/ui.h"
 #include "engine/engine.h"
 #include "platform/audio_out.h"
+#include "platform/clock.h"
+#include "platform/midi_in.h"
 #include "raylib.h"
 
-#define WIN_W 1400
+#define WIN_W 1560
 #define WIN_H 800 // fits a 1600x900 screen with the title bar and taskbar
 #define KNOB_R 18.0f
 #define CELL_W 74
@@ -22,6 +26,9 @@
 #define PANEL_HEAD 34
 #define PANEL_GAP 14
 #define PERIOD_FRAMES 256 // 5.3 ms at 48 kHz
+#define FW_KB_NOTES 25    // on-screen / computer keyboard: C3..C5
+#define KB_BASE_NOTE 48   // MIDI note of its lowest key (C3)
+#define KEY_VELOCITY 100  // computer keys
 
 static FwEngine g_engine; // large (recorder ring): static, never on the stack
 
@@ -41,6 +48,7 @@ typedef struct {
     Color accent;
     Rectangle rect;
     int cols;
+    int rack_index; // for MIDI learn slots
     bool row_break; // start a new row with this panel
     bool has_pad;   // draw the kick pad after the knobs
     const char* tag; // small text at the right of the header
@@ -52,7 +60,9 @@ typedef struct {
     int n_panels;
     bool key_down[FW_KB_NOTES]; // held on the computer keyboard
     int mouse_note;             // held with the mouse on the piano, -1 = none
+    int mouse_vel;              // its velocity (from where the key was hit)
     bool sounding[FW_KB_NOTES]; // what we've told the engine is held
+    int sent_channel;           // channel those notes went out on
     float meter[2], hold[2];
     double hold_time[2];
     double limit_lamp_until;
@@ -60,6 +70,8 @@ typedef struct {
     bool audio_ok;
     unsigned kick_hits_seen;
     float pad_flash;
+    int pad_note;               // kick note held on the pad / 1 key, -1 = none
+    MidiUi midi;
 } App;
 
 // ---------------------------------------------------------------- layout
@@ -69,6 +81,9 @@ static Panel* add_panel(App* a, FwModule* m, Color accent) {
     memset(p, 0, sizeof *p);
     p->m = m;
     p->accent = accent;
+    p->rack_index = -1;
+    for (int i = 0; i < g_engine.patch.rack.count; ++i)
+        if (g_engine.patch.rack.modules[i] == m) p->rack_index = i;
     if (strcmp(m->label, m->cls->name) != 0) p->tag = m->cls->name; // e.g. "ADSR"
     const int n = m->cls->n_params;
     // Up to 4 knobs in a row; 5-6 in rows of 3; more in two rows.
@@ -97,14 +112,34 @@ static void layout_panels(App* a, float x0, float y0, float max_x) {
 
 // ---------------------------------------------------------------- notes
 
+static void send_ui(FwMidiMsg msg) { fw_engine_send(&g_engine, FW_MIDI_SRC_UI, msg); }
+
+// Computer keys and the on-screen piano send MIDI notes on the synth
+// channel: exactly what a MIDI keyboard would.
 static void sync_notes(App* a) {
-    FwKeyboard* kb = &g_engine.patch.kb;
+    const int ch = midi_ui_synth_channel(&a->midi);
     for (int n = 0; n < FW_KB_NOTES; ++n) {
         const bool want = a->key_down[n] || a->mouse_note == n;
-        if (want && !a->sounding[n]) fw_keyboard_note_on(kb, n);
-        if (!want && a->sounding[n]) fw_keyboard_note_off(kb, n);
+        if (want && !a->sounding[n]) {
+            const int vel = a->mouse_note == n && !a->key_down[n] ? a->mouse_vel : KEY_VELOCITY;
+            send_ui(fw_midi_note_on(ch, KB_BASE_NOTE + n, vel));
+            a->sent_channel = ch;
+        }
+        if (!want && a->sounding[n]) send_ui(fw_midi_note_off(a->sent_channel, KB_BASE_NOTE + n));
         a->sounding[n] = want;
     }
+}
+
+static void kick_press(App* a, int velocity) {
+    if (a->pad_note >= 0) return;
+    a->pad_note = midi_ui_kick_note(&a->midi);
+    send_ui(fw_midi_note_on(midi_ui_kick_channel(&a->midi), a->pad_note, velocity));
+}
+
+static void kick_release(App* a) {
+    if (a->pad_note < 0) return;
+    send_ui(fw_midi_note_off(midi_ui_kick_channel(&a->midi), a->pad_note));
+    a->pad_note = -1;
 }
 
 static void handle_note_keys(App* a) {
@@ -122,7 +157,8 @@ static void handle_note_keys(App* a) {
     const float step = 1.0f / 6.0f; // the octave knob spans -3..+3
     if (IsKeyPressed(KEY_UP)) fw_param_set_norm(oct, fw_param_get_norm(oct) + step);
     if (IsKeyPressed(KEY_DOWN)) fw_param_set_norm(oct, fw_param_get_norm(oct) - step);
-    if (IsKeyPressed(KEY_ONE)) fw_kick_trigger(&g_engine.patch.kick, 1.0f);
+    if (IsKeyPressed(KEY_ONE)) kick_press(a, 127);
+    if (IsKeyReleased(KEY_ONE)) kick_release(a);
 }
 
 // ---------------------------------------------------------------- record
@@ -162,25 +198,36 @@ static void draw_panel(App* a, Panel* p, int panel_index) {
         Vector2 c = {p->rect.x + 10 + col * CELL_W + CELL_W / 2.0f,
                      p->rect.y + PANEL_HEAD + row * CELL_H + KNOB_R + 8};
         FwParam* prm = &m->params[i];
+        const int id = (panel_index + 1) * 100 + i + 1;
         if (prm->desc->unit && strcmp(prm->desc->unit, "on/off") == 0)
-            ui_toggle(c, KNOB_R, prm, p->accent);
+            ui_toggle(&a->ui, id, c, KNOB_R, prm, p->accent);
         else
-            ui_knob(&a->ui, (panel_index + 1) * 100 + i + 1, c, KNOB_R, prm, p->accent);
+            ui_knob(&a->ui, id, c, KNOB_R, prm, p->accent);
+        if (p->rack_index < 0) continue;
+        const int slot = fw_learn_slot(p->rack_index, i);
+        midi_ui_knob_overlay(&a->midi, slot, c, KNOB_R);
+        if (a->ui.context_id == id) {
+            char title[64];
+            snprintf(title, sizeof title, "%s / %s", m->label, prm->desc->name);
+            midi_ui_open_menu(&a->midi, slot, prm, title, GetMousePosition());
+        }
     }
 }
 
-// The kick pad: click to hit; higher on the pad = harder (velocity 0.3..1).
-// It flashes on every hit, whatever started it (pad, 1 key, test clock).
+// The kick pad: click to hit; higher on the pad = harder (velocity 38..127).
+// It sends the kick note like a MIDI pad would, and flashes on every hit,
+// whatever started it (pad, 1 key, MIDI, test clock).
 static void draw_kick_pad(App* a, Panel* p) {
     FwKick* kick = &g_engine.patch.kick;
     Rectangle r = {p->rect.x + 10 + p->cols * CELL_W + 4, p->rect.y + PANEL_HEAD, PAD_W,
                    p->rect.height - PANEL_HEAD - 12};
     const Vector2 mouse = GetMousePosition();
-    const bool over = CheckCollisionPointRec(mouse, r);
+    const bool over = !ui_blocked() && CheckCollisionPointRec(mouse, r);
     if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && a->ui.active == 0) {
         const float rel = (mouse.y - r.y) / r.height; // 0 top .. 1 bottom
-        fw_kick_trigger(kick, 1.0f - 0.7f * rel);
+        kick_press(a, (int)lroundf(127.0f * (1.0f - 0.7f * rel)));
     }
+    if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && !IsKeyDown(KEY_ONE)) kick_release(a);
     const unsigned hits = fw_kick_hits(kick);
     if (hits != a->kick_hits_seen) {
         a->kick_hits_seen = hits;
@@ -225,8 +272,14 @@ static void draw_piano(App* a, float x0, float y0) {
                 hover = n;
                 break;
             }
-    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && a->ui.active == 0) {
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || a->mouse_note >= 0) a->mouse_note = hover;
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && a->ui.active == 0 && !ui_blocked()) {
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || a->mouse_note >= 0) {
+            if (hover != a->mouse_note && hover >= 0) { // lower on the key = louder, like a real key
+                const float rel = (mouse.y - rects[hover].y) / rects[hover].height;
+                a->mouse_vel = (int)lroundf(40.0f + 87.0f * fminf(fmaxf(rel, 0.0f), 1.0f));
+            }
+            a->mouse_note = hover;
+        }
     } else {
         a->mouse_note = -1;
     }
@@ -235,7 +288,7 @@ static void draw_piano(App* a, float x0, float y0) {
         for (int n = 0; n < FW_KB_NOTES; ++n) {
             if (is_black(n) != (pass == 1)) continue;
             const bool held = a->sounding[n];
-            const bool lead = n == sounding;
+            const bool lead = n + KB_BASE_NOTE == sounding;
             Color body = is_black(n) ? (Color){28, 30, 29, 255} : (Color){226, 228, 218, 255};
             if (held) body = is_black(n) ? (Color){70, 120, 66, 255} : (Color){168, 220, 160, 255};
             if (lead) body = UI_FERN;
@@ -288,7 +341,7 @@ static void draw_meters(App* a, float x, float y, float h) {
 static void draw_top_bar(App* a) {
     DrawRectangle(0, 0, WIN_W, 56, (Color){24, 27, 25, 255});
     DrawText("FERNWIRE", 20, 14, 30, UI_FERN);
-    DrawText("modular synth + kick  /  milestone 2", 20 + MeasureText("FERNWIRE", 30) + 14, 26, 10, UI_TEXT_DIM);
+    DrawText("modular synth + kick  /  milestone 3", 20 + MeasureText("FERNWIRE", 30) + 14, 26, 10, UI_TEXT_DIM);
 
     FwRecorder* rec = &g_engine.rec;
     const bool recording = fw_recorder_is_recording(rec);
@@ -306,7 +359,11 @@ static void draw_top_bar(App* a) {
     } else {
         DrawCircle(574, 28, 8, (Color){60, 40, 38, 255});
     }
-    DrawText(a->status, 590, 38, 10, recording ? UI_TEXT_DIM : UI_TEXT);
+    const char* learn = midi_ui_learn_status(&a->midi);
+    if (learn)
+        DrawText(learn, 590, 38, 10, UI_WARN);
+    else
+        DrawText(a->status, 590, 38, 10, recording ? UI_TEXT_DIM : UI_TEXT);
     const char* dev = fw_audio_description();
     DrawText(dev, WIN_W - 20 - MeasureText(dev, 10), 14, 10, a->audio_ok ? UI_TEXT_DIM : UI_REC);
 }
@@ -318,9 +375,11 @@ int main(void) {
     App* a = &app;
     memset(a, 0, sizeof *a);
     a->mouse_note = -1;
+    a->pad_note = -1;
     snprintf(a->status, sizeof a->status, "Press SPACE or REC to record a 24-bit WAV");
 
     fw_engine_init(&g_engine, FW_SAMPLE_RATE);
+    g_engine.now = fw_time_now; // one clock for MIDI, UI events and audio
     FwPatch* p = &g_engine.patch;
     // Row 1: the synth voice. Row 2: its envelopes and the main mix.
     // Row 3: drums.
@@ -350,6 +409,9 @@ int main(void) {
         bottom = fmaxf(bottom, a->panels[i].rect.y + a->panels[i].rect.height);
     outp->rect = (Rectangle){WIN_W - 126, 72, 106, bottom - 72};
     const float piano_y = bottom + 24;
+    // MIDI panel: the rest of the drum row.
+    const Rectangle midi_r = {clockp->rect.x + clockp->rect.width + PANEL_GAP, kickp->rect.y,
+                              WIN_W - 150 - (clockp->rect.x + clockp->rect.width + PANEL_GAP), kickp->rect.height};
 
     // No VSYNC hint: on some drivers it fights SetTargetFPS and halves the
     // frame rate (measured 45 ms frames vs a steady 16.7 ms without it).
@@ -358,27 +420,34 @@ int main(void) {
     SetExitKey(KEY_NULL); // Esc must not quit mid-performance
     SetTargetFPS(60);
 
+    // Smoke-test mode (FERNWIRE_SMOKE=shot.png): hold notes, hit the kick,
+    // connect the built-in MIDI test player, record, save a screenshot after
+    // ~1.5 s and exit. Exercises the whole live path. It never reads or
+    // writes the MIDI settings file.
+    const char* smoke = getenv("FERNWIRE_SMOKE");
+    midi_ui_init(&a->midi, &g_engine, smoke == NULL, GetApplicationDirectory());
+
     a->audio_ok = fw_audio_start(FW_SAMPLE_RATE, PERIOD_FRAMES, fw_engine_render, &g_engine) == 0;
 
-    // Smoke-test mode (FERNWIRE_SMOKE=shot.png): hold a note, record, save a
-    // screenshot after ~1.5 s and exit. Exercises the whole live path.
-    const char* smoke = getenv("FERNWIRE_SMOKE");
     int frame = 0;
     double t10 = 0.0, worst = 0.0;
 
     while (!WindowShouldClose()) {
         ui_begin(&a->ui);
+        ui_set_blocked(midi_ui_menu_input(&a->midi));
         handle_note_keys(a);
         if (smoke) {
             if (frame == 10) toggle_record(a);
-            a->key_down[12] = frame >= 10 && frame < 70; // C4
-            a->key_down[19] = frame >= 30 && frame < 70; // G4 (last-note priority)
-            if (frame == 12) fw_kick_trigger(&g_engine.patch.kick, 1.0f);
-            if (frame == 40) fw_param_set_value(&g_engine.patch.clock.m.params[FW_CLOCK_P_RUN], 1.0f);
+            a->key_down[12] = frame >= 10 && frame < 40; // C4
+            a->key_down[19] = frame >= 20 && frame < 40; // G4 (last-note priority)
+            if (frame == 12) kick_press(a, 127);
+            if (frame == 14) kick_release(a);
+            if (frame == 30) midi_ui_connect(&a->midi, a->midi.n_ports - 1); // the test player
         }
         if (IsKeyPressed(KEY_SPACE)) toggle_record(a);
         fw_recorder_pump(&g_engine.rec);
         update_meters(a);
+        midi_ui_update(&a->midi);
 
         BeginDrawing();
         ClearBackground(UI_BG);
@@ -390,21 +459,23 @@ int main(void) {
         draw_piano(a, 20, piano_y);
         sync_notes(a); // after the piano so mouse notes count this frame
         draw_meters(a, outp->rect.x + 16, outp->rect.y + 150, outp->rect.height - 222);
+        midi_ui_draw_panel(&a->midi, midi_r);
 
         const float tx = 20 + 15 * 42 + 24; // text to the right of the piano
         DrawText("PATCH", (int)tx, (int)piano_y, 10, UI_TEXT);
         DrawText("keyboard -> VCO (saw/pulse/tri) + noise -> mixer -> VCF -> VCA -> MIX", (int)tx,
                  (int)piano_y + 16, 10, UI_TEXT_DIM);
-        DrawText("filter env -> VCF cutoff,  amp env -> VCA,  keyboard pitch -> VCF keytrack", (int)tx,
-                 (int)piano_y + 30, 10, UI_TEXT_DIM);
-        DrawText("test clock (trig + accent) -> KICK -> MIX -> OUTPUT", (int)tx, (int)piano_y + 44, 10,
-                 UI_TEXT_DIM);
+        DrawText("filter env -> VCF cutoff,  amp env -> VCA,  keyboard pitch / mod wheel -> VCF,  velocity -> VCA",
+                 (int)tx, (int)piano_y + 30, 10, UI_TEXT_DIM);
+        DrawText("test clock (internal or MIDI clock) -> KICK -> MIX -> OUTPUT,  kick note -> KICK", (int)tx,
+                 (int)piano_y + 44, 10, UI_TEXT_DIM);
         DrawText("PLAY", (int)tx, (int)piano_y + 66, 10, UI_TEXT);
-        DrawText("Z..M = C3..B3,  Q..I = C4..C5,  UP/DOWN octave,  1 = kick,  SPACE = record", (int)tx,
-                 (int)piano_y + 82, 10, UI_TEXT_DIM);
-        DrawText("knobs: drag (Shift = fine), wheel, double/right-click = default", (int)tx, (int)piano_y + 96,
-                 10, UI_TEXT_DIM);
+        DrawText("Z..M = C3..B3,  Q..I = C4..C5,  UP/DOWN octave,  1 = kick,  SPACE = record,  or any MIDI input",
+                 (int)tx, (int)piano_y + 82, 10, UI_TEXT_DIM);
+        DrawText("knobs: drag (Shift = fine), wheel, double-click = default, right-click = MIDI learn menu", (int)tx,
+                 (int)piano_y + 96, 10, UI_TEXT_DIM);
         if (!a->audio_ok) DrawText("No audio device: running silent.", (int)tx, (int)piano_y + 116, 20, UI_REC);
+        midi_ui_menu_draw(&a->midi);
         EndDrawing();
         if (smoke && ++frame == 10) t10 = GetTime();
         if (smoke && frame > 10 && GetFrameTime() > worst) worst = GetFrameTime();
@@ -416,10 +487,14 @@ int main(void) {
             toggle_record(a);
             printf("smoke: audio=%s | %s\n", a->audio_ok ? "ok" : "FAILED", fw_audio_description());
             printf("smoke: %s\n", a->status);
+            printf("smoke: midi inputs %d, test player sent %u messages, clock %.1f bpm, kick hits %u\n",
+                   a->midi.n_ports, fw_midi_in_received(), fw_tempclock_ext_bpm(&g_engine.patch.clock),
+                   fw_kick_hits(&g_engine.patch.kick));
             break;
         }
     }
 
+    midi_ui_shutdown(&a->midi); // saves settings, closes the device
     fw_audio_stop();
     if (fw_recorder_is_recording(&g_engine.rec)) fw_recorder_stop(&g_engine.rec);
     CloseWindow();

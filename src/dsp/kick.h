@@ -72,6 +72,7 @@ typedef struct {
     int trig_high;
     int idle_samples;   // samples since anything was sounding (skip work when idle)
     int oversample;     // 1 normally; 0 only for tests (drive runs at 1x)
+    float acc_amt;      // ACCENT, as of the last block (for fw_kick_hit)
     FwOversampler2x os;
     float dc_x1, dc_y1, dc_r;
     FwRing manual;      // float velocities from the UI thread
@@ -85,6 +86,10 @@ void fw_kick_init(FwKick* k, const char* label, float sample_rate, const FwKickM
 
 // UI thread (lock-free): start a hit at the next block with this velocity.
 void fw_kick_trigger(FwKick* k, float velocity);
+
+// Audio thread, between blocks (the MIDI router): start a hit at the next
+// sample. velocity 0..1 acts like the accent CV: through the ACCENT knob.
+void fw_kick_hit(FwKick* k, float velocity);
 unsigned fw_kick_hits(const FwKick* k);
 
 // The drive transfer curve: x in full-scale units, drive 0..1.

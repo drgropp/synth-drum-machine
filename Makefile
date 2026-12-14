@@ -15,6 +15,7 @@ DEPFLAGS = -MMD -MP
 BUILD := build
 
 DSP_SRC    := $(wildcard src/dsp/*.c)
+MIDI_SRC   := $(wildcard src/midi/*.c)
 IO_SRC     := $(wildcard src/io/*.c)
 ENGINE_SRC := $(wildcard src/engine/*.c)
 PLAT_SRC   := $(wildcard src/platform/*.c)
@@ -22,13 +23,14 @@ APP_SRC    := $(wildcard src/app/*.c)
 TEST_SRC   := $(wildcard tests/*.c)
 
 DSP_OBJ    := $(DSP_SRC:%.c=$(BUILD)/%.o)
+MIDI_OBJ   := $(MIDI_SRC:%.c=$(BUILD)/%.o)
 IO_OBJ     := $(IO_SRC:%.c=$(BUILD)/%.o)
 ENGINE_OBJ := $(ENGINE_SRC:%.c=$(BUILD)/%.o)
 PLAT_OBJ   := $(PLAT_SRC:%.c=$(BUILD)/%.o)
 APP_OBJ    := $(APP_SRC:%.c=$(BUILD)/%.o)
 TEST_OBJ   := $(TEST_SRC:%.c=$(BUILD)/%.o)
 
-CORE_OBJ := $(DSP_OBJ) $(IO_OBJ) $(ENGINE_OBJ)
+CORE_OBJ := $(DSP_OBJ) $(MIDI_OBJ) $(IO_OBJ) $(ENGINE_OBJ)
 
 APP   := $(BUILD)/fernwire.exe
 TESTS := $(BUILD)/fernwire_tests.exe
@@ -44,13 +46,17 @@ all: $(APP)
 $(APP): $(CORE_OBJ) $(PLAT_OBJ) $(APP_OBJ)
 	$(CC) $^ -o $@ $(APP_LIBS) $(STATIC)
 
-# Tests link only dsp + io + engine: no raylib, no miniaudio. If core code
+# Tests link only dsp + midi + io + engine: no raylib, no miniaudio. If core code
 # ever depends on either, this fails to build.
 $(TESTS): $(CORE_OBJ) $(TEST_OBJ)
 	$(CC) $^ -o $@ -lm $(STATIC)
 
-# dsp / io / engine: plain C17, only src/ on the include path.
+# dsp / midi / io / engine: plain C17, only src/ on the include path.
 $(BUILD)/src/dsp/%.o: src/dsp/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -Isrc -c $< -o $@
+
+$(BUILD)/src/midi/%.o: src/midi/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(DEPFLAGS) -Isrc -c $< -o $@
 
@@ -82,14 +88,14 @@ run: $(APP)
 test: check-dsp $(TESTS)
 	./$(TESTS)
 
-# Guard the core rules: src/dsp never touches raylib/miniaudio, and never
-# allocates or locks (the audio path is real-time safe).
+# Guard the core rules: src/dsp and src/midi never touch raylib, miniaudio
+# or the OS, and never allocate or lock (the audio path is real-time safe).
 check-dsp:
-	@if grep -rnE 'raylib|raymath|rlgl|miniaudio' src/dsp src/io src/engine; then \
-		echo "error: src/dsp, src/io and src/engine must not reference raylib or miniaudio"; exit 1; fi
-	@if grep -rnE '\b(malloc|calloc|realloc|free|mtx_lock|pthread_mutex|EnterCriticalSection)\s*\(' src/dsp; then \
-		echo "error: src/dsp must not allocate or lock"; exit 1; fi
-	@echo "check-dsp: src/dsp is raylib-free, allocation-free and lock-free"
+	@if grep -rnE 'raylib|raymath|rlgl|miniaudio|windows\.h|mmsystem' src/dsp src/midi src/io src/engine; then \
+		echo "error: src/dsp, src/midi, src/io and src/engine must not reference raylib, miniaudio or the OS"; exit 1; fi
+	@if grep -rnE '\b(malloc|calloc|realloc|free|mtx_lock|pthread_mutex|EnterCriticalSection)\s*\(' src/dsp src/midi; then \
+		echo "error: src/dsp and src/midi must not allocate or lock"; exit 1; fi
+	@echo "check-dsp: src/dsp and src/midi are raylib-free, OS-free, allocation-free and lock-free"
 
 clean:
 	rm -rf $(BUILD)

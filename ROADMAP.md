@@ -17,7 +17,7 @@ Each milestone ends with all tests passing and a commit.
   on the VCA and the filter.
 - UI: a raylib knob panel per module, a record indicator, and an output meter.
 
-## 2. Kick module v1  ✅ (current)
+## 2. Kick module v1  ✅
 - Pitch envelope with an adjustable curve (start pitch, end pitch, time, shape).
 - Transient click/noise layer with its own decay and tone.
 - Attack / length / sustain shaping.
@@ -26,9 +26,16 @@ Each milestone ends with all tests passing and a commit.
 - Kick mixed with the synth on a MIX bus; pad, `1` key and a temporary
   four-on-the-floor test clock (replaced in milestone 5).
 
-## 3. MIDI input
+## 3. MIDI input  ✅ (current)
 - Notes, CC, and clock (24 PPQN) in.
 - MIDI learn for any knob.
+- WinMM input behind a platform-neutral port API (ALSA and MIDI out later);
+  driver thread → lock-free timestamped queue → events on their exact sample.
+- Velocity → VCA (VEL AMT), pitch bend (BEND range), mod wheel → VCF (MOD AMT),
+  kick note/channel with velocity → accent, MIDI clock drives the test clock.
+- MIDI panel (ports, channels, kick note, clock source), monitor, learn menu,
+  settings saved as plain text. Built-in test player port for testing
+  without hardware.
 
 ## 4. Patching UI
 - Jacks on every panel, cables dragged with the mouse.

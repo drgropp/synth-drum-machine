@@ -8,8 +8,14 @@
 #define DRAG_PIXELS_FULL 220.0f // pixels of drag for the whole range
 #define DOUBLE_CLICK_S 0.35
 
+static bool s_blocked;
+
+void ui_set_blocked(bool blocked) { s_blocked = blocked; }
+bool ui_blocked(void) { return s_blocked; }
+
 void ui_begin(UiState* ui) {
     ui->hot = 0;
+    ui->context_id = 0;
     if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) ui->active = 0;
 }
 
@@ -26,7 +32,7 @@ bool ui_knob(UiState* ui, int id, Vector2 c, float radius, FwParam* p, Color acc
     const FwParamDesc* d = p->desc;
     const Vector2 mouse = GetMousePosition();
     const float dx = mouse.x - c.x, dy = mouse.y - c.y;
-    const bool over = dx * dx + dy * dy <= (radius + 6) * (radius + 6);
+    const bool over = !s_blocked && dx * dx + dy * dy <= (radius + 6) * (radius + 6);
     const bool fine = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
     float pos = fw_param_get_norm(p);
     const float def_pos = fw_param_unmap(d, d->def);
@@ -44,7 +50,7 @@ bool ui_knob(UiState* ui, int id, Vector2 c, float radius, FwParam* p, Color acc
             ui->last_click_time = now;
         }
     }
-    if (over && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) pos = def_pos;
+    if (over && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) ui->context_id = id;
     if (ui->active == id) {
         const float delta = ui->drag_last_y - mouse.y;
         ui->drag_last_y = mouse.y;
@@ -83,14 +89,16 @@ bool ui_knob(UiState* ui, int id, Vector2 c, float radius, FwParam* p, Color acc
     return lit;
 }
 
-bool ui_toggle(Vector2 c, float radius, FwParam* p, Color accent) {
+bool ui_toggle(UiState* ui, int id, Vector2 c, float radius, FwParam* p, Color accent) {
     bool on = fw_param_get_norm(p) > 0.5f;
     Rectangle r = {c.x - radius - 4, c.y - radius * 0.6f, 2 * radius + 8, radius * 1.2f};
-    const bool over = CheckCollisionPointRec(GetMousePosition(), r);
+    const bool over = !s_blocked && CheckCollisionPointRec(GetMousePosition(), r);
+    if (over) ui->hot = id;
     if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         on = !on;
         fw_param_set_norm(p, on ? 1.0f : 0.0f);
     }
+    if (over && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) ui->context_id = id;
     DrawRectangleRounded(r, 0.5f, 8, on ? Fade(accent, 0.85f) : (Color){46, 51, 48, 255});
     DrawRectangleRoundedLinesEx(r, 0.5f, 8, 1.0f, over ? UI_TEXT_DIM : UI_PANEL_EDGE);
     const float knob_x = on ? r.x + r.width - r.height / 2 : r.x + r.height / 2;
@@ -100,12 +108,20 @@ bool ui_toggle(Vector2 c, float radius, FwParam* p, Color accent) {
     return on;
 }
 
-bool ui_button(Rectangle r, const char* text, Color fill, Color text_color) {
-    const bool over = CheckCollisionPointRec(GetMousePosition(), r);
+static bool button(Rectangle r, const char* text, Color fill, Color text_color, int size) {
+    const bool over = !s_blocked && CheckCollisionPointRec(GetMousePosition(), r);
     DrawRectangleRounded(r, 0.3f, 6, over ? ColorBrightness(fill, 0.15f) : fill);
     DrawRectangleRoundedLinesEx(r, 0.3f, 6, 1.0f, UI_PANEL_EDGE);
-    ui_text_centered(text, r.x + r.width / 2, r.y + (r.height - 20) / 2 + 1, 20, text_color);
+    ui_text_centered(text, r.x + r.width / 2, r.y + (r.height - size) / 2 + 1, size, text_color);
     return over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+bool ui_button(Rectangle r, const char* text, Color fill, Color text_color) {
+    return button(r, text, fill, text_color, 20);
+}
+
+bool ui_button_small(Rectangle r, const char* text, Color fill, Color text_color) {
+    return button(r, text, fill, text_color, 10);
 }
 
 static float db_to_frac(float db) {

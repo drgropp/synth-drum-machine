@@ -140,6 +140,7 @@ static void kick_process(FwModule* m, int n) {
 
     snapshot(k, n);
     const float acc_amt = fw_param_advance(&m->params[FW_KICK_P_ACCENT], n);
+    k->acc_amt = acc_amt;
 
     // Manual hits (UI) start at the top of the block.
     float vel;
@@ -210,8 +211,13 @@ void fw_kick_init(FwKick* k, const char* label, float sample_rate, const FwKickM
     for (int i = 0; i < FW_KICK_VOICES; ++i) model->voice_init(k->slots[i].mem.bytes, fw_seed_mix(seed, (uint32_t)i));
     fw_module_init(&k->m, &fw_kick_class, label, sample_rate);
     snapshot(k, 0);
+    k->acc_amt = fw_param_target_value(&k->m.params[FW_KICK_P_ACCENT]);
 }
 
 void fw_kick_trigger(FwKick* k, float velocity) { fw_ring_write(&k->manual, &velocity, 1); }
+
+void fw_kick_hit(FwKick* k, float velocity) {
+    start_hit(k, (1.0f - k->acc_amt) + k->acc_amt * fw_clampf(velocity, 0.0f, 1.0f));
+}
 
 unsigned fw_kick_hits(const FwKick* k) { return atomic_load_explicit(&((FwKick*)k)->hits, memory_order_relaxed); }

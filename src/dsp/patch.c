@@ -37,6 +37,8 @@ void fw_patch_init(FwPatch* p, float sample_rate) {
 
     fw_connect(&p->kb.m, FW_KB_OUT_PITCH, &p->vco.m, FW_VCO_IN_PITCH);
     fw_connect(&p->kb.m, FW_KB_OUT_PITCH, &p->vcf.m, FW_VCF_IN_PITCH);
+    fw_connect(&p->kb.m, FW_KB_OUT_VEL, &p->vca.m, FW_VCA_IN_VEL);
+    fw_connect(&p->kb.m, FW_KB_OUT_MOD, &p->vcf.m, FW_VCF_IN_MOD);
     fw_connect(&p->vco.m, FW_VCO_OUT_SAW, &p->mixer.m, FW_MIX_IN_1);
     fw_connect(&p->vco.m, FW_VCO_OUT_PULSE, &p->mixer.m, FW_MIX_IN_2);
     fw_connect(&p->vco.m, FW_VCO_OUT_TRI, &p->mixer.m, FW_MIX_IN_3);

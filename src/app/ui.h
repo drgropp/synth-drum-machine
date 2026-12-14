@@ -24,20 +24,28 @@ typedef struct {
     int last_click_id;
     double last_click_time;
     int hot;            // id under the mouse this frame
+    int context_id;     // knob/switch right-clicked this frame, 0 = none
 } UiState;
 
 void ui_begin(UiState* ui);
 
+// While blocked (a popup menu owns the mouse this frame), widgets draw but
+// ignore clicks, drags and the wheel.
+void ui_set_blocked(bool blocked);
+bool ui_blocked(void);
+
 // A knob for one param. id must be unique and nonzero. Drag vertically
-// (Shift = fine), mouse wheel, double-click or right-click = default.
+// (Shift = fine), mouse wheel, double-click = default. Right-click sets
+// ui->context_id (the app opens the MIDI learn menu).
 // Returns true while the knob is hovered or being dragged.
 bool ui_knob(UiState* ui, int id, Vector2 center, float radius, FwParam* p, Color accent);
 
 // An on/off switch for a two-state param (unit "on/off"), drawn in a knob
-// cell. Click flips it. Returns the new state.
-bool ui_toggle(Vector2 center, float radius, FwParam* p, Color accent);
+// cell. Click flips it; right-click sets ui->context_id. Returns the state.
+bool ui_toggle(UiState* ui, int id, Vector2 center, float radius, FwParam* p, Color accent);
 
 bool ui_button(Rectangle r, const char* text, Color fill, Color text_color);
+bool ui_button_small(Rectangle r, const char* text, Color fill, Color text_color); // 10 px text
 
 // Vertical meter, dB scale. level/hold are linear peak values.
 void ui_meter(Rectangle r, float level, float hold);

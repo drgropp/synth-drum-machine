@@ -366,7 +366,7 @@ void test_kick_level_in_patch(void) {
     CHECK(fw_kick_hits(&p->kick) == 2); // 124 BPM: the downbeat only in 0.45 s
 
     // Kick and a held synth note together, 4 s of beats: still under the knee.
-    fw_keyboard_note_on(&p->kb, 0);
+    fw_keyboard_note_on(&p->kb, 48, 1.0f);
     float worst = 0.0f;
     for (int i = 0; i < 9; ++i) {
         fw_engine_render(&g_kick_engine, st, n);

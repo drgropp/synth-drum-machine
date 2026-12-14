@@ -1,8 +1,9 @@
 #ifndef FW_PATCH_H
 #define FW_PATCH_H
-// The hard-wired patch (milestones 1-2):
+// The hard-wired patch (milestones 1-3):
 //
 //   KEYBOARD.pitch -> VCO.pitch, VCF.pitch (keytrack)
+//   KEYBOARD.vel -> VCA.vel      KEYBOARD.mod (mod wheel) -> VCF.mod
 //   VCO.saw/pulse/tri + NOISE.white -> MIXER -> VCF.in
 //   KEYBOARD.gate/trig -> FILTER ENV, AMP ENV
 //   FILTER ENV -> VCF.cv        AMP ENV -> VCA.cv

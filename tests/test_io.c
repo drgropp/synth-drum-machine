@@ -144,7 +144,7 @@ void test_patch_integration(void) {
     CHECK(tu_peak(st, 2 * n) < 1e-6f);
 
     // Play C4: sound, bounded, finite, both channels.
-    fw_keyboard_note_on(&p->kb, 12);
+    fw_keyboard_note_on(&p->kb, 60, 1.0f);
     fw_engine_render(&g_engine, st, n);
     CHECK(tu_all_finite(st, 2 * n));
     CHECK(tu_peak(st, 2 * n) > 0.05f);
@@ -155,16 +155,16 @@ void test_patch_integration(void) {
     CHECK(pl > 0.05f && pl <= 1.0f);
 
     // Release: decays to silence after the release time (0.3 s).
-    fw_keyboard_note_off(&p->kb, 12);
+    fw_keyboard_note_off(&p->kb, 60);
     fw_engine_render(&g_engine, st, n);
     fw_engine_render(&g_engine, st, n);
     CHECK(tu_peak(st + n, n) < 1e-3f);
 
     // Record a phrase through the engine; the WAV gets every frame.
     CHECK(fw_recorder_start(&g_engine.rec, "build/test_patch.wav") == 0);
-    fw_keyboard_note_on(&p->kb, 7);
+    fw_keyboard_note_on(&p->kb, 55, 1.0f);
     fw_engine_render(&g_engine, st, 4800);
-    fw_keyboard_note_on(&p->kb, 19);
+    fw_keyboard_note_on(&p->kb, 67, 1.0f);
     fw_engine_render(&g_engine, st, 4800);
     fw_keyboard_all_off(&p->kb);
     fw_engine_render(&g_engine, st, 4800);

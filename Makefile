@@ -1,0 +1,97 @@
+# Fernwire
+#   make          build the app           -> build/fernwire.exe
+#   make run      build and run the app
+#   make test     build and run all unit tests (no raylib, no audio device)
+#   make clean
+#
+# Override the raylib location with: make RAYLIB_PATH=D:/somewhere/raylib/src
+
+RAYLIB_PATH ?= C:/raylib/raylib/src
+
+CC      ?= gcc
+CFLAGS  ?= -std=c17 -O2 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes
+DEPFLAGS = -MMD -MP
+
+BUILD := build
+
+DSP_SRC    := $(wildcard src/dsp/*.c)
+IO_SRC     := $(wildcard src/io/*.c)
+ENGINE_SRC := $(wildcard src/engine/*.c)
+PLAT_SRC   := $(wildcard src/platform/*.c)
+APP_SRC    := $(wildcard src/app/*.c)
+TEST_SRC   := $(wildcard tests/*.c)
+
+DSP_OBJ    := $(DSP_SRC:%.c=$(BUILD)/%.o)
+IO_OBJ     := $(IO_SRC:%.c=$(BUILD)/%.o)
+ENGINE_OBJ := $(ENGINE_SRC:%.c=$(BUILD)/%.o)
+PLAT_OBJ   := $(PLAT_SRC:%.c=$(BUILD)/%.o)
+APP_OBJ    := $(APP_SRC:%.c=$(BUILD)/%.o)
+TEST_OBJ   := $(TEST_SRC:%.c=$(BUILD)/%.o)
+
+CORE_OBJ := $(DSP_OBJ) $(IO_OBJ) $(ENGINE_OBJ)
+
+APP   := $(BUILD)/fernwire.exe
+TESTS := $(BUILD)/fernwire_tests.exe
+
+APP_LIBS := -L$(RAYLIB_PATH) -lraylib -lopengl32 -lgdi32 -lwinmm -lole32 -lm
+# Static runtime so the exe runs outside the w64devkit shell.
+STATIC   := -static
+
+.PHONY: all run test check-dsp clean
+
+all: $(APP)
+
+$(APP): $(CORE_OBJ) $(PLAT_OBJ) $(APP_OBJ)
+	$(CC) $^ -o $@ $(APP_LIBS) $(STATIC)
+
+# Tests link only dsp + io + engine: no raylib, no miniaudio. If core code
+# ever depends on either, this fails to build.
+$(TESTS): $(CORE_OBJ) $(TEST_OBJ)
+	$(CC) $^ -o $@ -lm $(STATIC)
+
+# dsp / io / engine: plain C17, only src/ on the include path.
+$(BUILD)/src/dsp/%.o: src/dsp/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -Isrc -c $< -o $@
+
+$(BUILD)/src/io/%.o: src/io/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -Isrc -c $< -o $@
+
+$(BUILD)/src/engine/%.o: src/engine/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -Isrc -c $< -o $@
+
+# platform: sees miniaudio's header (the copy raylib ships), never raylib.
+$(BUILD)/src/platform/%.o: src/platform/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -Isrc -I$(RAYLIB_PATH)/external -c $< -o $@
+
+# app: the only code that sees raylib.
+$(BUILD)/src/app/%.o: src/app/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -Isrc -I$(RAYLIB_PATH) -c $< -o $@
+
+$(BUILD)/tests/%.o: tests/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -Isrc -Itests -c $< -o $@
+
+run: $(APP)
+	./$(APP)
+
+test: check-dsp $(TESTS)
+	./$(TESTS)
+
+# Guard the core rules: src/dsp never touches raylib/miniaudio, and never
+# allocates or locks (the audio path is real-time safe).
+check-dsp:
+	@if grep -rnE 'raylib|raymath|rlgl|miniaudio' src/dsp src/io src/engine; then \
+		echo "error: src/dsp, src/io and src/engine must not reference raylib or miniaudio"; exit 1; fi
+	@if grep -rnE '\b(malloc|calloc|realloc|free|mtx_lock|pthread_mutex|EnterCriticalSection)\s*\(' src/dsp; then \
+		echo "error: src/dsp must not allocate or lock"; exit 1; fi
+	@echo "check-dsp: src/dsp is raylib-free, allocation-free and lock-free"
+
+clean:
+	rm -rf $(BUILD)
+
+-include $(CORE_OBJ:.o=.d) $(PLAT_OBJ:.o=.d) $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d)

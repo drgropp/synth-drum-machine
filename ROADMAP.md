@@ -1,0 +1,54 @@
+# Fernwire — Roadmap
+
+Each milestone ends with all tests passing and a commit.
+
+## 1. Engine + core modules + WAV recording  ✅ (current)
+- Module interface: inputs, outputs, params, `process()`. Eurorack-style CV
+  (1 V/oct, gates 0/10 V).
+- Knob values go from the UI to the audio thread lock-free (atomics), and
+  every param is smoothed.
+- Modules: VCO (saw, square/pulse + PW, triangle, sine; PolyBLEP; coarse/fine
+  tune), VCF (TPT resonant lowpass, cutoff CV), ADSR, VCA, 4-in mixer, noise.
+- Keyboard module: computer keys give 1 V/oct + gate (2 octaves, mono,
+  last-note priority).
+- Output: DC blocker, soft limiter, Record button that writes a 24-bit
+  stereo WAV.
+- The patch is hard-wired in code: keyboard → VCO → VCF → VCA, with ADSRs
+  on the VCA and the filter.
+- UI: a raylib knob panel per module, a record indicator, and an output meter.
+
+## 2. Kick module v1
+- Pitch envelope with an adjustable curve (start pitch, end pitch, time, shape).
+- Transient click/noise layer with its own decay and tone.
+- Attack / length / sustain shaping.
+- Drive/color stage (oversampled).
+
+## 3. MIDI input
+- Notes, CC, and clock (24 PPQN) in.
+- MIDI learn for any knob.
+
+## 4. Patching UI
+- Jacks on every panel, cables dragged with the mouse.
+- Save/load patches as human-readable text files.
+
+## 5. Movement
+- LFO, step sequencer, clock/divider, sample & hold.
+
+## 6. Character
+- Analog drift everywhere, ladder filter, multi-model kick.
+- Oversampling options, delay / chorus / reverb.
+
+## 7. Polyphony + instrument-lab link
+- Polyphonic voices.
+- Link to `../instrument-lab` over MIDI.
+
+## 8. Multiband distortion module
+- Band splitting (phase-coherent crossovers).
+- Per-band gate, dynamics, distortion, and feedback.
+- Modulation of all of the above.
+
+## Future
+- Plugin build (CLAP / VST3).
+- More drum voices.
+- Hardware port (Daisy / Teensy).
+- SIMD optimization.

@@ -1,0 +1,66 @@
+// Test runner: every test is listed here and run in order.
+
+#include <stdio.h>
+
+#include "test.h"
+
+int g_checks = 0;
+int g_failures = 0;
+
+#define TESTS(X)                          \
+    X(test_fast_math)                     \
+    X(test_param_mapping)                 \
+    X(test_param_smoothing)               \
+    X(test_param_format)                  \
+    X(test_ring)                          \
+    X(test_module_interface)              \
+    X(test_rack)                          \
+    X(test_drift)                         \
+    X(test_vco_pitch)                     \
+    X(test_vco_levels_and_shapes)         \
+    X(test_vco_antialiasing)              \
+    X(test_vco_extremes)                  \
+    X(test_vco_drift)                     \
+    X(test_vcf_response)                  \
+    X(test_vcf_resonance)                 \
+    X(test_vcf_cutoff_cv)                 \
+    X(test_vcf_stability)                 \
+    X(test_adsr_stages)                   \
+    X(test_adsr_retrigger)                \
+    X(test_adsr_smoothed_sustain)         \
+    X(test_vca)                           \
+    X(test_mixer)                         \
+    X(test_noise)                         \
+    X(test_keyboard_last_note_priority)   \
+    X(test_keyboard_octave_trig_glide)    \
+    X(test_soft_limit_curve)              \
+    X(test_oversampler)                   \
+    X(test_output_stage)                  \
+    X(test_output_limiter_aliasing)       \
+    X(test_wav_writer)                    \
+    X(test_recorder)                      \
+    X(test_patch_integration)
+
+#define DECLARE(name) void name(void);
+TESTS(DECLARE)
+
+int main(void) {
+    int failed_tests = 0, total = 0;
+#define RUN(name)                                                     \
+    do {                                                              \
+        int before = g_failures;                                      \
+        printf("%s\n", #name);                                        \
+        name();                                                       \
+        ++total;                                                      \
+        if (g_failures != before) ++failed_tests;                     \
+    } while (0);
+    TESTS(RUN)
+    printf("\n%d tests, %d checks, %d failed checks, %d failed tests\n", total, g_checks, g_failures,
+           failed_tests);
+    if (g_failures) {
+        printf("FAILED\n");
+        return 1;
+    }
+    printf("ALL TESTS PASSED\n");
+    return 0;
+}

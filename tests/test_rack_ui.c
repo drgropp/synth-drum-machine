@@ -118,7 +118,7 @@ void test_panel_layouts(void) {
 // ------------------------------------------------------------------ hit-testing
 
 void test_rack_hit_zoom(void) {
-    tu_engine_default(&g_ra, 48000);
+    tu_engine_classic(&g_ra, 48000);
     const FwGraph* g = &g_ra.graph;
     const float zooms[] = {0.25f, 0.5f, 0.85f, 1.0f, 2.0f, 3.0f};
     int widget_hits = 0, widget_total = 0;
@@ -396,7 +396,7 @@ void test_rack_cable_drag(void) {
 // ------------------------------------------------------------------ undo
 
 void test_rack_undo_sequences(void) {
-    tu_engine_default(&g_ra, 48000);
+    tu_engine_classic(&g_ra, 48000);
     FwGraph* g = &g_ra.graph;
     FwMidiLearn* learn = &g_ra.router.learn;
     RkEdit e;
@@ -410,10 +410,10 @@ void test_rack_undo_sequences(void) {
     const int vco2 = rk_edit_add(&e, "VCO", 8, 0);
     CHECK(vco2 == 14 && rk_layout_ok(g) && at_x(g, vco2) == 8 && at_x(g, 1) == 0 && at_x(g, 2) == 18);
     // (inserting inside a module puts the new one right after it)
-    const int probe = rk_edit_add(&e, "NOISE", 3, 1); // inside CLOCK (0..6)
-    CHECK(at_x(g, probe) == 6 && at_x(g, 9) == 0 && at_x(g, 10) == 10);
+    const int probe = rk_edit_add(&e, "NOISE", 3, 1); // inside CLOCK (0..8)
+    CHECK(at_x(g, probe) == 8 && at_x(g, 9) == 0 && at_x(g, 10) == 12);
     rk_edit_undo(&e, NULL);
-    CHECK(!fw_graph_node(g, probe) && at_x(g, 10) == 6);
+    CHECK(!fw_graph_node(g, probe) && at_x(g, 10) == 8);
     h[n++] = rk_patch_hash(g, learn);
     // 2. a new cable to it (Ctrl: the KEYBOARD's pitch output already has cables)
     rk_cable_begin(&e, 1, 1, 0, 1);
@@ -428,9 +428,9 @@ void test_rack_undo_sequences(void) {
     // 4. move it to row 1
     rk_edit_move_begin(&e, vco2);
     rk_edit_move_to(&e, 30, 1);
-    rk_edit_move_to(&e, 46, 1); // after the OUTPUT
+    rk_edit_move_to(&e, 48, 1); // after the OUTPUT
     rk_edit_move_end(&e);
-    CHECK(rk_layout_ok(g) && at_y(g, vco2) == 1 && at_x(g, vco2) == 46 && at_x(g, 13) == 38);
+    CHECK(rk_layout_ok(g) && at_y(g, vco2) == 1 && at_x(g, vco2) == 48 && at_x(g, 13) == 40);
     h[n++] = rk_patch_hash(g, learn);
     // 5. duplicate it (knobs copied, no cables)
     const int vco3 = rk_edit_duplicate(&e, vco2);
@@ -507,7 +507,7 @@ void test_rack_undo_sequences(void) {
 // Undo of a delete and many live edits while the engine is rendering: the
 // two-phase removal finishes, ids are reused when free, nothing leaks.
 void test_rack_undo_while_playing(void) {
-    tu_engine_default(&g_ra, 48000);
+    tu_engine_classic(&g_ra, 48000);
     FwGraph* g = &g_ra.graph;
     RkEdit e;
     rk_edit_init(&e, g, &g_ra.router.learn);
@@ -592,7 +592,9 @@ void test_rack_browser_search(void) {
     CHECK(first_is("env", "ADSR"));         // by default label
     CHECK(first_is("midi", "MIDI-CV"));     // name prefix, registry order
     CHECK(count_of("midi") >= 3);           // CLOCK mentions MIDI clock
-    CHECK(first_is("drums", "KICK"));       // by category
+    CHECK(count_of("drums") >= 4);          // KICK, SNARE, HAT by category, DRUM SEQ by name
+    CHECK(first_is("snare", "SNARE") && first_is("hat", "HAT") && first_is("lfo", "LFO"));
+    CHECK(first_is("sequencer", "STEP SEQ") || first_is("sequencer", "DRUM SEQ"));
     CHECK(first_is("pink", "NOISE"));       // by description
     CHECK(first_is("  Filter  ", "VCF"));   // spaces, case
     CHECK(count_of("midi trig") == 2 && first_is("midi trig", "MIDI-TRIG")); // every word must match
@@ -604,18 +606,18 @@ void test_rack_browser_search(void) {
 // ------------------------------------------------------------------ positions in .fwp
 
 void test_rack_positions_fwp(void) {
-    tu_engine_default(&g_ra, 48000);
+    tu_engine_classic(&g_ra, 48000);
     FwGraph* g = &g_ra.graph;
     RkEdit e;
     rk_edit_init(&e, g, &g_ra.router.learn);
     CHECK(rk_layout_ok(g)); // the default patch is laid out
     rk_edit_add(&e, "KICK", 5, 2);
     rk_edit_move_begin(&e, 2);
-    rk_edit_move_to(&e, 3, 1); // VCO into row 1: CLOCK can't go left of 0, so the VCO lands at 6
+    rk_edit_move_to(&e, 3, 1); // VCO into row 1: CLOCK can't go left of 0, so the VCO lands at 8
     rk_edit_move_end(&e);
     CHECK(rk_layout_ok(g));
     char* text = fw_patch_save_text(&g_ra);
-    CHECK(text && strstr(text, "fernwire-patch 2") && strstr(text, "module 2 VCO 6 1 \"VCO\""));
+    CHECK(text && strstr(text, "fernwire-patch 2") && strstr(text, "module 2 VCO 8 1 \"VCO\""));
     tu_engine_empty(&g_rb, 48000);
     FwPatchLoadInfo info;
     CHECK(fw_patch_load_text(&g_rb, text, &info) == 0 && info.skipped == 0 && info.version == 2);
@@ -652,7 +654,7 @@ void test_rack_positions_fwp(void) {
 // ------------------------------------------------------------------ pad
 
 void test_rack_pad_note(void) {
-    tu_engine_default(&g_ra, 48000);
+    tu_engine_classic(&g_ra, 48000);
     FwGraph* g = &g_ra.graph;
     int ch = 0, note = 0;
     CHECK(rk_pad_note(g, 11, &ch, &note) && ch == 10 && note == 36); // KICK <- KICK NOTE

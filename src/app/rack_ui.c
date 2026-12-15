@@ -7,8 +7,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "dsp/hat.h"
 #include "dsp/kick.h"
 #include "dsp/output.h"
+#include "dsp/quantizer.h"
+#include "dsp/snare.h"
+#include "dsp/step_seq.h"
+#include "io/scale_file.h"
 #include "rack/browser.h"
 #include "rack/layout.h"
 #include "rlgl.h"
@@ -86,11 +91,11 @@ void rack_ui_patch_loaded(RackUi* r, int version) {
     memset(r->lights, 0, sizeof r->lights);
     r->selected = 0;
     r->mode = RACK_IDLE;
-    r->menu_open = r->browser_open = false;
+    r->menu_open = r->browser_open = r->step_menu_open = false;
     rack_ui_fit(r);
 }
 
-bool rack_ui_popup_open(const RackUi* r) { return r->menu_open || r->browser_open; }
+bool rack_ui_popup_open(const RackUi* r) { return r->menu_open || r->step_menu_open || r->browser_open; }
 bool rack_ui_typing(const RackUi* r) { return r->browser_open; }
 
 // ---------------------------------------------------------------- lights table
@@ -202,6 +207,24 @@ static void draw_art(const FwNode* n, float s, int w_px, int h_px) {
             art_text(&a, "L", w->x + w->w * 0.25f, w->y + w->h + 3, 8, UI_TEXT_DIM);
             art_text(&a, "R", w->x + w->w * 0.75f, w->y + w->h + 3, 8, UI_TEXT_DIM);
             break;
+        case FW_W_GRID:
+            DrawRectangle((int)((w->x - 3) * s), (int)((w->y - 3) * s), (int)((w->w + 6) * s), (int)((w->h + 6) * s),
+                          (Color){12, 14, 13, 255});
+            if (w->index == FW_GRID_STEP_SEQ) {
+                art_text(&a, "pitch / gate / accent / slide   (right-click a step: ratchet, probability)", w->x + w->w / 2,
+                         w->y + w->h + 6, 7, UI_TEXT_DIM);
+            } else {
+                art_text(&a, "click: hit, drag: paint   right-click: accent, track length / mute / probability",
+                         w->x + w->w / 2, w->y + w->h + 6, 7, UI_TEXT_DIM);
+            }
+            break;
+        case FW_W_SCALE: {
+            const Rectangle br = {w->x * s, w->y * s, w->w * s, w->h * s};
+            DrawRectangleRounded(br, 0.2f, 4, (Color){20, 23, 21, 255});
+            DrawRectangleRoundedLinesEx(br, 0.2f, 4, fmaxf(1.0f, s * 0.75f), (Color){78, 86, 80, 255});
+            art_text(&a, "SCALE", w->x + w->w / 2, w->y + w->h + 3, 8, UI_TEXT_DIM);
+            break;
+        }
         case FW_W_PAD: {
             const Rectangle pr = {w->x * s, w->y * s, w->w * s, w->h * s};
             DrawRectangleRounded(pr, 0.15f, 6, (Color){50, 47, 41, 255});
@@ -367,7 +390,10 @@ static void draw_meter(RackUi* r, const FwNode* n, const FwPanelWidget* w, doubl
 
 static void draw_pad(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k, double now) {
     RackLight* l = light_slot(r, (n->id << 8) | k);
-    const float hits = (float)fw_kick_hits((const FwKick*)n->m);
+    const FwModuleClass* cls = n->m->cls;
+    const float hits = cls == &fw_snare_class ? (float)fw_snare_hits((const FwSnare*)n->m)
+                       : cls == &fw_hat_class ? (float)fw_hat_hits((const FwHat*)n->m)
+                                              : (float)fw_kick_hits((const FwKick*)n->m);
     if (l->last >= 0 && hits != l->last) l->flash_until = now + 0.16;
     l->last = hits;
     const RkRect pr = rk_node_rect(n);
@@ -376,6 +402,101 @@ static void draw_pad(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k, 
     if (l->flash_until > now) DrawRectangleRounded(sr, 0.15f, 6, Fade(UI_WARN, 0.7f * (float)((l->flash_until - now) / 0.16)));
     if (is_hover(r, n->id, k) || (r->mode == RACK_PAD && r->knob_id == n->id))
         DrawRectangleRoundedLinesEx(sr, 0.15f, 6, 1.5f, UI_TEXT_DIM);
+}
+
+// ---------------------------------------------------------------- step grids
+
+static void draw_grid(RackUi* r, const FwNode* n, const FwPanelWidget* w) {
+    const RkRect pr = rk_node_rect(n);
+    const float z = r->view.zoom;
+    const int rows = rk_grid_rows(w->index);
+    const Color on_col = UI_FERN, acc_col = UI_WARN, slide_col = {127, 184, 224, 255};
+    for (int row = 0; row < rows; ++row) {
+        const int play = rk_grid_playhead(n->m, w->index, row);
+        for (int col = 0; col < RK_GRID_COLS; ++col) {
+            float x, y, wd, ht;
+            rk_grid_cell_rect(w, row, col, &x, &y, &wd, &ht);
+            const RkVec tl = rk_to_screen(&r->view, (RkVec){pr.x + x, pr.y + y});
+            const Rectangle c = {tl.x + 1.0f * z, tl.y + 1.0f * z, (wd - 2.0f) * z, (ht - 2.0f) * z};
+            const RkCellView v = rk_grid_cell_view(n->m, w->index, row, col);
+            const bool beat = col % 4 == 0;
+            Color bg = beat ? (Color){44, 49, 46, 255} : (Color){34, 38, 36, 255};
+            if (!v.in_length) bg = (Color){22, 24, 23, 255};
+            DrawRectangleRec(c, bg);
+            const float alpha = (v.in_length ? 1.0f : 0.35f) * (v.muted ? 0.35f : 1.0f) * (0.35f + 0.65f * v.prob / 100.0f);
+            if (w->index == FW_GRID_DRUM_SEQ) {
+                if (v.on) {
+                    DrawRectangleRec(c, Fade(v.accent ? acc_col : on_col, alpha));
+                    if (v.accent) DrawRectangleLinesEx(c, fmaxf(1.0f, 1.5f * z), Fade(WHITE, 0.6f * alpha));
+                }
+            } else if (row == 0) {
+                // Pitch bar from the middle line.
+                const float mid = c.y + c.height / 2;
+                const float hgt = (float)v.pitch / FW_STEP_PITCH_MAX * (c.height / 2);
+                const Color bc = Fade(v.on ? on_col : UI_TEXT_DIM, v.on ? alpha : 0.4f);
+                if (hgt >= 0) DrawRectangleRec((Rectangle){c.x + 2 * z, mid - hgt - 1, c.width - 4 * z, hgt + 2}, bc);
+                else DrawRectangleRec((Rectangle){c.x + 2 * z, mid - 1, c.width - 4 * z, -hgt + 2}, bc);
+                DrawRectangleRec((Rectangle){c.x, mid - 0.5f, c.width, 1}, (Color){70, 76, 72, 255});
+                if (z >= 0.9f && v.on) {
+                    const char* t = TextFormat("%+d", v.pitch);
+                    const int fs = (int)(7 * z);
+                    DrawText(t, (int)(c.x + c.width / 2 - MeasureText(t, fs) / 2.0f), (int)(c.y + 2 * z), fs, UI_TEXT_DIM);
+                }
+            } else {
+                const int lit = row == 1 ? v.on : row == 2 ? v.accent : v.slide;
+                if (lit) DrawRectangleRec(c, Fade(row == 1 ? on_col : row == 2 ? acc_col : slide_col, row == 1 ? alpha : 1.0f));
+                if (row == 1 && v.ratchet > 1) // ratchet: one dot a note
+                    for (int k = 0; k < v.ratchet; ++k)
+                        DrawCircleV((Vector2){c.x + c.width * (k + 0.5f) / v.ratchet, c.y + c.height - 3 * z}, 1.6f * z,
+                                    (Color){12, 14, 13, 255});
+            }
+            if (col == play) DrawRectangleLinesEx(c, fmaxf(1.0f, 2.0f * z), WHITE);
+        }
+    }
+}
+
+static void list_scales(RackUi* r) {
+    if (r->n_scales) return;
+    for (int i = 0; i < fw_scale_builtin_count() && r->n_scales < RACK_SCALES_MAX; ++i) r->scales[r->n_scales++] = *fw_scale_builtin(i);
+    if (!DirectoryExists("scales")) return;
+    FilePathList files = LoadDirectoryFilesEx("scales", ".scl", false);
+    for (unsigned i = 0; i < files.count && r->n_scales < RACK_SCALES_MAX; ++i) {
+        char err[96];
+        if (fw_scale_load_file(files.paths[i], &r->scales[r->n_scales], err, sizeof err) == 0) ++r->n_scales;
+    }
+    UnloadDirectoryFiles(files);
+}
+
+static void draw_scale(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k) {
+    FwScale s;
+    const char* name = fw_quantizer_get_scale((const FwQuantizer*)n->m, &s) == 0 ? s.name : "?";
+    const RkRect pr = rk_node_rect(n);
+    const float z = r->view.zoom;
+    const RkVec tl = rk_to_screen(&r->view, (RkVec){pr.x + w->x, pr.y + w->y});
+    int fs = (int)(9 * z);
+    while (fs > 5 && MeasureText(name, fs) > (w->w - 20) * z) --fs;
+    DrawText(name, (int)(tl.x + (w->w * z - MeasureText(name, fs)) / 2), (int)(tl.y + (w->h * z - fs) / 2), fs, UI_TEXT);
+    DrawText("<", (int)(tl.x + 4 * z), (int)(tl.y + (w->h * z - fs) / 2), fs, UI_TEXT_DIM);
+    DrawText(">", (int)(tl.x + (w->w - 9) * z), (int)(tl.y + (w->h * z - fs) / 2), fs, UI_TEXT_DIM);
+    if (is_hover(r, n->id, k))
+        DrawRectangleLinesEx((Rectangle){tl.x, tl.y, w->w * z, w->h * z}, 1.5f, UI_TEXT_DIM);
+}
+
+// Next (+1) or previous (-1) scale on a QUANTIZER: one undo step.
+static void step_scale(RackUi* r, const FwNode* n, int dir) {
+    list_scales(r);
+    FwScale cur;
+    int at = -1;
+    if (fw_quantizer_get_scale((const FwQuantizer*)n->m, &cur) == 0)
+        for (int i = 0; i < r->n_scales; ++i)
+            if (strcmp(r->scales[i].name, cur.name) == 0) at = i;
+    const int next = ((at < 0 ? 0 : at + dir) % r->n_scales + r->n_scales) % r->n_scales;
+    uint32_t words[FW_SCALE_WORDS];
+    fw_scale_to_words(&r->scales[next], words);
+    rk_edit_data_begin(&r->edit, "change scale");
+    for (int i = 0; i < FW_SCALE_WORDS; ++i) rk_edit_data_put(&r->edit, n->id, i, words[i]);
+    rk_edit_data_end(&r->edit);
+    set_status(r, TextFormat("%s: scale %s  (%d of %d; Ctrl+Z to undo)", n->label, r->scales[next].name, next + 1, r->n_scales));
 }
 
 // ---------------------------------------------------------------- cables
@@ -633,6 +754,8 @@ void rack_ui_draw(RackUi* r) {
             case FW_W_LIGHT: draw_light(r, n, w, k, ctr, now); break;
             case FW_W_METER: draw_meter(r, n, w, now); break;
             case FW_W_PAD: draw_pad(r, n, w, k, now); break;
+            case FW_W_GRID: draw_grid(r, n, w); break;
+            case FW_W_SCALE: draw_scale(r, n, w, k); break;
             case FW_W_IN:
             case FW_W_OUT:
                 if (is_hover(r, n->id, k) && r->mode != RACK_CABLE)
@@ -662,6 +785,16 @@ static int menu_hit(const RackUi* r, Rectangle* rect) {
     for (int i = 0; i < 3; ++i)
         if (CheckCollisionPointRec(r->mouse, (Rectangle){rect->x, rect->y + 22 + i * MENU_ITEM_H, rect->width, MENU_ITEM_H}))
             return i;
+    return -1;
+}
+
+static int step_menu_hit(const RackUi* r, Rectangle* out) {
+    Rectangle m = {r->step_menu_pos.x, r->step_menu_pos.y, MENU_W + 20, 22 + r->n_step_items * MENU_ITEM_H + 4};
+    if (m.x + m.width > GetScreenWidth()) m.x = GetScreenWidth() - m.width - 4;
+    if (m.y + m.height > GetScreenHeight()) m.y = GetScreenHeight() - m.height - 4;
+    if (out) *out = m;
+    for (int i = 0; i < r->n_step_items; ++i)
+        if (CheckCollisionPointRec(r->mouse, (Rectangle){m.x, m.y + 22 + i * MENU_ITEM_H, m.width, MENU_ITEM_H})) return i;
     return -1;
 }
 
@@ -781,6 +914,24 @@ void rack_ui_draw_popups(RackUi* r) {
             DrawText(keys[i], (int)(it.x + it.width - 10 - MeasureText(keys[i], 10)), (int)it.y + 5, 10, UI_TEXT_DIM);
         }
     }
+    if (r->step_menu_open) {
+        Rectangle m;
+        const int over = step_menu_hit(r, &m);
+        DrawRectangleRec((Rectangle){m.x + 3, m.y + 3, m.width, m.height}, Fade(BLACK, 0.4f));
+        DrawRectangleRec(m, (Color){40, 44, 42, 255});
+        DrawRectangleLinesEx(m, 1.0f, UI_PANEL_EDGE);
+        const char* title = r->step_menu_kind == FW_GRID_DRUM_SEQ
+                                ? TextFormat("TRACK %d, STEP %d", r->step_menu_row + 1, r->step_menu_col + 1)
+                                : TextFormat("STEP %d", r->step_menu_col + 1);
+        DrawText(title, (int)m.x + 8, (int)m.y + 6, 10, UI_TEXT_DIM);
+        for (int i = 0; i < r->n_step_items; ++i) {
+            const Rectangle it = {m.x, m.y + 22 + i * MENU_ITEM_H, m.width, MENU_ITEM_H};
+            if (i == over) DrawRectangleRec(it, (Color){60, 66, 92, 255});
+            if (r->step_items[i].checked) DrawCircleV((Vector2){it.x + 12, it.y + MENU_ITEM_H / 2}, 3.0f, UI_FERN);
+            DrawText(r->step_items[i].label, (int)it.x + 22, (int)it.y + 5, 10,
+                     r->step_items[i].action == RK_ACT_CLEAR ? UI_REC : UI_TEXT);
+        }
+    }
     if (r->browser_open) {
         BrowserRow rows[2 * RACK_BROWSER_MAX];
         const int n = browser_rows(r, rows);
@@ -877,6 +1028,19 @@ static void hover_info(RackUi* r) {
         else
             snprintf(r->hover_text, sizeof r->hover_text, "%s %s (%s)   (drag to patch%s)", n->label, name,
                      r->hover.is_out ? "output" : "input", r->hover.is_out ? "; Ctrl+drag adds another cable" : "");
+    } else if (n && r->hover.kind == RK_HIT_GRID) {
+        const RkCellView v = rk_grid_cell_view(n->m, rk_panel(n->type)->w[r->hover.widget].index, r->hover.row, r->hover.col);
+        const int pat = rk_seq_pattern(n->m);
+        if (rk_panel(n->type)->w[r->hover.widget].index == FW_GRID_DRUM_SEQ)
+            snprintf(r->hover_text, sizeof r->hover_text, "%s pattern %c, track %d step %d: %s%s, track %d%%%s   (click, drag, right-click)",
+                     n->label, 'A' + pat, r->hover.row + 1, r->hover.col + 1, v.on ? "on" : "off", v.accent ? " accent" : "",
+                     v.prob, v.muted ? " muted" : "");
+        else
+            snprintf(r->hover_text, sizeof r->hover_text, "%s pattern %c, step %d: %+d st%s%s%s x%d %d%%   (click, drag, right-click)",
+                     n->label, 'A' + pat, r->hover.col + 1, v.pitch, v.on ? " gate" : " rest", v.accent ? " accent" : "",
+                     v.slide ? " slide" : "", v.ratchet, v.prob);
+    } else if (n && r->hover.kind == RK_HIT_SCALE) {
+        snprintf(r->hover_text, sizeof r->hover_text, "%s: click for the next scale, right-click for the previous (scales/*.scl too)", n->label);
     } else if (n && r->hover.kind == RK_HIT_PAD) {
         snprintf(r->hover_text, sizeof r->hover_text, "%s: click to hit (higher = harder)", n->label);
     } else if (n) {
@@ -910,6 +1074,18 @@ static void zoom_by(RackUi* r, Vector2 at, float factor) {
 }
 
 static void pad_down(RackUi* r, const FwNode* n) {
+    if (n->m->cls == &fw_snare_class || n->m->cls == &fw_hat_class) {
+        const FwPanelWidget* w = &rk_panel(n->type)->w[r->hover.widget];
+        const RkVec wp = rk_to_world(&r->view, rk(r->mouse));
+        const float rel = fminf(fmaxf((wp.y - (rk_node_rect(n).y + w->y)) / w->h, 0.0f), 1.0f);
+        const float vel = 1.0f - 0.7f * rel; // higher = harder
+        if (n->m->cls == &fw_snare_class) fw_snare_trigger((FwSnare*)n->m, vel);
+        else fw_hat_trigger((FwHat*)n->m, vel, w->index);
+        r->pad_note = -1; // nothing to release
+        r->knob_id = n->id;
+        r->mode = RACK_PAD;
+        return;
+    }
     int ch, note;
     if (!rk_pad_note(&r->engine->graph, n->id, &ch, &note)) {
         ch = midi_ui_kick_channel(r->midi);
@@ -933,7 +1109,7 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
     const Rectangle area = {r->view.screen.x, r->view.screen.y, r->view.screen.w, r->view.screen.h};
     const bool in_rack = CheckCollisionPointRec(r->mouse, area);
     const double now = GetTime();
-    r->hover = in_rack ? rk_hit(g, &r->view, rk(r->mouse)) : (RkHit){RK_HIT_NONE, 0, -1, 0, 0, 0};
+    r->hover = in_rack ? rk_hit(g, &r->view, rk(r->mouse)) : (RkHit){RK_HIT_NONE, 0, -1, 0, 0, 0, 0, 0};
     r->hover_cable = in_rack && r->mode == RACK_IDLE && r->hover.kind == RK_HIT_NONE ? find_hover_cable(r) : -1;
     if (r->selected && !fw_graph_node(g, r->selected)) r->selected = 0;
     if (r->wheel_id && now - r->wheel_time > WHEEL_GROUP_S) end_wheel_group(r);
@@ -957,6 +1133,20 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
                 if (item == 2) delete_module(r, r->menu_id);
             }
             r->menu_open = false;
+        }
+        return;
+    }
+
+    if (r->step_menu_open) {
+        const int item = step_menu_hit(r, NULL);
+        if (IsKeyPressed(KEY_ESCAPE)) r->step_menu_open = false;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && item >= 0 && fw_graph_node(g, r->step_menu_id)) {
+                rk_grid_menu_apply(&r->edit, r->step_menu_id, r->step_menu_kind, r->step_menu_row, r->step_menu_col,
+                                   &r->step_items[item]);
+                set_status(r, TextFormat("%s  (Ctrl+Z to undo)", r->step_items[item].label));
+            }
+            r->step_menu_open = false;
         }
         return;
     }
@@ -1008,10 +1198,30 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
         return;
     case RACK_PAD:
         if (!left_down) {
-            fw_engine_send(r->engine, FW_MIDI_SRC_UI, fw_midi_note_off(r->pad_channel, r->pad_note));
+            if (r->pad_note >= 0) fw_engine_send(r->engine, FW_MIDI_SRC_UI, fw_midi_note_off(r->pad_channel, r->pad_note));
             r->mode = RACK_IDLE;
         }
         return;
+    case RACK_GRID: {
+        const FwNode* n = fw_graph_node(g, r->grid_id);
+        if (n) {
+            const FwPanelWidget* w = &rk_panel(n->type)->w[r->grid_widget];
+            const RkRect pr = rk_node_rect(n);
+            const RkVec wp = rk_to_world(&r->view, rk(r->mouse));
+            int col = (int)floorf((wp.x - pr.x - w->x) / (w->w / RK_GRID_COLS));
+            col = col < 0 ? 0 : col >= RK_GRID_COLS ? RK_GRID_COLS - 1 : col;
+            const bool pitch = w->index == FW_GRID_STEP_SEQ && r->grid_row == 0;
+            if (col != r->grid_col || (pitch && r->mouse.y != r->last_mouse.y)) {
+                rk_grid_drag(&r->edit, n->id, w, r->grid_row, col, wp.y - pr.y, r->grid_paint);
+                r->grid_col = col;
+            }
+        }
+        if (!left_down || !n) {
+            rk_grid_release(&r->edit);
+            r->mode = RACK_IDLE;
+        }
+        return;
+    }
     case RACK_IDLE: break;
     }
 
@@ -1091,6 +1301,16 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
             break;
         }
         case RK_HIT_PAD: pad_down(r, n); break;
+        case RK_HIT_GRID: {
+            const FwPanelWidget* w = &rk_panel(n->type)->w[r->hover.widget];
+            const float ly = rk_to_world(&r->view, rk(r->mouse)).y - rk_node_rect(n).y;
+            r->grid_paint = rk_grid_press(&r->edit, n->id, w, r->hover.row, r->hover.col, ly);
+            r->grid_id = n->id, r->grid_widget = r->hover.widget;
+            r->grid_row = r->hover.row, r->grid_col = r->hover.col;
+            r->mode = RACK_GRID;
+            break;
+        }
+        case RK_HIT_SCALE: step_scale(r, n, +1); break;
         case RK_HIT_PANEL: {
             r->selected = n->id;
             const RkVec w = rk_to_world(&r->view, rk(r->mouse));
@@ -1110,6 +1330,15 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
             char title[64];
             snprintf(title, sizeof title, "%.30s / %.24s", n->label, n->m->params[r->hover.param].desc->name);
             midi_ui_open_menu(r->midi, n->id, r->hover.param, &n->m->params[r->hover.param], title, r->mouse);
+        } else if (n && r->hover.kind == RK_HIT_GRID) {
+            const int kind = rk_panel(n->type)->w[r->hover.widget].index;
+            r->n_step_items = rk_grid_menu(n->m, kind, r->hover.row, r->hover.col, r->step_items, RK_MENU_MAX);
+            r->step_menu_id = n->id, r->step_menu_kind = kind;
+            r->step_menu_row = r->hover.row, r->step_menu_col = r->hover.col;
+            r->step_menu_pos = r->mouse;
+            r->step_menu_open = r->n_step_items > 0;
+        } else if (n && r->hover.kind == RK_HIT_SCALE) {
+            step_scale(r, n, -1);
         } else if (n) {
             r->selected = n->id;
             r->menu_open = true;

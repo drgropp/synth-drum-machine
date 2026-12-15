@@ -39,7 +39,11 @@ typedef enum {
     FW_W_LABEL,      // static text
     FW_W_METER,      // stereo level meter (OUTPUT): x, y, w, h
     FW_W_PAD,        // a pad to hit (KICK): x, y, w, h
+    FW_W_GRID,       // a step grid (sequencers): x, y, w, h; index = FW_GRID_* (see rack/steps.h)
+    FW_W_SCALE,      // the scale chooser (QUANTIZER): x, y, w, h
 } FwWidgetKind;
+
+enum { FW_GRID_STEP_SEQ, FW_GRID_DRUM_SEQ };
 
 typedef enum {
     FW_LIGHT_LEVEL, // light() is a brightness, 0..1
@@ -66,7 +70,9 @@ typedef struct {
 
 // The layouts (engine/panels.c).
 extern const FwPanelLayout fw_panel_midi_cv, fw_panel_midi_trig, fw_panel_clock, fw_panel_vco, fw_panel_noise,
-    fw_panel_mixer, fw_panel_adsr, fw_panel_vcf, fw_panel_vca, fw_panel_kick, fw_panel_mix, fw_panel_output;
+    fw_panel_mixer, fw_panel_adsr, fw_panel_vcf, fw_panel_vca, fw_panel_kick, fw_panel_mix, fw_panel_output,
+    fw_panel_lfo, fw_panel_clock_div, fw_panel_sample_hold, fw_panel_quantizer, fw_panel_step_seq, fw_panel_drum_seq,
+    fw_panel_snare, fw_panel_hat;
 
 // Size of a widget's hit area / drawing, in panel pixels (rect: x, y, w, h).
 void fw_panel_widget_rect(const FwPanelWidget* w, float* x, float* y, float* wd, float* ht);

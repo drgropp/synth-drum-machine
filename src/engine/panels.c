@@ -5,8 +5,15 @@
 
 #include "engine/panel.h"
 
+#include <math.h>
+
 #include "dsp/clock.h"
+#include "dsp/drum_seq.h"
+#include "dsp/hat.h"
 #include "dsp/kick.h"
+#include "dsp/lfo.h"
+#include "dsp/snare.h"
+#include "dsp/step_seq.h"
 #include "midi/midi_cv.h"
 #include "midi/midi_trig.h"
 
@@ -36,7 +43,9 @@ void fw_panel_widget_rect(const FwPanelWidget* w, float* x, float* y, float* wd,
     case FW_W_LIGHT: hw = hh = FW_LIGHT_R; break;
     case FW_W_LABEL: hw = 20, hh = 5; break;
     case FW_W_METER:
-    case FW_W_PAD: *x = w->x, *y = w->y, *wd = w->w, *ht = w->h; return;
+    case FW_W_PAD:
+    case FW_W_GRID:
+    case FW_W_SCALE: *x = w->x, *y = w->y, *wd = w->w, *ht = w->h; return;
     }
     *x = w->x - hw, *y = w->y - hh, *wd = 2 * hw, *ht = 2 * hh;
 }
@@ -51,6 +60,10 @@ static float l_sync(const FwModule* m) {
     return st == FW_CLOCK_EXT_RUNNING ? 1.0f : st == FW_CLOCK_EXT_STOPPED ? 0.35f : 0.0f;
 }
 static float l_kick_hits(const FwModule* m) { return (float)fw_kick_hits((const FwKick*)m); }
+
+static float l_lfo(const FwModule* m) { return fminf(fabsf(fw_lfo_level((const FwLfo*)m)) * 0.2f, 1.0f); }
+static float l_snare_hits(const FwModule* m) { return (float)fw_snare_hits((const FwSnare*)m); }
+static float l_hat_hits(const FwModule* m) { return (float)fw_hat_hits((const FwHat*)m); }
 
 static const char* kick_tag(const FwModule* m) { return ((const FwKick*)m)->model->name; }
 
@@ -76,14 +89,14 @@ static const FwPanelWidget fw_panel_midi_trig_w[] = {
 LAYOUT(fw_panel_midi_trig, 6, NULL);
 
 static const FwPanelWidget fw_panel_clock_w[] = {
-    KNOB(45, 74, 1),                         // BPM
-    SWITCH(27, 140, 0), SWITCH(63, 140, 2),  // RUN, MIDI SYNC
-    LIGHT(27, 192, "BEAT", l_beats, FW_LIGHT_COUNT, 0xF0BA46),
-    LIGHT(63, 192, "EXT", l_sync, FW_LIGHT_LEVEL, 0x7FB8E0),
-    OUT(27, 262, 0), OUT(63, 262, 1),        // clock, reset
-    OUT(27, 340, 2), OUT(63, 340, 3),        // run, accent
+    KNOB(60, 74, 1),                         // BPM
+    SWITCH(36, 140, 0), SWITCH(84, 140, 2),  // RUN, MIDI SYNC
+    LIGHT(36, 192, "BEAT", l_beats, FW_LIGHT_COUNT, 0xF0BA46),
+    LIGHT(84, 192, "EXT", l_sync, FW_LIGHT_LEVEL, 0x7FB8E0),
+    OUT(22, 262, 0), OUT(60, 262, 4), OUT(98, 262, 1), // clock, 16th, reset
+    OUT(41, 340, 2), OUT(79, 340, 3),                  // run, accent
 };
-LAYOUT(fw_panel_clock, 6, NULL);
+LAYOUT(fw_panel_clock, 8, NULL);
 
 // ---------------------------------------------------------------- sources
 
@@ -146,6 +159,59 @@ static const FwPanelWidget fw_panel_adsr_w[] = {
 };
 LAYOUT(fw_panel_adsr, 8, NULL);
 
+static const FwPanelWidget fw_panel_lfo_w[] = {
+    KNOB(34, 72, FW_LFO_P_RATE),     SKNOB(86, 72, FW_LFO_P_SHAPE),
+    SWITCH(34, 132, FW_LFO_P_SYNC),  SKNOB(86, 132, FW_LFO_P_DIV),
+    SKNOB(34, 186, FW_LFO_P_PHASE),  SWITCH(86, 186, FW_LFO_P_BIPOLAR),
+    LIGHT(60, 222, "LFO", l_lfo, FW_LIGHT_LEVEL, 0),
+    IN(22, 270, 0), IN(60, 270, 1), IN(98, 270, 2), // clock, reset, rate
+    OUT(60, 345, 0),
+};
+LAYOUT(fw_panel_lfo, 8, NULL);
+
+static const FwPanelWidget fw_panel_clock_div_w[] = {
+    IN(34, 72, 0), IN(86, 72, 1),                     // clock, reset
+    OUT(22, 170, 0), OUT(60, 170, 1), OUT(98, 170, 2), // /2 /3 /4
+    OUT(41, 250, 3), OUT(79, 250, 4),                  // /8 /16
+    OUT(41, 335, 5), OUT(79, 335, 6),                  // x2 x4
+};
+LAYOUT(fw_panel_clock_div, 8, NULL);
+
+static const FwPanelWidget fw_panel_sample_hold_w[] = {
+    IN(30, 90, 0), IN(30, 170, 1), // in (noise when unpatched), trig
+    OUT(30, 340, 0),
+};
+LAYOUT(fw_panel_sample_hold, 4, NULL);
+
+static const FwPanelWidget fw_panel_quantizer_w[] = {
+    {.kind = FW_W_SCALE, .x = 8, .y = 44, .w = 104, .h = 26, .index = -1},
+    SKNOB(34, 112, 0), SKNOB(86, 112, 1), // ROOT, TRANSPOSE
+    IN(34, 210, 0), IN(86, 210, 1),       // in, trig
+    OUT(34, 340, 0), OUT(86, 340, 1),     // out, changed
+};
+LAYOUT(fw_panel_quantizer, 8, NULL);
+
+// ---------------------------------------------------------------- sequencers
+
+static const FwPanelWidget fw_panel_step_seq_w[] = {
+    {.kind = FW_W_GRID, .x = 19, .y = 40, .w = 352, .h = 164, .index = FW_GRID_STEP_SEQ},
+    SKNOB(40, 238, 0), SKNOB(95, 238, 1), SKNOB(150, 238, 2), SKNOB(205, 238, 3), SKNOB(260, 238, 4),
+    IN(40, 330, 0), IN(95, 330, 1),                                       // clock, reset
+    OUT(200, 340, 0), OUT(250, 340, 1), OUT(300, 340, 2), OUT(350, 340, 3), // pitch, gate, accent, trig
+};
+LAYOUT(fw_panel_step_seq, 26, NULL);
+
+static const FwPanelWidget fw_panel_drum_seq_w[] = {
+    LABEL(24, 51, "1"), LABEL(24, 73, "2"), LABEL(24, 95, "3"),
+    LABEL(24, 117, "4"), LABEL(24, 139, "5"), LABEL(24, 161, "6"),
+    {.kind = FW_W_GRID, .x = 48, .y = 40, .w = 352, .h = 132, .index = FW_GRID_DRUM_SEQ},
+    KNOB(60, 216, 0), SKNOB(120, 216, 1), // SWING, PATTERN
+    IN(190, 216, 0), IN(240, 216, 1),     // clock, reset
+    OUT(45, 290, 0), OUT(111, 290, 2), OUT(177, 290, 4), OUT(243, 290, 6), OUT(309, 290, 8), OUT(375, 290, 10),
+    OUT(45, 352, 1), OUT(111, 352, 3), OUT(177, 352, 5), OUT(243, 352, 7), OUT(309, 352, 9), OUT(375, 352, 11),
+};
+LAYOUT(fw_panel_drum_seq, 28, NULL);
+
 // ---------------------------------------------------------------- drums
 
 static const FwPanelWidget fw_panel_kick_w[] = {
@@ -159,6 +225,32 @@ static const FwPanelWidget fw_panel_kick_w[] = {
     OUT(258, 340, 0),
 };
 LAYOUT(fw_panel_kick, 20, kick_tag);
+
+static const char* snare_tag(const FwModule* m) { return ((const FwSnare*)m)->host.model->name; }
+static const char* hat_tag(const FwModule* m) { return ((const FwHat*)m)->host.model->name; }
+
+static const FwPanelWidget fw_panel_snare_w[] = {
+    KNOB(28, 72, 0),   KNOB(75, 72, 1),   KNOB(122, 72, 2),  // TUNE, TONE, BODY
+    KNOB(28, 140, 3),  KNOB(75, 140, 4),  KNOB(122, 140, 5), // SNAP, COLOR, DRIVE
+    SKNOB(28, 204, 6), SKNOB(75, 204, 7),                    // ACCENT, LEVEL
+    {.kind = FW_W_PAD, .x = 100, .y = 188, .w = 44, .h = 32, .index = 0, .text = "HIT"},
+    IN(28, 268, 0), IN(75, 268, 1), IN(122, 268, 2),        // trig, accent, pitch
+    LIGHT(122, 318, "HIT", l_snare_hits, FW_LIGHT_COUNT, 0xF0BA46),
+    OUT(75, 345, 0),
+};
+LAYOUT(fw_panel_snare, 10, snare_tag);
+
+static const FwPanelWidget fw_panel_hat_w[] = {
+    KNOB(28, 72, 0),   KNOB(75, 72, 1),   KNOB(122, 72, 4),  // TUNE, TONE, DRIVE
+    KNOB(28, 140, 2),  KNOB(75, 140, 3),  KNOB(122, 140, 6), // CLOSED, OPEN, LEVEL
+    SKNOB(24, 204, 5),                                       // ACCENT
+    {.kind = FW_W_PAD, .x = 50, .y = 188, .w = 44, .h = 32, .index = 0, .text = "CH"},
+    {.kind = FW_W_PAD, .x = 100, .y = 188, .w = 44, .h = 32, .index = 1, .text = "OH"},
+    IN(28, 268, 0), IN(75, 268, 1), IN(122, 268, 2),        // closed, open, accent
+    LIGHT(122, 318, "HIT", l_hat_hits, FW_LIGHT_COUNT, 0xF0BA46),
+    OUT(75, 345, 0),
+};
+LAYOUT(fw_panel_hat, 10, hat_tag);
 
 // ---------------------------------------------------------------- output
 

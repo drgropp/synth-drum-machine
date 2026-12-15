@@ -4,9 +4,11 @@ A virtual modular synthesizer and drum machine, written in C17. See
 [VISION.md](VISION.md) for what it is meant to become and
 [ROADMAP.md](ROADMAP.md) for the plan. **Milestones 1** (engine, core
 modules, WAV recording), **2** (kick module v1), **3** (MIDI input), **4a**
-(the patch engine: patches as graphs, saved as text files) **and 4b** (the
-rack UI: panels, cables, module browser, undo) are complete. 5 (LFO,
-sequencer, clock divider, sample & hold) is next.
+(the patch engine: patches as graphs, saved as text files), **4b** (the
+rack UI: panels, cables, module browser, undo) **and 5** (movement and the
+drum machine core: LFO, clock divider, sample & hold, quantizer, step and
+drum sequencers with patterns, SNARE and HAT) are complete. 6 (character:
+drift, ladder filter, more kick models, effects) is next.
 
 ## Build and run (Windows, MinGW gcc)
 
@@ -28,16 +30,19 @@ saved to `./patches/` (or `patches/` next to the exe's folder, which is what
 `make run` finds); at start Fernwire loads `patches/default.fwp`, or its
 built-in copy of it if that file is missing.
 
-Smoke test of the live app (opens the window and audio device, plays two
-notes and a kick through the MIDI path, connects the built-in MIDI test
-player, saves the patch to `build/smoke-patch.fwp` and loads it back while
-it plays, then edits the rack through the same calls the mouse uses: adds a
-VCO and cables it, adds a module and undoes it, moves NOISE so its row is
-pushed aside, and drags a cable with a scripted pointer. It records it all,
-saves three screenshots (`build/smoke.png` mid cable drag,
-`build/smoke-browser.png` with the module browser searching "fil",
-`build/smoke-graph.png` with the F12 graph list) and exits; it never touches
-the MIDI settings file or `patches/`):
+Smoke test of the live app (opens the window and audio device with the
+default beat playing, plays notes and a kick through the MIDI path,
+connects the built-in MIDI test player (the CLOCK follows its MIDI clock),
+saves the patch to `build/smoke-patch.fwp` and loads it back while it
+plays, then edits the rack through the same calls the mouse uses: adds an
+LFO and cables it to the VCF, adds a module and undoes it, paints steps on
+the drum grid and sets a ratchet from the step menu, moves a module so its
+row is pushed aside, and drags a cable with a scripted pointer. It records
+it all, saves four screenshots (`build/smoke.png` mid cable drag,
+`build/smoke-browser.png` with the module browser searching "seq",
+`build/smoke-graph.png` with the F12 graph list, `build/smoke-steps.png`
+zoomed on the sequencers with a step menu open) and exits; it never
+touches the MIDI settings file or `patches/`):
 
 ```sh
 FERNWIRE_SMOKE=build/smoke.png ./build/fernwire.exe
@@ -53,7 +58,10 @@ FERNWIRE_SMOKE_MODULES=30 ./build/fernwire.exe   # frame times with a 30-module 
 | Mouse on the on-screen piano | play notes |
 | Up / Down | octave shift |
 | `1` or the KICK pad | hit the kick (higher on the pad = harder) |
-| CLOCK `RUN` | internal four-on-the-floor clock for the kick, `BPM` knob (`MIDI SYNC` on: MIDI clock takes over when it arrives) |
+| SNARE `HIT`, HAT `CH` / `OH` pads | hit the snare, the closed or the open hat |
+| CLOCK `RUN` | start / stop the beat (the default patch starts running), `BPM` knob (`MIDI SYNC` on: MIDI clock takes over when it arrives) |
+| Step grids | click a step, drag to paint, right-click for its menu (see [Sequencers](#sequencers-and-the-drum-machine)) |
+| QUANTIZER scale box | click for the next scale, right-click for the previous |
 | Ctrl+R or the REC button | start/stop recording (24-bit 48 kHz stereo WAV). Space now pans the rack |
 | Knobs | drag vertically (Shift = fine), mouse wheel, double-click = default |
 | Right-click a knob | menu: MIDI learn / clear mapping / reset to default |
@@ -131,6 +139,86 @@ A hit that arrives while the previous one rings fades the old one out over
 *model* (`dsp/kick_model.h`), a table of functions behind the same knobs;
 milestone 6 adds more models.
 
+## Sequencers and the drum machine
+
+The default patch plays a beat as soon as it opens: CLOCK's `16th` output
+steps a **DRUM SEQ** (kick on track 1, snare on 2, closed hat on 3, open hat
+on 4) and a **STEP SEQ** whose bass line goes through a **QUANTIZER** into
+the synth voice. RUN on the CLOCK stops and starts both; with MIDI SYNC on
+they follow a MIDI clock instead (Start restarts the pattern, Continue
+carries on, Stop stops).
+
+**Clock and reset.** A sequencer moves one step on every rising edge of its
+`clock` input (patch CLOCK `16th` for 16th notes, or any division from
+CLOCK DIV). A rising edge on `reset` makes the next clock edge step 1 of
+the pattern; CLOCK fires `reset` on the very sample of its first beat, so
+step 1 lands on the downbeat. Steps are sample-accurate: a step starts on
+the sample its clock edge arrives. If the clock stops, held gates close.
+
+**STEP SEQ** (melody): 16 steps, each with a pitch (−24…+24 semitones; 0 V
+= C4 out of `pitch`), a gate, an accent (10 V on `accent` for the step), a
+slide (the gate is held into the next step and the pitch glides there over
+`SLIDE` seconds, without a new trigger), a ratchet (1–4 notes in the step)
+and a probability (rolled with a seeded random generator, so a patch plays
+the same every time it starts). Knobs: `LENGTH` (1–16), `DIRECTION`
+(forward, reverse, ping-pong, random), `GATE` (length as a share of the
+step), `SLIDE`, `PATTERN` (A–D). Outputs: `pitch`, `gate`, `accent`,
+`trig` (2 ms at every note, ratchets included).
+
+**DRUM SEQ**: 6 tracks × 16 steps. Each step is on or off and may be
+accented; each track has its own length (tracks of different lengths drift
+against each other and meet again), mute and probability. `SWING` (50–75%)
+delays every second step by (SWING − 50%) × 2 steps. Outputs per track:
+`trigN` (2 ms) and `accN` (10 V on an accented hit, 6.5 V otherwise, held
+until the next hit) for the drum's `accent` input.
+
+**Patterns.** Each sequencer holds 4 patterns, A–D, chosen with `PATTERN`.
+A change waits for the end of the bar (16 clock steps from the last reset,
+whatever the pattern's length), so the new pattern starts on the downbeat;
+after a reset it starts at once. The grid shows and edits the pattern the
+knob selects. All steps and patterns are saved in the patch (`data` lines).
+
+**The grids** (in the panels):
+
+| Where | Click | Drag | Right-click |
+|---|---|---|---|
+| STEP SEQ pitch row | set the step's pitch from the height (middle line = 0) | set pitches along the row | the step menu |
+| STEP SEQ gate / accent / slide rows | toggle | paint the same state | step menu: accent, slide, ratchet x1–x4, probability 100/75/50/25%, reset pattern |
+| DRUM SEQ cell | toggle a hit | paint hits on or off | accent, mute track, track length (ends at this step, or 16), track probability, clear track |
+
+The step playing is outlined in white; steps past a length are dark, muted
+tracks and low-probability steps are dimmed, accents are amber, slides
+blue, ratchets show one dot per note. Every edit is one undo step (a whole
+drag included).
+
+**Movement modules.**
+
+| Module | What it does |
+|---|---|
+| **LFO** | sine, triangle, saw, square, smooth random, stepped random. `RATE` 0.01–50 Hz (+1 V/oct on `rate`), or `SYNC` to the clock input with `DIV` from 1/16 note to 4 bars; `PHASE`, `BIPOLAR` (±5 V) or unipolar (0–10 V), `reset` restarts the cycle |
+| **CLOCK DIV** | one clock in → /2 /3 /4 /8 /16 and x2 x4 (the multiplied pulses are spaced by the measured input period); `reset` realigns the divisions |
+| **S&H** | samples `in` on each `trig`; with `in` unpatched it samples its own white noise (±5 V) |
+| **QUANTIZER** | snaps `in` (1 V/oct) to the nearest note of a scale, with a little hysteresis; `ROOT` (C–B), `TRANSPOSE` (in scale steps); `trig` patched = quantize only on triggers; `changed` pulses on every new note |
+
+**Scales.** The QUANTIZER offers the built-in chromatic, major, minor,
+major pentatonic and minor pentatonic scales, then every `.scl` file in
+`scales/` (Scala format: a description line, the number of notes, then one
+pitch per line in cents like `701.955` or as a ratio like `3/2`; the last
+one is the period, usually `2/1`). Four come with Fernwire: dorian,
+just major, blues, 19-EDO. The scale itself, not its file name, is saved in
+the patch, so a patch keeps its scale even where the file is missing.
+
+**SNARE** and **HAT** use the kick's model system (`dsp/drum_voice.h`):
+a voice pool where a new hit fades the old one out over 4 ms (raised
+cosine), `ACCENT` (velocity from the `accent` input), `DRIVE` 2x
+oversampled, a DC blocker and `LEVEL`. SNARE v1: two sine modes (1 : 1.59)
+whose pitch drops from +60% to `TUNE`, decaying over `BODY`, and noise
+through a band from `COLOR` decaying over `SNAP`; `TONE` balances body
+against wires. HAT v1: six band-limited square waves at inharmonic ratios
+of `TUNE` plus a little noise, band-passed at `TONE` and high-passed,
+decaying over `CLOSED` or `OPEN` depending on the input that fired. A
+closed hit chokes a ringing open hat with the same 4 ms fade: no click.
+
 ## MIDI
 
 Pick an input with the MIDI button in the top bar (click a port, then
@@ -143,12 +231,15 @@ is then a matter of cables, like any other signal:
 |---|---|---|
 | **MIDI-CV** (the KEYBOARD panel) | `pitch` (1 V/oct + bend), `gate`, `retrig` (pulse on each new note), `vel` (0–10 V), `mod` (wheel, 0–10 V), `bend` (±5 V) | notes, pitch bend (± `BEND` semitones), CC 1, CC 120/123 on its `CHANNEL` (0 = omni; default 1) |
 | **MIDI-TRIG** (KICK NOTE) | `trig` (2 ms pulse), `accent` (velocity, 0–10 V) | its `NOTE` (default 36) on its `CHANNEL` (default 10). It *claims* that note: other MIDI modules don't see it. Its `trig` / `accent` inputs are passed through, so the clock and the note can share one kick |
-| **CLOCK** | `clock` (quarter notes), `reset` (pulse on start), `run` (10 V while running), `accent` (downbeat CV) | with `MIDI SYNC` on: Clock, Start, Stop, Continue. Tempo from the clock, beats locked to every 24th tick; with no clock for 0.5 s it returns to its own `RUN` / `BPM` |
+| **CLOCK** | `clock` (quarter notes), `16th` (16th notes, for the sequencers), `reset` (pulse on start), `run` (10 V while running), `accent` (downbeat CV) | with `MIDI SYNC` on: Clock, Start, Stop, Continue. Tempo from the clock, beats locked to every 24th tick; with no clock for 0.5 s it returns to its own `RUN` / `BPM` |
 
-In the default patch MIDI-CV drives the VCO, the envelopes, the VCF's
-keytracking and mod input (full wheel = +3 octaves through `MOD AMT`) and
-the VCA's velocity input (`VEL AMT`, square law); MIDI-TRIG and the CLOCK
-both drive the kick. Any CC also moves the knobs that learned it (a learned
+The default patch is driven by its sequencers and has no MIDI-CV; add one
+(and cable it to the VCO) to play the synth from a keyboard. In the
+milestone 1–3 patch (`fw_classic_patch_text` in `engine/patch_file.c`, the
+one most engine tests play) MIDI-CV drives the VCO, the envelopes, the
+VCF's keytracking and mod input (full wheel = +3 octaves through `MOD AMT`)
+and the VCA's velocity input (`VEL AMT`, square law); MIDI-TRIG and the
+CLOCK both drive the kick. Any CC also moves the knobs that learned it (a learned
 CC goes only to its knobs).
 
 Channels, the kick note and the clock source are knobs and switches on the
@@ -199,13 +290,14 @@ A patch is a graph: modules with stable ids, and cables from any output to
 any input. The default patch (`patches/default.fwp`, and built into the exe):
 
 ```
-MIDI / keys / piano / pad ──► inbox ──► router ──► MIDI modules, learned knobs
-KEYBOARD.pitch ──► VCO.pitch            KEYBOARD.pitch ──► VCF.pitch (keytrack)
-KEYBOARD.vel ──► VCA.vel               KEYBOARD.mod (mod wheel) ──► VCF.mod
-VCO.saw / pulse / tri + NOISE.white ──► MIXER ──► VCF ──► VCA ──► MIX.synth
-KEYBOARD.gate/retrig ──► FILTER ENV ──► VCF.cv
-KEYBOARD.gate/retrig ──► AMP ENV ───► VCA.cv
-CLOCK.clock/accent ──► KICK NOTE.trig/accent ──► KICK ──► MIX.kick
+CLOCK.16th / reset ──► DRUMS (DRUM SEQ).clock / reset, BASS SEQ (STEP SEQ).clock / reset
+DRUMS.trig1/acc1 ──► KICK ──────────────────────────────────► MIX.kick
+DRUMS.trig2/acc2 ──► SNARE ─────────► DRUM MIX (MIXER).in1 ─┐
+DRUMS.trig3/acc3 ──► HAT.closed ┐                            │
+DRUMS.trig4 ──────► HAT.open    ┴──► DRUM MIX.in2            ├─► MIX.synth
+BASS SEQ.pitch ──► QUANTIZER ──► VCO.pitch, VCF.pitch        │
+VCO.saw ──► VCF ──► VCA ─────────────► DRUM MIX.in3 ─────────┘
+BASS SEQ.gate/trig ──► FILTER ENV ──► VCF.cv; AMP ENV ──► VCA.cv; BASS SEQ.accent ──► VCA.vel
 MIX ──► OUTPUT (L, normalled to R)
 ```
 
@@ -223,7 +315,21 @@ module 7 VCF 30 0 "VCF"                    # id, type, x (HP column), y (rack ro
 param 7 "CUTOFF" 400                       # value in the param's units
 cable 1 pitch 7 pitch                      # from id, output -> to id, input
 map 1 74 7 "CUTOFF"                        # MIDI channel, CC -> id, param (MIDI learn)
+data 9 0 00011111 00001010 ...             # id, first word, then up to 8 hex words
 ```
+
+`data` lines hold a module's own state beyond its knobs: a sequencer's
+steps and patterns, a quantizer's scale. A word's meaning is in the
+module's header: STEP SEQ (`dsp/step_seq.h`) has one word per step,
+pattern p step i at p × 16 + i (pitch + 64 in bits 0–6, gate 7, accent 8,
+slide 9, ratchet − 1 in 10–11, probability % in 12–18); DRUM SEQ
+(`dsp/drum_seq.h`) has one word per pattern and track at p × 6 + k (bit i =
+step i on, bit 16 + i = accented), then 6 track words (length − 1, mute,
+probability); QUANTIZER (`dsp/scale.h`) stores the scale (note count,
+period and degrees in cents as float bits, name). Type names with a space are quoted
+(`module 9 "DRUM SEQ" 8 1 "DRUMS"`). Data edits are undoable like knobs
+and travel to the audio thread through atomics (a sequence lock keeps a
+multi-word scale consistent).
 
 Loading is forgiving: modules are read first, so lines may come in any
 order; an unknown type, a bad number, a cable to a missing module or port,
@@ -446,6 +552,19 @@ re-renders the visible panels once.
 | `src/dsp/clock.h/.c` | CLOCK module: internal BPM or MIDI clock → clock, reset, run and accent outputs |
 | `src/dsp/tempo_tracker.h/.c` | Least-squares MIDI clock tempo tracker |
 | `src/dsp/mixbus.h/.c` | MIX bus: synth + kick with separate levels |
+| `src/dsp/lfo.h/.c` | LFO: six shapes, free rate or clock-synced divisions, phase, bipolar/unipolar, reset, rate CV |
+| `src/dsp/clock_div.h/.c` | CLOCK DIV: /2 /3 /4 /8 /16 and x2 x4 from one clock, reset |
+| `src/dsp/sample_hold.h/.c` | S&H: sample and hold with noise normalled to the input |
+| `src/dsp/scale.h/.c` | Scales: built-ins, data-word encoding, nearest-degree quantizing |
+| `src/dsp/quantizer.h/.c` | QUANTIZER: pitch CV to a scale (root, transpose, hysteresis, trig, changed) |
+| `src/dsp/seq_transport.h/.c` | Shared sequencer transport: clock / reset edges, step period, bars, pattern change at the bar |
+| `src/dsp/step_seq.h/.c` | STEP SEQ: 16 steps of pitch, gate, accent, slide, ratchet, probability; length, direction, 4 patterns |
+| `src/dsp/drum_seq.h/.c` | DRUM SEQ: 6 tracks x 16 steps, accents, per-track length / mute / probability, swing, 4 patterns |
+| `src/dsp/drum_voice.h/.c` | Model system for SNARE and HAT: voice pool with raised-cosine fades (and choke), oversampled drive, DC blocker, manual hits |
+| `src/dsp/snare.h/.c` | SNARE module and its v1 model (two-mode body with pitch drop, band-passed noise wires) |
+| `src/dsp/hat.h/.c` | HAT module and its v1 model (six PolyBLEP squares + noise, band-pass / high-pass; closed, open, choke) |
+| `src/io/scale_file.h/.c` | Scala `.scl` scale file parser (cents and ratios), with line-numbered errors |
+| `scales/*.scl` | Scale files the QUANTIZER offers (dorian, just major, blues, 19-EDO) |
 | `src/io/wav_writer.h/.c` | 24-bit PCM WAV writer with TPDF dither |
 | `src/io/recorder.h/.c` | Real-time-safe recorder: audio thread → ring → WAV file on the UI thread |
 | `src/io/midi_settings.h/.c` | The MIDI device as a plain text settings file |
@@ -462,12 +581,13 @@ re-renders the visible panels once.
 | `src/engine/graph.h/.c` | Patch graph (modules, cables), topological sort with feedback, plan compile and lock-free hand-off, two-phase removal, garbage return |
 | `src/engine/engine.h/.c` | Render callback: plan adoption with load crossfade, sub-blocks, cable crossfades, feedback history, MIDI events at their sample, recorder |
 | `src/engine/patch_file.h/.c` | `.fwp` patch text format (version 2: rack positions): save (atomic rename), tolerant load, the built-in default patch |
-| `src/engine/panel.h`, `src/engine/panels.c` | Panel layout data (HP width, knobs, jacks, lights, labels, meter, pad) for all 12 modules, referenced from the registry |
+| `src/engine/panel.h`, `src/engine/panels.c` | Panel layout data (HP width, knobs, jacks, lights, labels, meter, pads, step grids, scale box) for all 20 modules, referenced from the registry |
 | `src/rack/view.h/.c` | Rack view: world ↔ screen, zoom around a point, fit, panel geometry (incl. generated layouts), hit-testing |
 | `src/rack/layout.h/.c` | Grid snapping, no-overlap placement (push neighbours aside), insert, layout check / fix, packing into rows |
 | `src/rack/undo.h/.c` | Undo / redo history: module add/remove snapshots, cable, param and move actions, id remapping |
 | `src/rack/edit.h/.c` | Rack edits as undoable steps: add, delete, duplicate, reset, move, knob gestures, the cable drag state machine and cable colours, patch hash, pad note |
 | `src/rack/browser.h/.c` | Module browser search: words over name, label, category and description, ranked |
+| `src/rack/steps.h/.c` | Step grids: cell geometry, what a cell shows, the playhead, click / drag painting and the step menus as undoable data edits |
 | `patches/default.fwp` | The default patch, loaded at start |
 | `src/platform/audio_out.h/.c` | miniaudio playback device (private static copy), FTZ/DAZ on the audio thread |
 | `src/platform/clock.h/.c` | One monotonic clock (QueryPerformanceCounter) for all timestamps |
@@ -495,4 +615,8 @@ re-renders the visible panels once.
 | `tests/test_io.c` | WAV format/bytes, dither bounds, recorder, default patch + engine integration |
 | `tests/test_kick.c` | Kick pitch sweep/timing/curve, amp shape, accent, DC, clicks at trigger/retrigger, drive aliasing, level vs limiter, CPU; CLOCK; MIX bus |
 | `tests/test_rack_ui.c` | Panel layouts, hit-testing at six zoom levels, no-overlap layout (random drags), cable drag rules, undo / redo sequences (also while rendering), browser search, positions through `.fwp`, pad note |
+| `tests/test_movement.c` | LFO frequency and shapes, clock sync, divider ratios, S&H, quantizer with built-in and file scales |
+| `tests/test_seq.c` | Sequencers against CLOCK: sample-accurate steps, swing, ratchets, slide, seeded probability, pattern switch at the bar, lengths and directions, MIDI clock Start / Stop / Continue |
+| `tests/test_drums.c` | SNARE and HAT: levels, accent, timing, no DC, click-free choke, manual hits |
+| `tests/test_steps.c` | Step grid hit-testing, click / drag / menu edits and their undo, playhead, sequencer data through `.fwp` |
 | `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, MIDI-TRIG, router, learn by module id, settings round trip, fake MIDI device through the default patch |

@@ -137,7 +137,7 @@ void test_recorder(void) {
 static FwEngine g_engine;
 
 void test_patch_integration(void) {
-    tu_engine_default(&g_engine, SR);
+    tu_engine_classic(&g_engine, SR);
     FwMidiCv* kb = (FwMidiCv*)tu_mod(&g_engine, "KEYBOARD");
     FwOutput* out = (FwOutput*)tu_mod(&g_engine, "OUTPUT");
     const int n = SR / 2;

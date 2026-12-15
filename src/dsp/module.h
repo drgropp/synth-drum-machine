@@ -25,15 +25,28 @@
 // channel count (up to FW_MAX_CHANNELS) with one buffer per channel; cables
 // already carry a channel count in the patch engine.
 //
+// Data (milestone 5): besides its params, a module may own an array of
+// 32-bit words that are part of the patch: step patterns, a scale. They are
+// atomics inside the module struct (cls->n_data words at cls->data_offset),
+// written by the UI thread with fw_data_set / fw_data_write and read by the
+// audio thread with fw_data_get, so editing a pattern while it plays needs
+// no lock. Patch files save them, undo records them, and a module defines
+// what each word means (e.g. dsp/step_seq.h). A write of several words bumps
+// m->data_seq to odd before and to even after (a seqlock): a reader that
+// needs a consistent set (the quantizer's scale) copies the words and keeps
+// the copy only if data_seq was even and unchanged around the copy.
+//
 // All signals are volts (see dsp_math.h for the conventions).
 
+#include <stdatomic.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "dsp/param.h"
 
 #define FW_BLOCK 64
 #define FW_MAX_IN 8
-#define FW_MAX_OUT 8
+#define FW_MAX_OUT 12
 #define FW_MAX_PARAMS 16
 #define FW_MAX_CHANNELS 16 // polyphonic cables, milestone 7 (mono for now)
 
@@ -77,6 +90,10 @@ typedef struct FwModuleClass {
     // same type that this one replaces, so the music carries on. Params
     // are not copied: they belong to the new patch.
     void (*carry)(FwModule* to, const FwModule* from);
+    // Optional data words (see above): how many, and where the atomic_uint
+    // array sits in the module struct (offsetof).
+    int n_data;
+    size_t data_offset;
 } FwModuleClass;
 
 struct FwModule {
@@ -88,6 +105,7 @@ struct FwModule {
     FwParam params[FW_MAX_PARAMS];
     unsigned patched;                      // bit i: input i has a cable
     float normals[FW_MAX_IN][FW_BLOCK];    // constant buffers for non-zero normals
+    atomic_uint data_seq;                  // data writes: odd while a write is under way
 };
 
 // Shared read-only zeros for unpatched inputs.
@@ -118,5 +136,17 @@ int fw_find_output(const FwModule* m, const char* name);
 int fw_find_param(const FwModule* m, const char* name);
 
 static inline void fw_module_process(FwModule* m, int n) { m->cls->process(m, n); }
+
+// --- data words (any thread; writes from one thread, the UI) ---
+static inline int fw_data_count(const FwModule* m) { return m->cls->n_data; }
+static inline atomic_uint* fw_data_words(const FwModule* m) {
+    return (atomic_uint*)((char*)m + m->cls->data_offset);
+}
+uint32_t fw_data_get(const FwModule* m, int i);          // 0 for a bad index
+void fw_data_set(FwModule* m, int i, uint32_t v);        // one word
+void fw_data_write(FwModule* m, int first, const uint32_t* w, int n); // several, as one change
+// Seqlock read of words [first, first + n) into out: 1 if consistent, else 0
+// (a write was under way; keep the previous copy and try again later).
+int fw_data_read(const FwModule* m, int first, uint32_t* out, int n);
 
 #endif

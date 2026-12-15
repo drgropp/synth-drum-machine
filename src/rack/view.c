@@ -1,5 +1,7 @@
 #include "rack/view.h"
 
+#include "rack/steps.h"
+
 #include <math.h>
 #include <string.h>
 
@@ -110,7 +112,7 @@ RkVec rk_widget_world(const FwNode* n, const FwPanelWidget* w) {
     float x, y, wd, ht;
     fw_panel_widget_rect(w, &x, &y, &wd, &ht);
     const RkRect r = rk_node_rect(n);
-    if (w->kind == FW_W_METER || w->kind == FW_W_PAD) return (RkVec){r.x + x + wd / 2, r.y + y + ht / 2};
+    if (w->kind == FW_W_METER || w->kind == FW_W_PAD || w->kind == FW_W_GRID || w->kind == FW_W_SCALE) return (RkVec){r.x + x + wd / 2, r.y + y + ht / 2};
     return (RkVec){r.x + w->x, r.y + w->y};
 }
 
@@ -133,7 +135,7 @@ static int in_circle(RkVec p, RkVec c, float r) {
 }
 
 RkHit rk_hit(const FwGraph* g, const RkView* v, RkVec s) {
-    RkHit h = {RK_HIT_NONE, 0, -1, 0, 0, 0};
+    RkHit h = {RK_HIT_NONE, 0, -1, 0, 0, 0, 0, 0};
     const RkVec p = rk_to_world(v, s);
     const float min_r = RK_MIN_HIT_PX / v->zoom; // in world units
     for (int i = g->n_nodes - 1; i >= 0; --i) {
@@ -164,11 +166,20 @@ RkHit rk_hit(const FwGraph* g, const RkView* v, RkVec s) {
                 }
                 continue;
             }
-            case FW_W_PAD: {
+            case FW_W_PAD:
+            case FW_W_SCALE: {
                 const RkRect pr = {r.x + w->x, r.y + w->y, w->w, w->h};
                 if (rk_rect_contains(pr, p) && best > 0.5f) {
                     best = 0.5f;
-                    h.kind = RK_HIT_PAD, h.widget = k;
+                    h.kind = w->kind == FW_W_PAD ? RK_HIT_PAD : RK_HIT_SCALE, h.widget = k;
+                }
+                continue;
+            }
+            case FW_W_GRID: {
+                int row, col;
+                if (rk_grid_cell(w, p.x - r.x, p.y - r.y, &row, &col) && best > 0.5f) {
+                    best = 0.5f;
+                    h.kind = RK_HIT_GRID, h.widget = k, h.row = row, h.col = col;
                 }
                 continue;
             }

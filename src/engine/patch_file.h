@@ -8,6 +8,7 @@
 //   param  <id> "<PARAM>" <value>
 //   cable  <from id> <output> <to id> <input>
 //   map    <channel> <cc> <id> "<PARAM>"          # MIDI learn
+//   data   <id> <first> <hex word> ...             # module data (steps, scales), 8 words a line
 //
 // Values are in the param's own units (Hz, s, ...), as shown on the knob.
 // Loading is forgiving: unknown or broken lines are skipped and counted,
@@ -43,9 +44,13 @@ char* fw_patch_save_text(const FwEngine* e);
 // half-written patch). 0, or -1.
 int fw_patch_save_file(const FwEngine* e, const char* path);
 
-// The built-in default patch (the milestone 1-3 sound), used when
+// The built-in default patch (the milestone 5 beat), used when
 // patches/default.fwp is missing or unreadable.
 extern const char* const fw_default_patch_text;
 int fw_patch_load_default(FwEngine* e);
+// The milestone 1-3 patch (MIDI keyboard -> saw voice, MIDI kick): the
+// reference the null tests and the MIDI tests play.
+extern const char* const fw_classic_patch_text;
+int fw_patch_load_classic(FwEngine* e);
 
 #endif

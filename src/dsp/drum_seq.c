@@ -1,0 +1,119 @@
+#include "dsp/drum_seq.h"
+
+#include <math.h>
+#include <stddef.h>
+
+#include "dsp/dsp_math.h"
+
+#define TRIG_MS 2.0f
+
+static const FwPortDesc k_in[FW_DSEQ_NUM_IN] = {
+    {"clock", FW_PORT_GATE, 0.0f, 0},
+    {"reset", FW_PORT_GATE, 0.0f, 0},
+};
+static const FwPortDesc k_out[FW_DSEQ_NUM_OUT] = {
+    {"trig1", FW_PORT_GATE, 0, 0}, {"acc1", FW_PORT_CV, 0, 0}, {"trig2", FW_PORT_GATE, 0, 0},
+    {"acc2", FW_PORT_CV, 0, 0},    {"trig3", FW_PORT_GATE, 0, 0}, {"acc3", FW_PORT_CV, 0, 0},
+    {"trig4", FW_PORT_GATE, 0, 0}, {"acc4", FW_PORT_CV, 0, 0},    {"trig5", FW_PORT_GATE, 0, 0},
+    {"acc5", FW_PORT_CV, 0, 0},    {"trig6", FW_PORT_GATE, 0, 0}, {"acc6", FW_PORT_CV, 0, 0},
+};
+static const FwParamDesc k_params[FW_DSEQ_NUM_PARAMS] = {
+    {"SWING", "%", 0.5f, 0.75f, 0.5f, FW_CURVE_LINEAR, 0.0f},
+    {"PATTERN", "|A|B|C|D", 0.0f, 3.0f, 0.0f, FW_CURVE_STEP, 0.0f},
+};
+
+int fw_drum_seq_pos(const FwDrumSeq* d, int track) {
+    return atomic_load_explicit(&((FwDrumSeq*)d)->ui_pos[track], memory_order_relaxed);
+}
+int fw_drum_seq_pattern(const FwDrumSeq* d) { return atomic_load_explicit(&((FwDrumSeq*)d)->ui_pattern, memory_order_relaxed); }
+unsigned fw_drum_seq_hits(const FwDrumSeq* d, int track) {
+    return atomic_load_explicit(&((FwDrumSeq*)d)->ui_hits[track], memory_order_relaxed);
+}
+
+static void dseq_reset(FwModule* m) {
+    FwDrumSeq* d = (FwDrumSeq*)m;
+    fw_seq_transport_reset(&d->tr);
+    fw_rng_seed(&d->rng, d->seed);
+    d->steps = -1;
+    d->due = -1;
+    d->pending_pattern = 0;
+    for (int k = 0; k < FW_DSEQ_TRACKS; ++k) {
+        d->pending_pos[k] = 0;
+        d->trig_left[k] = 0;
+        d->acc_v[k] = 0.0f;
+        atomic_store_explicit(&d->ui_pos[k], -1, memory_order_relaxed);
+    }
+    atomic_store_explicit(&d->ui_pattern, 0, memory_order_relaxed);
+}
+
+static void fire(FwDrumSeq* d) {
+    const int trig = (int)(TRIG_MS * 0.001f * d->m.sample_rate);
+    for (int k = 0; k < FW_DSEQ_TRACKS; ++k) {
+        const uint32_t set = fw_data_get(&d->m, FW_DSEQ_SETTINGS + k);
+        const uint32_t w = fw_data_get(&d->m, d->pending_pattern * FW_DSEQ_TRACKS + k);
+        const int i = d->pending_pos[k];
+        atomic_store_explicit(&d->ui_pos[k], i, memory_order_relaxed);
+        const int roll = (int)(fw_rng_next(&d->rng) % 100u); // rolled every step: edits don't shift other tracks' rolls
+        if (!((w >> i) & 1u) || fw_dseq_muted(set) || roll >= fw_dseq_prob(set)) continue;
+        d->trig_left[k] = trig;
+        d->acc_v[k] = (w >> (16 + i)) & 1u ? FW_GATE_HIGH_V : FW_DSEQ_ACC_NORMAL_V;
+        atomic_fetch_add_explicit(&d->ui_hits[k], 1u, memory_order_relaxed);
+    }
+    atomic_store_explicit(&d->ui_pattern, d->pending_pattern, memory_order_relaxed);
+    d->due = -1;
+}
+
+static void dseq_process(FwModule* m, int n) {
+    FwDrumSeq* d = (FwDrumSeq*)m;
+    const float swing = fw_param_advance(&m->params[FW_DSEQ_P_SWING], n);
+    const int want = (int)lroundf(fw_param_advance(&m->params[FW_DSEQ_P_PATTERN], n));
+    const float* clk = m->in[FW_DSEQ_IN_CLOCK];
+    const float* rst = m->in[FW_DSEQ_IN_RESET];
+    for (int s = 0; s < n; ++s) {
+        const int64_t at = d->tr.now + s;
+        const FwSeqEvent ev = fw_seq_transport_sample(&d->tr, s, clk[s], rst[s], want);
+        if (ev.step) {
+            if (d->due >= 0) fire(d); // a swung step still waiting: play it now, before the next
+            d->steps = ev.restart ? 0 : d->steps + 1;
+            for (int k = 0; k < FW_DSEQ_TRACKS; ++k)
+                d->pending_pos[k] = (int)(d->steps % fw_dseq_len(fw_data_get(m, FW_DSEQ_SETTINGS + k)));
+            d->pending_pattern = d->tr.pattern;
+            // Swing: every second step of the bar comes late.
+            const int64_t delay = d->tr.bar_step % 2 == 1
+                                      ? (int64_t)lround((swing - 0.5) * 2.0 * (double)fw_seq_period(&d->tr, m->sample_rate))
+                                      : 0;
+            d->due = at + delay;
+        }
+        if (d->due >= 0 && at >= d->due) fire(d);
+        for (int k = 0; k < FW_DSEQ_TRACKS; ++k) {
+            m->out[FW_DSEQ_OUT_TRIG(k)][s] = d->trig_left[k] > 0 ? FW_GATE_HIGH_V : 0.0f;
+            if (d->trig_left[k] > 0) --d->trig_left[k];
+            m->out[FW_DSEQ_OUT_ACC(k)][s] = d->acc_v[k];
+        }
+    }
+    d->tr.now += n;
+}
+
+static void dseq_carry(FwModule* to, const FwModule* from) {
+    FwDrumSeq* d = (FwDrumSeq*)to;
+    const FwDrumSeq* s = (const FwDrumSeq*)from;
+    d->tr = s->tr;
+    d->steps = s->steps;
+}
+
+const FwModuleClass fw_drum_seq_class = {
+    "DRUM SEQ", FW_DSEQ_NUM_IN, FW_DSEQ_NUM_OUT, FW_DSEQ_NUM_PARAMS, k_in, k_out, k_params, dseq_reset, dseq_process,
+    NULL, 0, dseq_carry, FW_DSEQ_WORDS, offsetof(FwDrumSeq, data),
+};
+
+void fw_drum_seq_init(FwDrumSeq* d, const char* label, float sample_rate, uint32_t seed) {
+    for (int i = 0; i < FW_DSEQ_WORDS; ++i) atomic_init(&d->data[i], 0u);
+    for (int k = 0; k < FW_DSEQ_TRACKS; ++k) {
+        atomic_init(&d->data[FW_DSEQ_SETTINGS + k], fw_dseq_settings(16, 0, 100));
+        atomic_init(&d->ui_pos[k], -1);
+        atomic_init(&d->ui_hits[k], 0u);
+    }
+    atomic_init(&d->ui_pattern, 0);
+    d->seed = fw_seed_mix(seed, 19);
+    fw_module_init(&d->m, &fw_drum_seq_class, label, sample_rate);
+}

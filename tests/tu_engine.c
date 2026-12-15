@@ -12,6 +12,12 @@ void tu_engine_empty(FwEngine* e, int sample_rate) {
     fw_engine_init(e, sample_rate);
 }
 
+void tu_engine_classic(FwEngine* e, int sample_rate) {
+    tu_engine_empty(e, sample_rate);
+    fw_patch_load_classic(e);
+    tu_adopt(e);
+}
+
 void tu_engine_default(FwEngine* e, int sample_rate) {
     tu_engine_empty(e, sample_rate);
     fw_patch_load_default(e);

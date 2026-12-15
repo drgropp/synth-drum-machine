@@ -7,6 +7,9 @@
 #include <string.h>
 
 #include "dsp/clock.h"
+#include "dsp/hat.h"
+#include "dsp/kick.h"
+#include "dsp/snare.h"
 #include "dsp/output.h"
 #include "dsp/vco.h"
 #include "engine/alloc.h"
@@ -60,21 +63,54 @@ void test_patch_default_file(void) {
     tu_engine_empty(&g_pb, 48000);
     FwPatchLoadInfo info;
     CHECK(fw_patch_load_file(&g_pb, FW_PATCH_DEFAULT_FILE, &info) == 0);
-    CHECK(info.version == 2 && info.skipped == 0 && info.modules == 13 && info.cables == 23);
+    CHECK(info.version == 2 && info.skipped == 0 && info.modules == 15 && info.cables == 29);
     char *a = saved(&g_pa), *b = saved(&g_pb);
     CHECK(a && b && strcmp(a, b) == 0);
     CHECK(same_patch(&g_pa, &g_pb));
+    // The steps are in it.
+    CHECK(a && strstr(a, "data 1 0 ") && strstr(a, "data 9 0 "));
     fw_free(a);
     fw_free(b);
-    // Every registered type appears in it except the spare ones.
-    CHECK(fw_graph_find_type(&g_pb.graph, "MIDI-CV") && fw_graph_find_type(&g_pb.graph, "MIDI-TRIG"));
+    CHECK(fw_graph_find_type(&g_pb.graph, "DRUM SEQ") && fw_graph_find_type(&g_pb.graph, "STEP SEQ"));
     CHECK(fw_graph_find_type(&g_pb.graph, "CLOCK") && fw_graph_find_type(&g_pb.graph, "OUTPUT"));
+    // The classic (milestone 1-3) patch still loads cleanly.
+    tu_engine_empty(&g_pb, 48000);
+    CHECK(fw_patch_load_text(&g_pb, fw_classic_patch_text, &info) == 0 && info.skipped == 0 && info.modules == 13 &&
+          info.cables == 23);
+}
+
+void test_patch_default_beat(void) {
+    // The default patch opens playing: the clock runs, the drum sequencer
+    // hits the kick, snare and hat, and the bass line plays.
+    tu_engine_default(&g_pa, 48000);
+    FwEngine* e = &g_pa;
+    static float buf[2 * 48000 * 4];
+    const int n = 48000 * 4; // 4 s = 2 bars at 124 BPM
+    for (int t = 0; t < n; t += 512) fw_engine_render(e, buf + 2 * t, 512);
+    const FwModule* kick = tu_mod(e, "KICK");
+    const FwModule* snare = tu_mod(e, "SNARE");
+    const FwModule* hat = tu_mod(e, "HAT");
+    CHECK(kick && snare && hat);
+    const unsigned kh = fw_kick_hits((const FwKick*)kick), sh = fw_snare_hits((const FwSnare*)snare),
+                   hh = fw_hat_hits((const FwHat*)hat);
+    printf("    default patch, 4 s: %u kick, %u snare, %u hat hits\n", kh, sh, hh);
+    CHECK(kh >= 7 && sh >= 3 && hh >= 14);
+    double peak = 0, sum = 0;
+    int finite = 1;
+    for (int i = 0; i < 2 * n; ++i) {
+        finite &= isfinite(buf[i]);
+        peak = fmax(peak, fabs(buf[i]));
+        sum += buf[i];
+    }
+    printf("    output peak %.3f, mean %.5f\n", peak, sum / (2.0 * n));
+    CHECK(finite && peak > 0.2 && peak <= 1.0);
+    CHECK(fabs(sum / (2.0 * n)) < 0.01);
 }
 
 void test_patch_round_trip(void) {
     // Change everything a patch holds, save, load into another engine:
     // the same patch, the same text, the same sound.
-    tu_engine_default(&g_pa, 48000);
+    tu_engine_classic(&g_pa, 48000);
     FwGraph* g = &g_pa.graph;
     const int vco2 = fw_graph_add(g, "VCO", "VCO \"two\" # x", 300.5f, -12.0f, 0, 0);
     CHECK(vco2 == 14);
@@ -140,7 +176,7 @@ void test_patch_round_trip(void) {
 }
 
 void test_patch_malformed(void) {
-    tu_engine_default(&g_pa, 48000);
+    tu_engine_classic(&g_pa, 48000);
     FwPatchLoadInfo info;
     char* before = saved(&g_pa);
 
@@ -219,7 +255,7 @@ void test_patch_malformed(void) {
 void test_patch_load_while_playing(void) {
     // Loading a patch while a note plays: the engine renders both patches
     // for FW_LOAD_FADE_MS and crossfades, then frees the old one.
-    tu_engine_default(&g_pa, 48000);
+    tu_engine_classic(&g_pa, 48000);
     const long viol0 = fw_alloc_audio_violations();
     tu_set(tu_mod(&g_pa, "VCF"), "CUTOFF", 150.0f);
     tu_set(tu_mod(&g_pa, "VCF"), "CV AMT", 0.0f);

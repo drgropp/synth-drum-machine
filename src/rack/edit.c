@@ -88,6 +88,7 @@ int rk_edit_duplicate(RkEdit* e, int id) {
         fw_param_set_norm(&d->m->params[i], fw_param_get_norm(&src->m->params[i]));
         fw_param_snap(&d->m->params[i]); // (not in a published plan yet)
     }
+    for (int i = 0; i < fw_data_count(d->m); ++i) fw_data_set(d->m, i, fw_data_get(src->m, i));
     rk_insert(e->g, nid, x, row);
     char what[40];
     snprintf(what, sizeof what, "duplicate %.28s", src->label);
@@ -177,6 +178,31 @@ void rk_edit_param_set(RkEdit* e, int id, int index, float norm) {
     rk_edit_param_begin(e, id, index);
     fw_param_set_norm(p, norm);
     rk_edit_param_end(e);
+}
+
+// ---------------------------------------------------------------- data words
+
+void rk_edit_data_begin(RkEdit* e, const char* what) {
+    if (e->param_id) rk_edit_param_end(e);
+    rk_undo_begin(&e->undo, what);
+    e->data_open = 1;
+}
+
+void rk_edit_data_put(RkEdit* e, int id, int index, uint32_t value) {
+    FwNode* n = fw_graph_node(e->g, id);
+    if (!n || index < 0 || index >= fw_data_count(n->m)) return;
+    const int own = !e->data_open;
+    if (own) rk_edit_data_begin(e, "edit steps");
+    const uint32_t before = fw_data_get(n->m, index);
+    fw_data_set(n->m, index, value);
+    rk_undo_add_data(&e->undo, id, index, before, value);
+    if (own) rk_edit_data_end(e);
+}
+
+void rk_edit_data_end(RkEdit* e) {
+    if (!e->data_open) return;
+    e->data_open = 0;
+    rk_undo_end(&e->undo);
 }
 
 // ---------------------------------------------------------------- cable colours
@@ -311,6 +337,7 @@ int rk_edit_undo(RkEdit* e, const char** what) {
     if (e->drag.active) rk_cable_cancel(e);
     if (e->moving) rk_edit_move_end(e);
     if (e->param_id) rk_edit_param_end(e);
+    rk_edit_data_end(e);
     const int r = rk_undo_undo(&e->undo, e->g, e->learn, what);
     rk_cable_colors_prune(e);
     return r;
@@ -320,6 +347,7 @@ int rk_edit_redo(RkEdit* e, const char** what) {
     if (e->drag.active) rk_cable_cancel(e);
     if (e->moving) rk_edit_move_end(e);
     if (e->param_id) rk_edit_param_end(e);
+    rk_edit_data_end(e);
     const int r = rk_undo_redo(&e->undo, e->g, e->learn, what);
     rk_cable_colors_prune(e);
     return r;
@@ -360,6 +388,7 @@ uint64_t rk_patch_hash(const FwGraph* g, const FwMidiLearn* learn) {
         uint64_t h = node_key(n);
         for (int k = 0; k < n->m->cls->n_params; ++k)
             h = mix64(h ^ atomic_load_explicit(&((FwModule*)n->m)->params[k].target, memory_order_relaxed));
+        for (int k = 0; k < fw_data_count(n->m); ++k) h = mix64(h ^ ((uint64_t)k << 32) ^ fw_data_get(n->m, k));
         sum += h;
     }
     for (int i = 0; i < g->n_cables; ++i) {

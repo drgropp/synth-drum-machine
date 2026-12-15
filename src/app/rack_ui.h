@@ -19,10 +19,12 @@
 #include "app/ui.h"
 #include "engine/engine.h"
 #include "raylib.h"
+#include "dsp/scale.h"
 #include "rack/edit.h"
+#include "rack/steps.h"
 #include "rack/view.h"
 
-typedef enum { RACK_IDLE, RACK_PAN, RACK_MOVE, RACK_KNOB, RACK_CABLE, RACK_PAD } RackMode;
+typedef enum { RACK_IDLE, RACK_PAN, RACK_MOVE, RACK_KNOB, RACK_CABLE, RACK_PAD, RACK_GRID } RackMode;
 
 typedef struct {
     int id;
@@ -43,6 +45,7 @@ typedef struct {
 
 #define RACK_LIGHTS 1024
 #define RACK_BROWSER_MAX 32
+#define RACK_SCALES_MAX 64
 
 typedef struct {
     FwEngine* engine;
@@ -73,6 +76,17 @@ typedef struct {
     bool menu_open;
     int menu_id;
     Vector2 menu_pos;
+
+    // Step grids: the drag in progress (one undo step), and the step menu.
+    int grid_id, grid_widget, grid_row, grid_col, grid_paint;
+    bool step_menu_open;
+    int step_menu_id, step_menu_kind, step_menu_row, step_menu_col, n_step_items;
+    Vector2 step_menu_pos;
+    RkMenuItem step_items[RK_MENU_MAX];
+
+    // Scales the QUANTIZER chooser offers: the built-ins, then scales/*.scl.
+    FwScale scales[RACK_SCALES_MAX];
+    int n_scales; // 0 = not listed yet
 
     // Module browser.
     bool browser_open;

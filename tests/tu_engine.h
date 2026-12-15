@@ -7,6 +7,10 @@
 #include "engine/patch_file.h"
 
 // (Re)initialise e with the built-in default patch and adopt its plan.
+// (Re)initialise e with the milestone 1-3 patch (fw_classic_patch_text):
+// MIDI keyboard -> saw voice, MIDI kick. Most engine tests play this one.
+void tu_engine_classic(FwEngine* e, int sample_rate);
+// ... with the built-in default patch (the milestone 5 beat).
 void tu_engine_default(FwEngine* e, int sample_rate);
 // (Re)initialise e with an empty patch.
 void tu_engine_empty(FwEngine* e, int sample_rate);

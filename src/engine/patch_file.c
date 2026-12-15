@@ -11,10 +11,102 @@
 
 // ---------------------------------------------------------------- default
 
+// The default patch (milestone 5): a working beat. A CLOCK drives a DRUM
+// SEQ playing KICK, SNARE and HAT and a STEP SEQ playing a bass line
+// through a QUANTIZER into the synth voice (VCO -> VCF -> VCA).
+const char* const fw_default_patch_text =
+    "fernwire-patch 2\n"
+    "# Fernwire default patch: a working beat. CLOCK -> DRUM SEQ -> KICK, SNARE, HAT;\n"
+    "# STEP SEQ -> QUANTIZER -> VCO -> VCF -> VCA. Press RUN on the CLOCK to stop/start.\n"
+    "module 1 \"STEP SEQ\" 0 0 \"BASS SEQ\" seed=0x5E0\n"
+    "module 2 QUANTIZER 26 0 \"QUANTIZER\"\n"
+    "module 3 VCO 34 0 \"VCO\" seed=0xF3A11\n"
+    "module 4 VCF 44 0 \"VCF\"\n"
+    "module 5 ADSR 54 0 \"FILTER ENV\"\n"
+    "module 6 ADSR 62 0 \"AMP ENV\"\n"
+    "module 7 VCA 70 0 \"VCA\"\n"
+    "module 8 CLOCK 0 1 \"CLOCK\"\n"
+    "module 9 \"DRUM SEQ\" 8 1 \"DRUMS\" seed=0xD5E\n"
+    "module 10 KICK 36 1 \"KICK\" seed=0xB00D\n"
+    "module 11 SNARE 56 1 \"SNARE\" seed=0x5A7E\n"
+    "module 12 HAT 66 1 \"HAT\" seed=0x4A7\n"
+    "module 13 MIXER 76 1 \"DRUM MIX\"\n"
+    "module 14 MIX 84 1 \"MIX\"\n"
+    "module 15 OUTPUT 90 1 \"OUTPUT\"\n"
+    "param 1 GATE 0.45\n"
+    "param 1 SLIDE 0.07\n"
+    "param 3 COARSE -24\n"
+    "param 3 DRIFT 3\n"
+    "param 4 CUTOFF 320\n"
+    "param 4 RES 0.45\n"
+    "param 4 \"CV AMT\" 0.5\n"
+    "param 4 KEYTRK 0.5\n"
+    "param 5 ATTACK 0.002\n"
+    "param 5 DECAY 0.22\n"
+    "param 5 SUSTAIN 0.1\n"
+    "param 5 RELEASE 0.2\n"
+    "param 6 ATTACK 0.003\n"
+    "param 6 DECAY 0.3\n"
+    "param 6 SUSTAIN 0.6\n"
+    "param 6 RELEASE 0.12\n"
+    "param 7 \"VEL AMT\" 0.3\n"
+    "param 8 RUN 1\n"
+    "param 8 BPM 124\n"
+    "param 9 SWING 0.56\n"
+    "param 11 LEVEL 0.75\n"
+    "param 12 LEVEL 0.55\n"
+    "param 13 \"LEVEL 1\" 1\n"
+    "param 13 \"LEVEL 2\" 1\n"
+    "param 13 \"LEVEL 3\" 0.8\n"
+    "param 14 SYNTH 0.8\n"
+    "param 14 KICK 1\n"
+    "data 1 0 000641C0 00064040 000642CC 000640C0 000640C7 00064040 000640C0 000640C5\n"
+    "data 1 8 000641C0 00064040 000642CC 000640C7 000640C4 00064040 000640C2 000644C0\n"
+    "data 1 16 000641C0 00064040 00064043 000640CC 000642CA 000640C7 00064040 000641C5\n"
+    "data 1 24 000640C0 000320CC 00064040 000642C7 000640C5 00064043 000648C2 000640BB\n"
+    "data 1 32 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0\n"
+    "data 1 40 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0\n"
+    "data 1 48 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0\n"
+    "data 1 56 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0\n"
+    "data 9 0 00011111 00001010 04441555 00004000 00000000 00000000 01015911 10109010\n"
+    "data 9 8 04443FFF 40004000 00000000 00000000 00000000 00000000 00000000 00000000\n"
+    "data 9 16 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000\n"
+    "data 9 24 0000640F 0000640F 0000640F 0000640F 0000640F 0000640F\n"
+    "cable 8 16th 1 clock\n"
+    "cable 8 reset 1 reset\n"
+    "cable 8 16th 9 clock\n"
+    "cable 8 reset 9 reset\n"
+    "cable 1 pitch 2 in\n"
+    "cable 2 out 3 pitch\n"
+    "cable 2 out 4 pitch\n"
+    "cable 3 saw 4 in\n"
+    "cable 1 gate 5 gate\n"
+    "cable 1 trig 5 trig\n"
+    "cable 1 gate 6 gate\n"
+    "cable 1 trig 6 trig\n"
+    "cable 5 env 4 cv\n"
+    "cable 4 lp 7 in\n"
+    "cable 6 env 7 cv\n"
+    "cable 1 accent 7 vel\n"
+    "cable 9 trig1 10 trig\n"
+    "cable 9 acc1 10 accent\n"
+    "cable 9 trig2 11 trig\n"
+    "cable 9 acc2 11 accent\n"
+    "cable 9 trig3 12 closed\n"
+    "cable 9 acc3 12 accent\n"
+    "cable 9 trig4 12 open\n"
+    "cable 11 out 13 in1\n"
+    "cable 12 out 13 in2\n"
+    "cable 7 out 13 in3\n"
+    "cable 13 out 14 synth\n"
+    "cable 10 out 14 kick\n"
+    "cable 14 out 15 l\n";
+
 // The hard-wired patch of milestones 1-3, as a patch. Seeds keep the old
 // random streams (oscillator drift, noise, kick), so it sounds the same to
-// the sample. Positions are the old panel layout.
-const char* const fw_default_patch_text =
+// the sample. Positions are the old panel layout (row 1 moved right in
+// milestone 5, when the CLOCK panel grew to 8 HP). Kept for the tests.
+const char* const fw_classic_patch_text =
     "fernwire-patch 2\n"
     "# Fernwire default patch: saw bass/lead + kick\n"
     "module 1 MIDI-CV 0 0 \"KEYBOARD\"\n"
@@ -26,10 +118,10 @@ const char* const fw_default_patch_text =
     "module 7 VCF 30 0 \"VCF\"\n"
     "module 8 VCA 56 0 \"VCA\"\n"
     "module 9 CLOCK 0 1 \"CLOCK\"\n"
-    "module 10 MIDI-TRIG 6 1 \"KICK NOTE\"\n"
-    "module 11 KICK 12 1 \"KICK\" seed=0xB00D\n"
-    "module 12 MIX 32 1 \"MIX\"\n"
-    "module 13 OUTPUT 38 1 \"OUTPUT\"\n"
+    "module 10 MIDI-TRIG 8 1 \"KICK NOTE\"\n"
+    "module 11 KICK 14 1 \"KICK\" seed=0xB00D\n"
+    "module 12 MIX 34 1 \"MIX\"\n"
+    "module 13 OUTPUT 40 1 \"OUTPUT\"\n"
     "param 4 \"LEVEL 1\" 0.8\n"
     "param 7 CUTOFF 400\n"
     "param 7 RES 0.35\n"
@@ -69,7 +161,7 @@ const char* const fw_default_patch_text =
 
 // ---------------------------------------------------------------- parsing
 
-#define MAX_TOK 8
+#define MAX_TOK 16 // a data line: "data", id, first, 8 words
 
 // Split a line into tokens (quoted tokens keep their spaces; '#' outside
 // quotes ends the line). Modifies the line. Returns the token count, -1 if
@@ -256,6 +348,28 @@ static void do_cable(LoadCtx* c, int line, char** tok, int n) {
     ++c->info->cables;
 }
 
+// data <id> <first> <word> <word> ...   (hex words: patterns, scales)
+static void do_data(LoadCtx* c, int line, char** tok, int n) {
+    int first;
+    if (n < 4 || parse_int(tok[2], 0, 1 << 20, &first) != 0) {
+        skip(c->info, line, "malformed data line");
+        return;
+    }
+    FwNode* nd = node_or_skip(c, line, tok[1]);
+    if (!nd) return;
+    for (int k = 3; k < n; ++k) {
+        char* end = NULL;
+        const unsigned long v = strtoul(tok[k], &end, 16);
+        const int idx = first + k - 3;
+        if (!end || *end || idx >= fw_data_count(nd->m)) {
+            skip(c->info, line, idx >= fw_data_count(nd->m) ? "%s has no data word %d" : "bad data word \"%s\"",
+                 idx >= fw_data_count(nd->m) ? nd->label : tok[k], idx);
+            return;
+        }
+        fw_data_set(nd->m, idx, (uint32_t)v);
+    }
+}
+
 static void do_map(LoadCtx* c, int line, char** tok, int n) {
     int ch, cc;
     if (n < 5 || parse_int(tok[1], 1, 16, &ch) != 0 || parse_int(tok[2], 0, 127, &cc) != 0) {
@@ -282,13 +396,14 @@ static void line_pass2(void* vctx, int line, char** tok, int n, int bad_quote) {
     if (c->pass == 2) { // modules first, so other lines may refer to any of them
         if (strcmp(k, "module") == 0) do_module(c, line, tok, n);
         else if (strcmp(k, "fernwire-patch") != 0 && strcmp(k, "param") != 0 && strcmp(k, "cable") != 0 &&
-                 strcmp(k, "map") != 0)
+                 strcmp(k, "map") != 0 && strcmp(k, "data") != 0)
             skip(c->info, line, "unknown line \"%s\"", k);
         return;
     }
     if (strcmp(k, "param") == 0) do_param(c, line, tok, n);
     else if (strcmp(k, "cable") == 0) do_cable(c, line, tok, n);
     else if (strcmp(k, "map") == 0) do_map(c, line, tok, n);
+    else if (strcmp(k, "data") == 0) do_data(c, line, tok, n);
 }
 
 int fw_patch_load_text(FwEngine* e, const char* text, FwPatchLoadInfo* info) {
@@ -349,6 +464,7 @@ int fw_patch_load_file(FwEngine* e, const char* path, FwPatchLoadInfo* info) {
 }
 
 int fw_patch_load_default(FwEngine* e) { return fw_patch_load_text(e, fw_default_patch_text, NULL); }
+int fw_patch_load_classic(FwEngine* e) { return fw_patch_load_text(e, fw_classic_patch_text, NULL); }
 
 // ---------------------------------------------------------------- saving
 
@@ -403,21 +519,30 @@ char* fw_patch_save_text(const FwEngine* e) {
     put(&b, "# Fernwire patch. Plain text: edit freely ('#' = comment).\n");
     put(&b, "# module <id> <TYPE> <x> <y> \"<label>\" [seed=<hex>]   (x = HP column, y = rack row)\n");
     put(&b, "# param <id> \"<PARAM>\" <value>\n# cable <from id> <output> <to id> <input>\n");
-    put(&b, "# map <channel> <cc> <id> \"<PARAM>\"   (MIDI learn)\n\n");
+    put(&b, "# map <channel> <cc> <id> \"<PARAM>\"   (MIDI learn)\n");
+    put(&b, "# data <id> <first word> <hex words...>   (step patterns, scales; see the module's header)\n\n");
     for (int i = 0; i < g->n_nodes; ++i) {
         const FwNode* n = g->node[i];
         if (n->state != FW_NODE_LIVE) continue;
-        put(&b, "module %d %s %g %g \"%s\"", n->id, n->type->name, n->x, n->y, clean(n->label, tmp, sizeof tmp));
+        if (strchr(n->type->name, ' ')) // "STEP SEQ": quoted, like a label
+            put(&b, "module %d \"%s\" %g %g \"%s\"", n->id, n->type->name, n->x, n->y, clean(n->label, tmp, sizeof tmp));
+        else
+            put(&b, "module %d %s %g %g \"%s\"", n->id, n->type->name, n->x, n->y, clean(n->label, tmp, sizeof tmp));
         if (n->seed) put(&b, " seed=0x%X", (unsigned)n->seed);
         put(&b, "\n");
     }
     for (int i = 0; i < g->n_nodes; ++i) {
         const FwNode* n = g->node[i];
-        if (n->state != FW_NODE_LIVE || n->m->cls->n_params == 0) continue;
+        if (n->state != FW_NODE_LIVE || (n->m->cls->n_params == 0 && fw_data_count(n->m) == 0)) continue;
         put(&b, "\n# %s\n", clean(n->label, tmp, sizeof tmp));
         for (int k = 0; k < n->m->cls->n_params; ++k) {
             const FwParam* p = &n->m->params[k];
             put(&b, "param %d \"%s\" %.6g\n", n->id, p->desc->name, fw_param_target_value(p));
+        }
+        for (int k = 0; k < fw_data_count(n->m); k += 8) {
+            put(&b, "data %d %d", n->id, k);
+            for (int j = k; j < k + 8 && j < fw_data_count(n->m); ++j) put(&b, " %08X", (unsigned)fw_data_get(n->m, j));
+            put(&b, "\n");
         }
     }
     put(&b, "\n");

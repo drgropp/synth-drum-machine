@@ -26,7 +26,7 @@ static void bus_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_mixbus_class = {
-    "MIX", FW_BUS_NUM_IN, FW_BUS_NUM_OUT, FW_BUS_NUM_PARAMS, k_in, k_out, k_params, NULL, bus_process, NULL, 0, NULL,
+    "MIX", FW_BUS_NUM_IN, FW_BUS_NUM_OUT, FW_BUS_NUM_PARAMS, k_in, k_out, k_params, NULL, bus_process, NULL, 0, NULL, 0, 0,
 };
 
 void fw_mixbus_init(FwMixBus* b, const char* label, float sample_rate) {

@@ -70,10 +70,32 @@ Each milestone ends with all tests passing and a commit.
 - Cached panel art and cable layer: a steady 60 fps with 60 modules on this
   laptop.
 
-## 5. Movement  (current)
-- LFO, step sequencer, clock/divider, sample & hold.
+## 5. Movement + drum machine core  ✅
+- LFO (sine, triangle, saw, square, smooth and stepped random; free in Hz
+  or synced to the clock, 1/16 to 4 bars; phase, bipolar/unipolar, reset,
+  rate CV), CLOCK DIV (/2 /3 /4 /8 /16, x2 x4, reset), SAMPLE & HOLD
+  (noise normalled to the input), QUANTIZER (built-in major, minor,
+  pentatonics, chromatic, plus Scala `.scl` files from `scales/`).
+- STEP SEQ: 16 steps of pitch, gate, accent, slide, ratchet (1-4) and
+  probability; length, direction (forward, reverse, ping-pong, random).
+- DRUM SEQ: 6 tracks x 16 steps with accents, per-track length, mute and
+  probability, global swing. The drum machine's brain.
+- 4 patterns (A-D) per sequencer, switching at the end of the bar, saved
+  in the patch. CLOCK gained a 16th-note output; starts, stops and resets
+  (internal or MIDI clock, Continue included) stay sample-accurate.
+- New drum voices: **SNARE v1** (two-mode tuned body with a pitch drop +
+  band-passed noise wires) and **HAT v1** (six PolyBLEP squares at
+  inharmonic ratios + noise through band-pass/high-pass; closed and open
+  inputs, the closed hat chokes the open one with a 4 ms raised-cosine
+  fade). Both use the kick's model system (voice pool, 2x oversampled
+  drive, DC blocker), shared as `dsp/drum_voice`.
+- Step grids edited with the mouse inside the panels, playing step lit,
+  right-click menus for accent / slide / ratchet / probability and track
+  length / mute / probability; undo for every edit.
+- `patches/default.fwp` opens with a working beat: CLOCK -> DRUM SEQ ->
+  KICK, SNARE, HAT, and STEP SEQ -> QUANTIZER -> the synth voice.
 
-## 6. Character
+## 6. Character  (current)
 - Analog drift everywhere, ladder filter, multi-model kick.
 - Oversampling options, delay / chorus / reverb.
 
@@ -88,6 +110,7 @@ Each milestone ends with all tests passing and a commit.
 
 ## Future
 - Plugin build (CLAP / VST3).
-- More drum voices.
+- More drum voices (toms, clap, rim, cymbal) and more models for SNARE and
+  HAT, on the same model system as the kick.
 - Hardware port (Daisy / Teensy).
 - SIMD optimization.

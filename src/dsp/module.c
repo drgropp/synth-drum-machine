@@ -11,6 +11,7 @@ void fw_module_init(FwModule* m, const FwModuleClass* cls, const char* label, fl
     m->label = label ? label : cls->name;
     m->sample_rate = sample_rate;
     m->patched = 0;
+    atomic_init(&m->data_seq, 0u);
     for (int i = 0; i < FW_MAX_IN; ++i) {
         const float v = i < cls->n_in && cls->inputs ? cls->inputs[i].normal : 0.0f;
         for (int s = 0; s < FW_BLOCK; ++s) m->normals[i][s] = v;
@@ -21,6 +22,34 @@ void fw_module_init(FwModule* m, const FwModuleClass* cls, const char* label, fl
         fw_param_init(&m->params[i], &cls->params[i], sample_rate);
     }
     if (cls->reset) cls->reset(m);
+}
+
+uint32_t fw_data_get(const FwModule* m, int i) {
+    if (i < 0 || i >= m->cls->n_data) return 0;
+    return atomic_load_explicit(&fw_data_words(m)[i], memory_order_acquire);
+}
+
+void fw_data_write(FwModule* m, int first, const uint32_t* w, int n) {
+    atomic_fetch_add_explicit(&m->data_seq, 1u, memory_order_acq_rel); // odd: writing
+    atomic_thread_fence(memory_order_release);
+    for (int k = 0; k < n; ++k)
+        if (first + k >= 0 && first + k < m->cls->n_data)
+            atomic_store_explicit(&fw_data_words(m)[first + k], w[k], memory_order_relaxed);
+    atomic_fetch_add_explicit(&m->data_seq, 1u, memory_order_release); // even: done
+}
+
+void fw_data_set(FwModule* m, int i, uint32_t v) { fw_data_write(m, i, &v, 1); }
+
+int fw_data_read(const FwModule* m, int first, uint32_t* out, int n) {
+    FwModule* mm = (FwModule*)m;
+    const unsigned s0 = atomic_load_explicit(&mm->data_seq, memory_order_acquire);
+    if (s0 & 1u) return 0;
+    for (int k = 0; k < n; ++k)
+        out[k] = first + k >= 0 && first + k < m->cls->n_data
+                     ? atomic_load_explicit(&fw_data_words(m)[first + k], memory_order_relaxed)
+                     : 0u;
+    atomic_thread_fence(memory_order_acquire);
+    return atomic_load_explicit(&mm->data_seq, memory_order_relaxed) == s0;
 }
 
 const float* fw_normal_buffer(const FwModule* m, int in) {

@@ -58,7 +58,9 @@ typedef enum {
     RK_HIT_KNOB,   // a knob (param)
     RK_HIT_SWITCH, // a switch (param)
     RK_HIT_JACK,   // a jack (is_out, port)
-    RK_HIT_PAD,    // the kick pad
+    RK_HIT_PAD,    // a drum pad
+    RK_HIT_GRID,   // a sequencer step grid cell (row, col)
+    RK_HIT_SCALE,  // the quantizer's scale chooser
 } RkHitKind;
 
 typedef struct {
@@ -68,6 +70,7 @@ typedef struct {
     int is_out; // JACK
     int port;   // JACK
     int param;  // KNOB / SWITCH
+    int row, col; // GRID
 } RkHit;
 
 // What is under a screen point. Controls are tested with a radius of their

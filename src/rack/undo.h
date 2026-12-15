@@ -6,6 +6,7 @@
 //   CABLE   the cable into one input changed (none <-> from an output)
 //   PARAM   a knob moved (position 0..1)
 //   MOVE    a module moved (rack slot)
+//   DATA    one of a module's data words changed (a step, a scale word)
 // Undo applies a step's actions backwards in reverse order, redo forwards.
 //
 // Ids. Undoing a delete brings the module back with its old id, unless
@@ -36,19 +37,22 @@ typedef struct {
     struct {
         int param, channel, cc;
     } maps[FW_MAX_PARAMS]; // (one mapping per param)
+    int n_data;
+    uint32_t* data; // its data words (patterns, scale)
 } RkModuleSnap;
 
-typedef enum { RK_A_MODULE, RK_A_CABLE, RK_A_PARAM, RK_A_MOVE } RkActionKind;
+typedef enum { RK_A_MODULE, RK_A_CABLE, RK_A_PARAM, RK_A_MOVE, RK_A_DATA } RkActionKind;
 
 typedef struct {
     RkActionKind kind;
     int present_after;  // MODULE: 1 = added by the step, 0 = removed
     RkModuleSnap* snap; // MODULE
     int id;             // CABLE: dst module; PARAM, MOVE: the module
-    int index;          // CABLE: dst input; PARAM: param
+    int index;          // CABLE: dst input; PARAM: param; DATA: word
     RkEnd before, after;     // CABLE
     float before_v, after_v; // PARAM
     int bx, by, ax, ay;      // MOVE
+    uint32_t before_w, after_w; // DATA
 } RkAction;
 
 typedef struct {
@@ -82,6 +86,8 @@ void rk_undo_add_module(RkUndo* u, int present_after, RkModuleSnap* snap); // ta
 void rk_undo_add_cable(RkUndo* u, int dst_id, int dst_port, RkEnd before, RkEnd after);
 void rk_undo_add_param(RkUndo* u, int id, int param, float before, float after);
 void rk_undo_add_move(RkUndo* u, int id, int bx, int by, int ax, int ay);
+// A data word; merged with an earlier change of the same word in this step.
+void rk_undo_add_data(RkUndo* u, int id, int index, uint32_t before, uint32_t after);
 
 // 0, or -1 if there is nothing to undo / redo. *what (if given) names the step.
 int rk_undo_undo(RkUndo* u, FwGraph* g, FwMidiLearn* learn, const char** what);

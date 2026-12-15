@@ -51,7 +51,7 @@ static void vca_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_vca_class = {
-    "VCA", FW_VCA_NUM_IN, FW_VCA_NUM_OUT, FW_VCA_NUM_PARAMS, k_in, k_out, k_params, vca_reset, vca_process, NULL, 0, NULL,
+    "VCA", FW_VCA_NUM_IN, FW_VCA_NUM_OUT, FW_VCA_NUM_PARAMS, k_in, k_out, k_params, vca_reset, vca_process, NULL, 0, NULL, 0, 0,
 };
 
 void fw_vca_init(FwVca* v, const char* label, float sample_rate) {

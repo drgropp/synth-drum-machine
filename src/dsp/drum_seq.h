@@ -1,0 +1,77 @@
+#ifndef FW_DRUM_SEQ_H
+#define FW_DRUM_SEQ_H
+// DRUM SEQ: the drum machine's brain. 6 tracks x 16 steps, 4 patterns (A-D).
+//
+//   inputs : clock (one step per rising edge: CLOCK.16th), reset (see
+//            dsp/seq_transport.h: starts, stops and pattern changes)
+//   outputs: per track, trigN (2 ms trigger) and accN (accent CV, set when
+//            the track fires: 10 V on an accented step, FW_DSEQ_ACC_NORMAL_V
+//            otherwise, held until the track fires again)
+//
+// Per step: on/off and accent. Per track: length (1-16 steps: each track
+// loops on its own, so tracks of different lengths drift against each other
+// and meet again), mute, and probability (0-100%, rolled per hit with a
+// seeded random generator). SWING (50% = straight .. 75%) delays every
+// second step by (SWING - 50%) x 2 step periods, measured from the clock.
+//
+// Data words (dsp/module.h):
+//   pattern p, track k at p * 6 + k (24 words): bit i = step i on,
+//       bit 16 + i = step i accented
+//   track k settings at 24 + k (6 words): bits 0-3 length - 1, bit 4 muted,
+//       bits 8-14 probability %. Shared by all patterns (a mute stays muted
+//       when the pattern changes).
+
+#include <stdatomic.h>
+#include <stdint.h>
+
+#include "dsp/module.h"
+#include "dsp/rng.h"
+#include "dsp/seq_transport.h"
+
+#define FW_DSEQ_TRACKS 6
+#define FW_DSEQ_ACC_NORMAL_V 6.5f
+#define FW_DSEQ_WORDS (FW_SEQ_PATTERNS * FW_DSEQ_TRACKS + FW_DSEQ_TRACKS)
+#define FW_DSEQ_SETTINGS (FW_SEQ_PATTERNS * FW_DSEQ_TRACKS) // first settings word
+
+static inline int fw_dseq_len(uint32_t settings) { return (int)(settings & 15u) + 1; }
+static inline int fw_dseq_muted(uint32_t settings) { return (int)((settings >> 4) & 1u); }
+static inline int fw_dseq_prob(uint32_t settings) { return (int)((settings >> 8) & 0x7Fu); }
+static inline uint32_t fw_dseq_settings(int len, int muted, int prob) {
+    len = len < 1 ? 1 : len > 16 ? 16 : len;
+    prob = prob < 0 ? 0 : prob > 100 ? 100 : prob;
+    return (uint32_t)(len - 1) | (uint32_t)(muted != 0) << 4 | (uint32_t)prob << 8;
+}
+
+enum { FW_DSEQ_IN_CLOCK, FW_DSEQ_IN_RESET, FW_DSEQ_NUM_IN };
+#define FW_DSEQ_OUT_TRIG(k) (2 * (k))
+#define FW_DSEQ_OUT_ACC(k) (2 * (k) + 1)
+#define FW_DSEQ_NUM_OUT (2 * FW_DSEQ_TRACKS)
+enum { FW_DSEQ_P_SWING, FW_DSEQ_P_PATTERN, FW_DSEQ_NUM_PARAMS };
+
+typedef struct {
+    FwModule m;
+    atomic_uint data[FW_DSEQ_WORDS];
+    FwSeqTransport tr;
+    FwRng rng;
+    uint32_t seed;
+    int64_t steps;                  // steps since restart (per-track positions = steps mod length)
+    int64_t due;                    // sample at which the pending (swung) step fires, -1 = none
+    int pending_pos[FW_DSEQ_TRACKS]; // its per-track steps
+    int pending_pattern;
+    int trig_left[FW_DSEQ_TRACKS];
+    float acc_v[FW_DSEQ_TRACKS];
+    atomic_int ui_pos[FW_DSEQ_TRACKS]; // for the panel: each track's step, -1 = none yet
+    atomic_int ui_pattern;
+    atomic_uint ui_hits[FW_DSEQ_TRACKS];
+} FwDrumSeq;
+
+extern const FwModuleClass fw_drum_seq_class;
+
+void fw_drum_seq_init(FwDrumSeq* d, const char* label, float sample_rate, uint32_t seed);
+
+// Any thread: the step track k is on (-1 before the first), the pattern playing.
+int fw_drum_seq_pos(const FwDrumSeq* d, int track);
+int fw_drum_seq_pattern(const FwDrumSeq* d);
+unsigned fw_drum_seq_hits(const FwDrumSeq* d, int track); // hits fired so far (panel lights)
+
+#endif

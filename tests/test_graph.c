@@ -32,7 +32,7 @@ static double now_fn(void) { return g_now; }
 // ------------------------------------------------------------------ null test
 
 static void render_scenario(int sub, float* out, int no_drift) {
-    tu_engine_default(&g_ge, NULL_SR);
+    tu_engine_classic(&g_ge, NULL_SR);
     if (no_drift) tu_set(tu_mod(&g_ge, "VCO"), "DRIFT", 0.0f);
     atomic_store(&g_ge.sub_block, sub);
     g_ge.now = now_fn;
@@ -94,7 +94,7 @@ void test_null_m3(void) {
 void test_registry(void) {
     const char* expect[] = {"MIDI-CV", "MIDI-TRIG", "CLOCK", "VCO", "NOISE", "MIXER",
                             "ADSR", "VCF", "VCA", "KICK", "MIX", "OUTPUT"};
-    CHECK(fw_registry_count() == 12);
+    CHECK(fw_registry_count() == 20);
     for (int i = 0; i < 12; ++i) CHECK(fw_registry_find(expect[i]) != NULL);
     CHECK(fw_registry_find("NOPE") == NULL && fw_registry_find(NULL) == NULL);
     const long live0 = fw_alloc_live();
@@ -361,7 +361,7 @@ static float max_curv(const float* y, int n) {
 }
 
 static float edits_run(int fade_samples, int with_edits) {
-    tu_engine_default(&g_ge, 48000);
+    tu_engine_classic(&g_ge, 48000);
     FwGraph* g = &g_ge.graph;
     g->fade_samples = fade_samples;
     tu_set(tu_mod(&g_ge, "VCF"), "CUTOFF", 150.0f);
@@ -420,7 +420,7 @@ void test_graph_live_edits_no_clicks(void) {
 // ------------------------------------------------------------------ removal
 
 void test_graph_two_phase_remove(void) {
-    tu_engine_default(&g_ge, 48000);
+    tu_engine_classic(&g_ge, 48000);
     FwGraph* g = &g_ge.graph;
     float st[2 * 256];
     const int noise = tu_id(&g_ge, "NOISE");
@@ -573,7 +573,7 @@ void test_graph_cpu(void) {
     // 30 modules: the default patch (13) plus four more voices (VCO, VCF,
     // ADSR, VCA each) and a mixer for them. A held note, the clock running
     // the kick. CPU per buffer size, at each sub-block size.
-    tu_engine_default(&g_ge, 48000);
+    tu_engine_classic(&g_ge, 48000);
     FwGraph* g = &g_ge.graph;
     const int mix2 = fw_graph_add(g, "MIXER", "VOICES", 0, 0, 0, 0);
     for (int v = 0; v < 4; ++v) {

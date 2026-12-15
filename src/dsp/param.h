@@ -25,7 +25,8 @@ typedef enum {
 
 typedef struct {
     const char* name;  // short label shown under the knob
-    const char* unit;  // "Hz", "s", "dB", "st", "ct", "%", "" ...
+    const char* unit;  // "Hz", "s", "dB", "st", "ct", "%", "" ... or, for a step
+                       // param, a choice list "|sine|tri|saw" (labels of min, min + 1, ...)
     float min, max, def;
     FwCurve curve;
     float smooth_ms;   // smoothing time constant, 0 = none
@@ -62,6 +63,8 @@ float fw_param_advance(FwParam* p, int n);
 void fw_param_snap(FwParam* p);
 
 // Format "value unit" for display, e.g. "1.25 kHz", "350 ms", "-6.0 dB".
+// Label i of a choice-list param into buf (1), or 0 if it has none.
+int fw_param_choice(const FwParamDesc* d, int i, char* buf, int buflen);
 void fw_param_format(const FwParamDesc* d, float value, char* buf, int buflen);
 
 #endif

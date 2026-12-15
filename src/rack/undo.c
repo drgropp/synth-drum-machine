@@ -138,6 +138,25 @@ void rk_undo_add_move(RkUndo* u, int id, int bx, int by, int ax, int ay) {
     a->bx = bx, a->by = by, a->ax = ax, a->ay = ay;
 }
 
+void rk_undo_add_data(RkUndo* u, int id, int index, uint32_t before, uint32_t after) {
+    if (!u->open || before == after) return;
+    for (int i = 0; i < u->cur.n; ++i) {
+        RkAction* a = &u->cur.a[i];
+        if (a->kind == RK_A_DATA && a->id == id && a->index == index) {
+            a->after_w = after;
+            if (a->before_w == after) u->cur.a[i] = u->cur.a[--u->cur.n];
+            return;
+        }
+    }
+    RkAction* a = push_action(u);
+    if (!a) return;
+    a->kind = RK_A_DATA;
+    a->id = id;
+    a->index = index;
+    a->before_w = before;
+    a->after_w = after;
+}
+
 static int push_step(RkStep** list, int* n, RkStep* s) {
     RkStep* p = realloc(*list, sizeof(RkStep) * (size_t)(*n + 1));
     if (!p) return -1;
@@ -198,6 +217,16 @@ RkModuleSnap* rk_snap_module(const FwGraph* g, const FwMidiLearn* learn, int id)
         for (int i = 0; i < g->n_cables; ++i)
             if (g->cable[i].src_id == id || g->cable[i].dst_id == id) s->cables[s->n_cables++] = g->cable[i];
     }
+    s->n_data = fw_data_count(n->m);
+    if (s->n_data) {
+        s->data = malloc(sizeof(uint32_t) * (size_t)s->n_data);
+        if (!s->data) {
+            free(s->cables);
+            free(s);
+            return NULL;
+        }
+        fw_data_read(n->m, 0, s->data, s->n_data); // UI thread: the only writer, always consistent
+    }
     if (learn)
         for (int p = 0; p < s->n_params; ++p) {
             int ch, cc;
@@ -214,6 +243,7 @@ RkModuleSnap* rk_snap_module(const FwGraph* g, const FwMidiLearn* learn, int id)
 void rk_snap_module_free(RkModuleSnap* s) {
     if (!s) return;
     free(s->cables);
+    free(s->data);
     free(s);
 }
 
@@ -232,6 +262,7 @@ static void restore_module(RkUndo* u, FwGraph* g, FwMidiLearn* learn, const RkMo
         fw_param_set_norm(&n->m->params[i], s->norm[i]);
         fw_param_snap(&n->m->params[i]); // (not yet in a published plan: no audio thread on it)
     }
+    if (s->n_data && s->n_data == fw_data_count(n->m)) fw_data_write(n->m, 0, s->data, s->n_data);
     for (int i = 0; i < s->n_cables; ++i) {
         const FwCable* c = &s->cables[i];
         fw_graph_connect(g, rk_undo_resolve(u, c->src_id), c->src_port, rk_undo_resolve(u, c->dst_id), c->dst_port);
@@ -260,6 +291,11 @@ static void apply(RkUndo* u, FwGraph* g, FwMidiLearn* learn, const RkAction* a, 
     case RK_A_PARAM: {
         FwNode* n = fw_graph_node(g, rk_undo_resolve(u, a->id));
         if (n && a->index < n->m->cls->n_params) fw_param_set_norm(&n->m->params[a->index], forward ? a->after_v : a->before_v);
+        break;
+    }
+    case RK_A_DATA: {
+        FwNode* n = fw_graph_node(g, rk_undo_resolve(u, a->id));
+        if (n) fw_data_set(n->m, a->index, forward ? a->after_w : a->before_w);
         break;
     }
     case RK_A_MOVE: {

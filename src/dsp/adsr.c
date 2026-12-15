@@ -103,7 +103,7 @@ static void adsr_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_adsr_class = {
-    "ADSR", FW_ADSR_NUM_IN, FW_ADSR_NUM_OUT, FW_ADSR_NUM_PARAMS, k_in, k_out, k_params, adsr_reset, adsr_process, NULL, 0, NULL,
+    "ADSR", FW_ADSR_NUM_IN, FW_ADSR_NUM_OUT, FW_ADSR_NUM_PARAMS, k_in, k_out, k_params, adsr_reset, adsr_process, NULL, 0, NULL, 0, 0,
 };
 
 void fw_adsr_init(FwAdsr* a, const char* label, float sample_rate) {

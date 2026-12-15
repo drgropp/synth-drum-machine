@@ -6,8 +6,10 @@
 //   clock  - 2 ms trigger on every quarter note
 //   reset  - 2 ms trigger when the transport starts (on its first beat)
 //   run    - 10 V while running
-//   accent - 10 V on the bar's downbeat, 7.5 V on the other beats (a
-//            four-on-the-floor accent until the sequencer of milestone 5)
+//   accent - 10 V on the bar's downbeat, 7.5 V on the other beats
+//   16th   - 2 ms trigger on every sixteenth note (4 per beat, the first on
+//            the beat, on the same sample as `clock`): the step clock for the
+//            sequencers
 //
 // Internal: RUN off -> on starts on a downbeat immediately, BPM sets tempo.
 //
@@ -34,7 +36,7 @@
 struct FwMidiMsg;
 
 enum { FW_CLOCK_NUM_IN = 0 };
-enum { FW_CLOCK_OUT_CLOCK, FW_CLOCK_OUT_RESET, FW_CLOCK_OUT_RUN, FW_CLOCK_OUT_ACCENT, FW_CLOCK_NUM_OUT };
+enum { FW_CLOCK_OUT_CLOCK, FW_CLOCK_OUT_RESET, FW_CLOCK_OUT_RUN, FW_CLOCK_OUT_ACCENT, FW_CLOCK_OUT_16TH, FW_CLOCK_NUM_OUT };
 enum { FW_CLOCK_P_RUN, FW_CLOCK_P_BPM, FW_CLOCK_P_SYNC, FW_CLOCK_NUM_PARAMS };
 
 enum { FW_CLOCK_EXT_OFF = 0, FW_CLOCK_EXT_STOPPED = 1, FW_CLOCK_EXT_RUNNING = 2 };
@@ -42,9 +44,12 @@ enum { FW_CLOCK_EXT_OFF = 0, FW_CLOCK_EXT_STOPPED = 1, FW_CLOCK_EXT_RUNNING = 2 
 typedef struct {
     FwModule m;
     int running;         // internal transport state
-    double phase;        // internal: beats, [0, 1)
+    double phase;        // internal: beats, [0, 1) (for display; timing runs on acc16)
+    int64_t acc16;       // internal: BPM * 4 per sample; a 16th every 60 * sample rate (exact, no drift)
     int beat;            // 0..3 within the bar
+    int sub;             // internal: sixteenth within the beat, 0..3
     int trig_remaining;  // samples of clock pulse left
+    int trig16_remaining; // samples of 16th pulse left
     int reset_remaining; // samples of reset pulse left
     float accent;
     int64_t now;         // samples processed so far
@@ -55,6 +60,7 @@ typedef struct {
     int64_t ext_ticks;   // ticks since the downbeat
     double ext_pos;      // beats since the downbeat (phase-locked)
     int64_t ext_fired;   // last beat fired
+    int64_t ext_fired16; // last sixteenth fired
     FwTempoTracker tempo;
 
     // For the UI.

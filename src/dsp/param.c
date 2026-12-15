@@ -114,6 +114,21 @@ void fw_param_snap(FwParam* p) {
     p->value = fw_param_map(p->desc, p->pos);
 }
 
+int fw_param_choice(const FwParamDesc* d, int i, char* buf, int buflen) {
+    const char* u = d->unit ? d->unit : "";
+    if (buflen > 0) buf[0] = '\0';
+    if (u[0] != '|' || i < 0) return 0;
+    for (int k = 0; *u; ++k) {
+        const char* start = ++u; // past the '|'
+        while (*u && *u != '|') ++u;
+        if (k == i) {
+            snprintf(buf, (size_t)buflen, "%.*s", (int)(u - start), start);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void fw_param_format(const FwParamDesc* d, float v, char* buf, int buflen) {
     const char* u = d->unit ? d->unit : "";
     if (strcmp(u, "Hz") == 0 && fabsf(v) >= 1000.0f) {
@@ -132,6 +147,10 @@ void fw_param_format(const FwParamDesc* d, float v, char* buf, int buflen) {
             if (fabsf(db) < 0.05f) db = 0.0f; // no "-0.0 dB"
             snprintf(buf, (size_t)buflen, "%.1f dB", db);
         }
+    } else if (u[0] == '|') { // a choice list: "|sine|tri|saw" (value min = the first)
+        char label[32];
+        fw_param_choice(d, (int)lroundf(v - d->min), label, (int)sizeof label);
+        snprintf(buf, (size_t)buflen, "%s", label);
     } else if (strcmp(u, "on/off") == 0) {
         snprintf(buf, (size_t)buflen, "%s", v > 0.5f ? "on" : "off");
     } else if (d->curve == FW_CURVE_STEP) {

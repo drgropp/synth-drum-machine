@@ -146,7 +146,7 @@ int fw_midi_cv_midi(FwModule* m, const FwMidiMsg* msg) {
 
 const FwModuleClass fw_midi_cv_class = {
     "MIDI-CV", FW_MCV_NUM_IN, FW_MCV_NUM_OUT, FW_MCV_NUM_PARAMS, NULL, k_out, k_params, kb_reset, kb_process,
-    fw_midi_cv_midi, 0, kb_carry,
+    fw_midi_cv_midi, 0, kb_carry, 0, 0,
 };
 
 void fw_midi_cv_init(FwMidiCv* k, const char* label, float sample_rate) {

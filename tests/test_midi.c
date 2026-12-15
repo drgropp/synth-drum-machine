@@ -435,7 +435,7 @@ static FwEngine g_mengine;
 
 void test_midi_router(void) {
     FwEngine* e = &g_mengine;
-    tu_engine_default(e, SR);
+    tu_engine_classic(e, SR);
     FwMidiCv* kb = (FwMidiCv*)tu_mod(e, "KEYBOARD");
     FwKick* kick = (FwKick*)tu_mod(e, "KICK");
     FwClock* clock = (FwClock*)tu_mod(e, "CLOCK");
@@ -522,7 +522,7 @@ void test_midi_router(void) {
 
 void test_midi_learn_settings(void) {
     FwEngine* e = &g_mengine;
-    tu_engine_default(e, SR);
+    tu_engine_classic(e, SR);
     FwMidiRouter* r = &e->router;
     FwMidiCv* kb = (FwMidiCv*)tu_mod(e, "KEYBOARD");
     FwModule* vcf = tu_mod(e, "VCF");
@@ -616,7 +616,7 @@ void test_engine_event_placement(void) {
     float* y2 = (float*)calloc(total, sizeof(float));
     const double t1 = 0.0123;  // sample 590.4 -> 590
     for (int run = 0; run < 2; ++run) {
-        tu_engine_default(&g_mengine, SR);
+        tu_engine_classic(&g_mengine, SR);
         g_mengine.now = fake_now;
         fw_engine_send_at(&g_mengine, FW_MIDI_SRC_DEVICE, t1 + run * 37.0 / SR, fw_midi_note_on(10, 36, 127));
         long pos = 0;
@@ -652,7 +652,7 @@ void test_midi_full_patch(void) {
     // 1) Velocity: the same note at velocity 127 and 40 (VEL AMT 50%).
     float peaks[2];
     for (int run = 0; run < 2; ++run) {
-        tu_engine_default(e, SR);
+        tu_engine_classic(e, SR);
         e->now = fake_now;
         fw_midi_parser_reset(&parser);
         const uint8_t on[] = {0x90, 57, (uint8_t)(run ? 40 : 127)};
@@ -670,7 +670,7 @@ void test_midi_full_patch(void) {
     // 2) The built-in test player as a fake MIDI device: clock at 118 BPM
     //    with +/-1.5 ms jitter, Start, bass notes (running status, vel-0
     //    note-offs), mod wheel, sysex, extra kick notes. 4.5 s of it.
-    tu_engine_default(e, SR);
+    tu_engine_classic(e, SR);
     e->now = fake_now;
     fw_midi_parser_reset(&parser);
     FwMidiCv* kb = (FwMidiCv*)tu_mod(e, "KEYBOARD");

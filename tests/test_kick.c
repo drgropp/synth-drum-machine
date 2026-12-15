@@ -349,7 +349,7 @@ void test_kick_level_in_patch(void) {
     // limiter never engages. Hit by the clock's accented downbeat (full
     // velocity) and by a full-velocity manual hit.
     FwEngine* e = &g_kick_engine;
-    tu_engine_default(e, SR);
+    tu_engine_classic(e, SR);
     FwKick* kick = (FwKick*)tu_mod(e, "KICK");
     FwOutput* out = (FwOutput*)tu_mod(e, "OUTPUT");
     FwModule* clock = tu_mod(e, "CLOCK");

@@ -4,7 +4,15 @@
 
 #include "dsp/adsr.h"
 #include "dsp/clock.h"
+#include "dsp/clock_div.h"
+#include "dsp/drum_seq.h"
+#include "dsp/hat.h"
 #include "dsp/kick.h"
+#include "dsp/lfo.h"
+#include "dsp/quantizer.h"
+#include "dsp/sample_hold.h"
+#include "dsp/snare.h"
+#include "dsp/step_seq.h"
 #include "dsp/mixbus.h"
 #include "dsp/mixer.h"
 #include "dsp/noise.h"
@@ -28,6 +36,14 @@ static void i_vca(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; f
 static void i_kick(FwModule* m, const char* l, float sr, uint32_t s) {
     fw_kick_init((FwKick*)m, l, sr, &fw_kick_model_classic, s);
 }
+static void i_lfo(FwModule* m, const char* l, float sr, uint32_t s) { fw_lfo_init((FwLfo*)m, l, sr, s); }
+static void i_cdiv(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_clock_div_init((FwClockDiv*)m, l, sr); }
+static void i_sh(FwModule* m, const char* l, float sr, uint32_t s) { fw_sample_hold_init((FwSampleHold*)m, l, sr, s); }
+static void i_quant(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_quantizer_init((FwQuantizer*)m, l, sr); }
+static void i_sseq(FwModule* m, const char* l, float sr, uint32_t s) { fw_step_seq_init((FwStepSeq*)m, l, sr, s); }
+static void i_dseq(FwModule* m, const char* l, float sr, uint32_t s) { fw_drum_seq_init((FwDrumSeq*)m, l, sr, s); }
+static void i_snare(FwModule* m, const char* l, float sr, uint32_t s) { fw_snare_init((FwSnare*)m, l, sr, s); }
+static void i_hat(FwModule* m, const char* l, float sr, uint32_t s) { fw_hat_init((FwHat*)m, l, sr, s); }
 static void i_mix(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_mixbus_init((FwMixBus*)m, l, sr); }
 static void i_output(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_output_init((FwOutput*)m, l, sr); }
 
@@ -38,6 +54,18 @@ static const FwModuleType k_types[] = {
      "One MIDI note -> trigger + accent", &fw_panel_midi_trig},
     {"CLOCK", &fw_clock_class, sizeof(FwClock), i_clock, 0, FW_CAT_MOD, 0xE0B05A, "CLOCK",
      "Internal BPM or MIDI clock -> clock, reset, run, accent", &fw_panel_clock},
+    {"CLOCK DIV", &fw_clock_div_class, sizeof(FwClockDiv), i_cdiv, 0, FW_CAT_MOD, 0xE0B05A, "DIV",
+     "Clock divider and multiplier: /2 /3 /4 /8 /16, x2 x4", &fw_panel_clock_div},
+    {"LFO", &fw_lfo_class, sizeof(FwLfo), i_lfo, 0x1F0u, FW_CAT_MOD, 0xE0B05A, "LFO",
+     "Low-frequency oscillator, free or synced to the clock", &fw_panel_lfo},
+    {"S&H", &fw_sample_hold_class, sizeof(FwSampleHold), i_sh, 0x5A4u, FW_CAT_MOD, 0xE0B05A, "S&H",
+     "Sample and hold (noise when nothing is patched in)", &fw_panel_sample_hold},
+    {"QUANTIZER", &fw_quantizer_class, sizeof(FwQuantizer), i_quant, 0, FW_CAT_MOD, 0xE0B05A, "QUANT",
+     "Snaps pitch CV to a scale (built-in or a .scl file)", &fw_panel_quantizer},
+    {"STEP SEQ", &fw_step_seq_class, sizeof(FwStepSeq), i_sseq, 0x5E0u, FW_CAT_SEQ, 0x6FB7C8, "SEQ",
+     "16-step melody sequencer: pitch, gate, accent, slide, ratchet, probability", &fw_panel_step_seq},
+    {"DRUM SEQ", &fw_drum_seq_class, sizeof(FwDrumSeq), i_dseq, 0xD5Eu, FW_CAT_SEQ, 0x6FB7C8, "DRUMS",
+     "6-track drum sequencer with accents, swing and patterns", &fw_panel_drum_seq},
     {"VCO", &fw_vco_class, sizeof(FwVco), i_vco, 0xF3A11u, FW_CAT_SOURCE, 0xE07A5F, "VCO",
      "Oscillator: saw, pulse, triangle, sine", &fw_panel_vco},
     {"NOISE", &fw_noise_class, sizeof(FwNoise), i_noise, 0x5EEDu, FW_CAT_SOURCE, 0xE07A5F, "NOISE", "White and pink noise", &fw_panel_noise},
@@ -46,6 +74,9 @@ static const FwModuleType k_types[] = {
     {"VCF", &fw_vcf_class, sizeof(FwVcf), i_vcf, 0, FW_CAT_SHAPE, 0x81B29A, "VCF", "Resonant state-variable filter: low, band and high pass", &fw_panel_vcf},
     {"VCA", &fw_vca_class, sizeof(FwVca), i_vca, 0, FW_CAT_SHAPE, 0x81B29A, "VCA", "Amplifier with velocity", &fw_panel_vca},
     {"KICK", &fw_kick_class, sizeof(FwKick), i_kick, 0xB00Du, FW_CAT_DRUM, 0xD65A8C, "KICK", "Kick drum", &fw_panel_kick},
+    {"SNARE", &fw_snare_class, sizeof(FwSnare), i_snare, 0x5A7Eu, FW_CAT_DRUM, 0xD65A8C, "SNARE", "Snare drum", &fw_panel_snare},
+    {"HAT", &fw_hat_class, sizeof(FwHat), i_hat, 0x4A7u, FW_CAT_DRUM, 0xD65A8C, "HAT", "Closed and open hi-hat with choke",
+     &fw_panel_hat},
     {"MIX", &fw_mixbus_class, sizeof(FwMixBus), i_mix, 0, FW_CAT_OUT, 0xB8B8C8, "MIX", "Synth + kick mix bus", &fw_panel_mix},
     {"OUTPUT", &fw_output_class, sizeof(FwOutput), i_output, 0, FW_CAT_OUT, 0xB8B8C8, "OUTPUT",
      "To the speakers and the recorder", &fw_panel_output},

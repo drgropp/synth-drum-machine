@@ -91,7 +91,7 @@ static void out_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_output_class = {
-    "OUTPUT", FW_OUT_NUM_IN, FW_OUT_NUM_OUT, FW_OUT_NUM_PARAMS, k_in, k_out, k_params, out_reset, out_process, NULL, 0, NULL,
+    "OUTPUT", FW_OUT_NUM_IN, FW_OUT_NUM_OUT, FW_OUT_NUM_PARAMS, k_in, k_out, k_params, out_reset, out_process, NULL, 0, NULL, 0, 0,
 };
 
 void fw_output_init(FwOutput* o, const char* label, float sample_rate) {

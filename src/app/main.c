@@ -686,24 +686,36 @@ int main(void) {
             if (frame == 40 && fw_patch_save_file(&g_engine, "build/smoke-patch.fwp") == 0)
                 load_patch(a, "build/smoke-patch.fwp"); // save and reload under the running audio
             if (frame == 50) { // rack edits: add, cable, move, undo
-                const int vco = rk_edit_add(&r->edit, "VCO", 46, 1);
-                rk_cable_begin(&r->edit, 1, 1, 0, 1); // Ctrl-drag: another cable from KEYBOARD.pitch
-                rk_cable_end(&r->edit, 1, vco, 0, 0);
-                rk_cable_begin(&r->edit, vco, 1, 3, 0); // its sine into the MIXER's 4th input (replaces NOISE)
-                rk_cable_end(&r->edit, 1, 4, 0, 3);
-                const int extra = rk_edit_add(&r->edit, "NOISE", 56, 1);
+                const int lfo = rk_edit_add(&r->edit, "LFO", 0, 2);
+                FwNode* vcf = fw_graph_find_type(g, "VCF");
+                if (vcf) {
+                    rk_cable_begin(&r->edit, lfo, 1, 0, 0); // LFO out into the VCF's mod input
+                    rk_cable_end(&r->edit, 1, vcf->id, 0, 3);
+                }
+                const int extra = rk_edit_add(&r->edit, "NOISE", 8, 2);
                 rack_ui_undo(r); // the NOISE again
-                r->selected = vco;
-                printf("smoke: added VCO %d, cabled it, undo removed module %d: %s\n", vco, extra,
+                r->selected = lfo;
+                printf("smoke: added LFO %d, cabled it, undo removed module %d: %s\n", lfo, extra,
                        fw_graph_node(g, extra) ? "NO" : "yes");
             }
-            if (frame == 60) {
-                FwNode* noise = fw_graph_find_type(g, "NOISE");
-                if (noise) {
-                    rk_edit_move_begin(&r->edit, noise->id);
-                    rk_edit_move_to(&r->edit, 0, 1); // pushes the row-1 modules right
-                    rk_edit_move_end(&r->edit);
+            if (frame == 60) { // step grids: paint open hats on track 4, a ratchet on the bass line
+                FwNode* ds = fw_graph_find_type(g, "DRUM SEQ");
+                FwNode* ss = fw_graph_find_type(g, "STEP SEQ");
+                const FwPanelLayout* dp = ds ? rk_panel(ds->type) : NULL;
+                for (int k = 0; dp && k < dp->n; ++k)
+                    if (dp->w[k].kind == FW_W_GRID) {
+                        const int paint = rk_grid_press(&r->edit, ds->id, &dp->w[k], 3, 6, 0);
+                        rk_grid_drag(&r->edit, ds->id, &dp->w[k], 3, 7, 0, paint);
+                        rk_grid_release(&r->edit);
+                    }
+                if (ss) {
+                    RkMenuItem items[RK_MENU_MAX];
+                    const int n = rk_grid_menu(ss->m, FW_GRID_STEP_SEQ, 1, 7, items, RK_MENU_MAX);
+                    for (int i = 0; i < n; ++i)
+                        if (items[i].action == RK_ACT_RATCHET && items[i].value == 2)
+                            rk_grid_menu_apply(&r->edit, ss->id, FW_GRID_STEP_SEQ, 1, 7, &items[i]);
                 }
+                printf("smoke: drum grid painted, bass step 8 ratcheted (%d undo steps)\n", r->edit.undo.n_undo);
             }
             if (frame == 80) { // drag a new cable from the VCF's lp output (scripted pointer)
                 FwNode* vcf = fw_graph_find_type(g, "VCF");
@@ -716,7 +728,7 @@ int main(void) {
                 }
             }
             if (frame > 80 && frame <= 100 && r->use_fake_mouse) { // towards the AMP ENV's gate input
-                FwNode* env = fw_graph_node(g, 6);
+                FwNode* env = fw_graph_node(g, 6); // AMP ENV
                 RkVec j;
                 if (env && rk_jack_world(env, 0, 0, &j) == 0) {
                     const Vector2 to = v2_from_rk(rk_to_screen(&r->view, j));
@@ -731,11 +743,30 @@ int main(void) {
             if (frame == 106) r->use_fake_mouse = false;
             if (frame == 110) {
                 rack_ui_open_browser(r, (Vector2){700, 300});
-                rack_ui_set_query(r, "fil");
+                rack_ui_set_query(r, "seq");
             }
             if (frame == 124) r->browser_open = false;
             if (frame == 126) a->show_graph = true;
             if (frame == 134) a->show_graph = false;
+            if (frame == 136) { // close-up of the sequencers, with a step menu open
+                FwNode* ds = fw_graph_find_type(g, "DRUM SEQ");
+                if (ds) {
+                    r->view.zoom = 1.15f;
+                    r->view.x = 0;
+                    r->view.y = FW_PANEL_H * 0.15f;
+                    const FwPanelLayout* dp = rk_panel(ds->type);
+                    for (int k = 0; k < dp->n; ++k)
+                        if (dp->w[k].kind == FW_W_GRID) {
+                            r->n_step_items = rk_grid_menu(ds->m, FW_GRID_DRUM_SEQ, 2, 10, r->step_items, RK_MENU_MAX);
+                            r->step_menu_id = ds->id, r->step_menu_kind = FW_GRID_DRUM_SEQ;
+                            r->step_menu_row = 2, r->step_menu_col = 10;
+                            const RkRect nr = rk_node_rect(ds);
+                            r->step_menu_pos = v2_from_rk(rk_to_screen(&r->view, (RkVec){nr.x + 330, nr.y + 100}));
+                            r->step_menu_open = true;
+                        }
+                }
+            }
+            if (frame == 146) r->step_menu_open = false;
         }
         if (bench) {
             a->key_down[12] = frame >= 10;
@@ -770,6 +801,7 @@ int main(void) {
             if (frame == 100) TakeScreenshot(smoke);
             if (frame == 120) TakeScreenshot(TextFormat("%s-browser.png", shot_base));
             if (frame == 132) TakeScreenshot(TextFormat("%s-graph.png", shot_base));
+            if (frame == 142) TakeScreenshot(TextFormat("%s-steps.png", shot_base));
             if (frame == 150) {
                 toggle_record(a);
                 FwNode* cn = fw_graph_find_type(&g_engine.graph, "CLOCK");

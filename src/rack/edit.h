@@ -53,6 +53,7 @@ typedef struct {
     // Knob drag.
     int param_id, param_index;
     float param_before;
+    int data_open; // a data gesture (rk_edit_data_begin) is recording
 } RkEdit;
 
 void rk_edit_init(RkEdit* e, FwGraph* g, FwMidiLearn* learn);
@@ -77,6 +78,13 @@ void rk_edit_param_begin(RkEdit* e, int id, int param);
 void rk_edit_param_end(RkEdit* e);
 // A single change made at once (double-click to default, menu): one step.
 void rk_edit_param_set(RkEdit* e, int id, int param, float norm);
+
+// Data words (steps, patterns, scales): one gesture = one undo step. Between
+// begin and end, every put is recorded (repeated puts of a word merge); a
+// put outside a gesture is a step of its own.
+void rk_edit_data_begin(RkEdit* e, const char* what);
+void rk_edit_data_put(RkEdit* e, int id, int index, uint32_t value);
+void rk_edit_data_end(RkEdit* e);
 
 // Cables. begin returns 1 if a drag started.
 int rk_cable_begin(RkEdit* e, int id, int is_out, int port, int ctrl);

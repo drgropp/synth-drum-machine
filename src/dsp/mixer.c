@@ -28,7 +28,7 @@ static void mixer_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_mixer_class = {
-    "MIXER", FW_MIX_NUM_IN, FW_MIX_NUM_OUT, FW_MIX_NUM_PARAMS, k_in, k_out, k_params, NULL, mixer_process, NULL, 0, NULL,
+    "MIXER", FW_MIX_NUM_IN, FW_MIX_NUM_OUT, FW_MIX_NUM_PARAMS, k_in, k_out, k_params, NULL, mixer_process, NULL, 0, NULL, 0, 0,
 };
 
 void fw_mixer_init(FwMixer* x, const char* label, float sample_rate) {

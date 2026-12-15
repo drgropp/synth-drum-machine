@@ -84,7 +84,24 @@ int g_failures = 0;
     X(test_rack_undo_while_playing)   \
     X(test_rack_browser_search)       \
     X(test_rack_positions_fwp)        \
-    X(test_rack_pad_note)
+    X(test_rack_pad_note)                 \
+    X(test_lfo_frequency_and_shapes)      \
+    X(test_lfo_sync)                      \
+    X(test_clock_div_ratios)              \
+    X(test_sample_hold)                   \
+    X(test_quantizer_builtin)             \
+    X(test_quantizer_scale_files)         \
+    X(test_seq_timing_vs_clock)           \
+    X(test_seq_swing)                     \
+    X(test_seq_ratchet_and_slide)         \
+    X(test_seq_probability)               \
+    X(test_seq_pattern_switch)            \
+    X(test_seq_lengths_and_directions)    \
+    X(test_seq_midi_clock)                \
+    X(test_snare_levels_and_dc)           \
+    X(test_hat_levels_and_choke)          \
+    X(test_patch_default_beat)            \
+    X(test_steps_grid_edit_undo)
 
 #define DECLARE(name) void name(void);
 TESTS(DECLARE)

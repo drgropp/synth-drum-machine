@@ -15,6 +15,7 @@ static const FwPortDesc k_out[FW_CLOCK_NUM_OUT] = {
     {"reset", FW_PORT_GATE, 0.0f, 0},
     {"run", FW_PORT_GATE, 0.0f, 0},
     {"accent", FW_PORT_CV, 0.0f, 0},
+    {"16th", FW_PORT_GATE, 0.0f, 0},
 };
 static const FwParamDesc k_params[FW_CLOCK_NUM_PARAMS] = {
     {"RUN", "on/off", 0.0f, 1.0f, 0.0f, FW_CURVE_STEP, 0.0f},
@@ -49,8 +50,11 @@ static void clock_reset(FwModule* m) {
     FwClock* c = (FwClock*)m;
     c->running = 0;
     c->phase = 0.0;
+    c->acc16 = 0;
     c->beat = 0;
     c->trig_remaining = 0;
+    c->trig16_remaining = 0;
+    c->sub = 0;
     c->reset_remaining = 0;
     c->accent = FW_CLOCK_ACCENT_DOWNBEAT;
     c->now = 0;
@@ -59,15 +63,19 @@ static void clock_reset(FwModule* m) {
     c->ext_ticks = 0;
     c->ext_pos = 0.0;
     c->ext_fired = 0;
+    c->ext_fired16 = 0;
     fw_tempo_reset(&c->tempo);
     publish(c);
 }
+
+static void fire16(FwClock* c) { c->trig16_remaining = (int)(TRIG_MS * 0.001f * c->m.sample_rate); }
 
 static void fire(FwClock* c) {
     c->accent = c->beat == 0 ? FW_CLOCK_ACCENT_DOWNBEAT : FW_CLOCK_ACCENT_BEAT;
     c->trig_remaining = (int)(TRIG_MS * 0.001f * c->m.sample_rate);
     c->beat = (c->beat + 1) & 3;
     atomic_fetch_add_explicit(&c->beats, 1u, memory_order_relaxed);
+    fire16(c); // every beat is also a sixteenth
 }
 
 unsigned fw_clock_beats(const FwClock* c) { return atomic_load_explicit(&((FwClock*)c)->beats, memory_order_relaxed); }
@@ -90,6 +98,7 @@ void fw_clock_ext_tick(FwClock* c) {
         c->ext_ticks = 0;
         c->ext_pos = 0.0;
         c->ext_fired = 0;
+        c->ext_fired16 = 0;
         c->beat = 0;
         fire(c);
         c->reset_remaining = c->trig_remaining;
@@ -140,6 +149,7 @@ static void clock_carry(FwModule* to, const FwModule* from) {
     const FwClock* s = (const FwClock*)from;
     d->running = s->running;
     d->phase = s->phase;
+    d->acc16 = s->acc16;
     d->beat = s->beat;
     d->accent = s->accent;
     d->now = s->now;
@@ -150,6 +160,8 @@ static void clock_carry(FwModule* to, const FwModule* from) {
     d->ext_ticks = s->ext_ticks;
     d->ext_pos = s->ext_pos;
     d->ext_fired = s->ext_fired;
+    d->ext_fired16 = s->ext_fired16;
+    d->sub = s->sub;
     d->tempo = s->tempo;
     publish(d);
 }
@@ -183,6 +195,13 @@ static void outputs(FwClock* c, int s, int running) {
     } else {
         r[s] = 0.0f;
     }
+    float* q = c->m.out[FW_CLOCK_OUT_16TH];
+    if (c->trig16_remaining > 0) {
+        q[s] = FW_GATE_HIGH_V;
+        --c->trig16_remaining;
+    } else {
+        q[s] = 0.0f;
+    }
     c->m.out[FW_CLOCK_OUT_RUN][s] = running ? FW_GATE_HIGH_V : 0.0f;
     c->m.out[FW_CLOCK_OUT_ACCENT][s] = c->accent;
 }
@@ -206,10 +225,15 @@ static void clock_process(FwModule* m, int n) {
             if (c->ext_running && (double)(c->now + s - c->ext_last) < 3.0 * tick_len) {
                 c->ext_pos += inc;
                 const int64_t b = (int64_t)floor(c->ext_pos);
+                const int64_t q = (int64_t)floor(c->ext_pos * 4.0);
                 if (b > c->ext_fired) {
                     c->ext_fired = b;
+                    c->ext_fired16 = 4 * b;
                     c->beat = (int)(b & 3);
                     fire(c);
+                } else if (q > c->ext_fired16) {
+                    c->ext_fired16 = q;
+                    fire16(c);
                 }
             }
             outputs(c, s, c->ext_running);
@@ -218,9 +242,14 @@ static void clock_process(FwModule* m, int n) {
         return;
     }
 
-    const double inc = bpm_knob / 60.0 / m->sample_rate;
+    // Internal timing in whole numbers: BPM is a whole number (a step param)
+    // and so is the sample rate, so 16ths fall on exact samples forever.
+    const int64_t step = (int64_t)lroundf(bpm_knob) * 4;
+    const int64_t den = (int64_t)lroundf(60.0f * m->sample_rate);
     if (run && !c->running) { // start: downbeat now
         c->phase = 0.0;
+        c->acc16 = -step; // this sample is the downbeat: the count starts after it
+        c->sub = 0;
         c->beat = 0;
         fire(c);
         c->reset_remaining = c->trig_remaining;
@@ -229,11 +258,17 @@ static void clock_process(FwModule* m, int n) {
 
     for (int s = 0; s < n; ++s) {
         if (run) {
-            c->phase += inc;
-            if (c->phase >= 1.0) {
-                c->phase -= 1.0;
-                fire(c);
+            c->acc16 += step;
+            if (c->acc16 >= den) {
+                c->acc16 -= den;
+                if (++c->sub == 4) {
+                    c->sub = 0;
+                    fire(c); // a beat (and its 16th)
+                } else {
+                    fire16(c);
+                }
             }
+            c->phase = ((double)c->sub + (double)(c->acc16 > 0 ? c->acc16 : 0) / (double)den) * 0.25;
         }
         outputs(c, s, run);
     }
@@ -242,7 +277,7 @@ static void clock_process(FwModule* m, int n) {
 
 const FwModuleClass fw_clock_class = {
     "CLOCK", FW_CLOCK_NUM_IN, FW_CLOCK_NUM_OUT, FW_CLOCK_NUM_PARAMS, NULL, k_out, k_params, clock_reset,
-    clock_process, fw_clock_midi, 0, clock_carry,
+    clock_process, fw_clock_midi, 0, clock_carry, 0, 0,
 };
 
 void fw_clock_init(FwClock* c, const char* label, float sample_rate) {

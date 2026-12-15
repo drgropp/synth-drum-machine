@@ -40,7 +40,7 @@ static void noise_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_noise_class = {
-    "NOISE", FW_NOISE_NUM_IN, FW_NOISE_NUM_OUT, FW_NOISE_NUM_PARAMS, NULL, k_out, k_params, noise_reset, noise_process, NULL, 0, NULL,
+    "NOISE", FW_NOISE_NUM_IN, FW_NOISE_NUM_OUT, FW_NOISE_NUM_PARAMS, NULL, k_out, k_params, noise_reset, noise_process, NULL, 0, NULL, 0, 0,
 };
 
 void fw_noise_init(FwNoise* x, const char* label, float sample_rate, unsigned seed) {

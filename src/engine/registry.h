@@ -15,7 +15,8 @@ typedef enum {
     FW_CAT_MIDI,
     FW_CAT_SOURCE,
     FW_CAT_SHAPE, // filters, amps, mixers
-    FW_CAT_MOD,   // envelopes, clocks
+    FW_CAT_MOD,   // envelopes, clocks, LFOs
+    FW_CAT_SEQ,   // sequencers
     FW_CAT_DRUM,
     FW_CAT_OUT,
 } FwCategory;

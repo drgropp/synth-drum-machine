@@ -72,6 +72,7 @@ int g_failures = 0;
     X(test_graph_two_phase_remove)       \
     X(test_midi_trig)                    \
     X(test_patch_default_file)           \
+    X(test_patch_keys_and_drums)         \
     X(test_patch_round_trip)             \
     X(test_patch_malformed)              \
     X(test_patch_load_while_playing)     \
@@ -81,6 +82,7 @@ int g_failures = 0;
     X(test_rack_hit_zoom)             \
     X(test_rack_zoom_step)            \
     X(test_rack_scroll_bars)          \
+    X(test_rack_jack_tooltip)         \
     X(test_rack_layout_no_overlap)    \
     X(test_rack_cable_drag)           \
     X(test_rack_undo_sequences)       \

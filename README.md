@@ -28,7 +28,9 @@ The exe is statically linked and can be run from anywhere. Recordings go to
 `./recordings/` relative to the current directory. Patches are read from and
 saved to `./patches/` (or `patches/` next to the exe's folder, which is what
 `make run` finds); at start Fernwire loads `patches/default.fwp`, or its
-built-in copy of it if that file is missing.
+built-in copy of it if that file is missing. LOAD lists the `.fwp` files
+there and, below them, the built-in patches (*default* and *keys and
+drums*), which load even without the folder.
 
 Smoke test of the live app (opens the window and audio device with the
 default beat playing, plays notes and a kick through the MIDI path,
@@ -94,6 +96,7 @@ and pushes the rest of the row to the right.
 | Drag from a jack to a jack | patch a cable (an input takes one cable: plugging a second one replaces it) |
 | Drag from a patched input | pick that cable up (re-plug it, or drop it on empty space to remove it) |
 | Drag from a patched output | pick up its newest cable by the output end; **Ctrl**+drag adds another cable instead |
+| Hover a jack | a tooltip lists where its cables go (`-> VCF pitch`, `-> AMP ENV gate`), or where an input's cable comes from (`<- MIDI-CV pitch`) |
 | Ctrl+drag from a patched input | a new cable from the same output |
 | Right-click or double-click empty rack | module browser: type to search (name, category, description), arrows + Enter or click to add the module there |
 | Right-click a panel | module menu: reset knobs, duplicate, delete |
@@ -317,6 +320,21 @@ VCO.saw ──► VCF ──► VCA ─────────────► D
 BASS SEQ.gate/trig ──► FILTER ENV ──► VCF.cv; AMP ENV ──► VCA.cv; BASS SEQ.accent ──► VCA.vel
 MIX ──► OUTPUT (L, normalled to R)
 ```
+
+**Keys and drums** (`patches/keys-and-drums.fwp`, also built in): the
+default beat with the bass voice played by a MIDI keyboard. The drums run
+from the drum sequencer as above; the bass sequencer and quantizer stay in
+the rack (clocked) but are not patched to the voice:
+
+```
+MIDI-CV.pitch ──► VCO.pitch, VCF.pitch
+MIDI-CV.gate ──► FILTER ENV.gate, AMP ENV.gate;  MIDI-CV.retrig ──► FILTER ENV.trig, AMP ENV.trig
+MIDI-CV.vel ──► VCA.vel
+MIX ──► MIXER.in2 ──► OUTPUT (L, normalled to R)
+```
+
+Its CLOCK is saved stopped with MIDI SYNC on: press RUN (or send MIDI
+Start) for the drums.
 
 **Normalling.** An input without a cable reads its port's default: 0 V for
 most, 10 V for VCA `vel` and KICK `accent` (full level), and OUTPUT `R`
@@ -607,6 +625,8 @@ re-renders the visible panels once.
 | `src/rack/browser.h/.c` | Module browser search: words over name, label, category and description, ranked |
 | `src/rack/steps.h/.c` | Step grids: cell geometry, what a cell shows, the playhead, click / drag painting and the step menus as undoable data edits |
 | `patches/default.fwp` | The default patch, loaded at start |
+| `patches/keys-and-drums.fwp` | The second built-in patch: MIDI keyboard on the bass voice, drums from the sequencer |
+| `src/rack/jack_info.h/.c` | The jack tooltip's text: where a jack's cables go (module + jack) |
 | `src/platform/audio_out.h/.c` | miniaudio playback device (private static copy), FTZ/DAZ on the audio thread |
 | `src/platform/clock.h/.c` | One monotonic clock (QueryPerformanceCounter) for all timestamps |
 | `src/platform/midi_in.h/.c` | MIDI ports: platform-neutral API (in/out listing), WinMM input backend, built-in test player port, open errors (busy / missing) and unplug notices |

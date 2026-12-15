@@ -15,6 +15,7 @@
 #include "dsp/step_seq.h"
 #include "io/scale_file.h"
 #include "rack/browser.h"
+#include "rack/jack_info.h"
 #include "rack/layout.h"
 #include "rlgl.h"
 #define CABLE_SS 2 // cable layer supersampling
@@ -58,6 +59,7 @@ void rack_ui_init(RackUi* r, FwEngine* e, MidiUi* midi, Rectangle area) {
     r->midi = midi;
     r->cable_opacity = 0.85f;
     r->hover_cable = -1;
+    r->tip_key = -1;
     rk_view_init(&r->view, (RkRect){area.x, area.y, area.width, area.height});
     rk_edit_init(&r->edit, &e->graph, &e->router.learn);
 }
@@ -899,7 +901,32 @@ static void browser_input(RackUi* r) {
     }
 }
 
+#define TIP_DELAY_S 0.25
+
+// Hovering a jack: where its cables go (module + jack), next to the mouse.
+static void draw_jack_tip(const RackUi* r) {
+    if (r->tip_key < 0 || r->mode != RACK_IDLE || r->input_blocked || rack_ui_popup_open(r)) return;
+    if (GetTime() - r->tip_since < TIP_DELAY_S) return;
+    RkJackTip tip;
+    const int cables = rk_jack_tip(&r->engine->graph, r->hover.node, r->hover.is_out, r->hover.port, &tip);
+    if (cables < 0) return;
+    const int rows = 1 + (cables ? tip.n + (tip.more > 0) : 1);
+    int w = MeasureText(tip.title, 10);
+    for (int i = 0; i < tip.n; ++i) w = w > MeasureText(tip.line[i], 10) ? w : MeasureText(tip.line[i], 10);
+    Rectangle b = {r->mouse.x + 16, r->mouse.y + 18, (float)w + 20, rows * 14.0f + 10};
+    if (b.x + b.width > GetScreenWidth() - 4) b.x = r->mouse.x - b.width - 8;
+    if (b.y + b.height > GetScreenHeight() - 4) b.y = r->mouse.y - b.height - 8;
+    DrawRectangleRec((Rectangle){b.x + 3, b.y + 3, b.width, b.height}, Fade(BLACK, 0.4f));
+    DrawRectangleRec(b, (Color){34, 38, 36, 245});
+    DrawRectangleLinesEx(b, 1.0f, UI_PANEL_EDGE);
+    DrawText(tip.title, (int)b.x + 10, (int)b.y + 6, 10, UI_TEXT);
+    if (!cables) DrawText("not patched", (int)b.x + 10, (int)b.y + 20, 10, UI_TEXT_DIM);
+    for (int i = 0; i < tip.n; ++i) DrawText(tip.line[i], (int)b.x + 10, (int)b.y + 20 + i * 14, 10, UI_FERN);
+    if (tip.more) DrawText(TextFormat("... and %d more", tip.more), (int)b.x + 10, (int)b.y + 20 + tip.n * 14, 10, UI_TEXT_DIM);
+}
+
 void rack_ui_draw_popups(RackUi* r) {
+    draw_jack_tip(r);
     if (r->menu_open) {
         Rectangle m;
         const int over = menu_hit(r, &m);
@@ -1182,6 +1209,12 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
     const int bar = in_rack && r->mode == RACK_IDLE ? bar_at(r, r->mouse) : -1;
     r->scroll_hover = bar;
     r->hover = in_rack && bar < 0 ? rk_hit(g, &r->view, rk(r->mouse)) : (RkHit){RK_HIT_NONE, 0, -1, 0, 0, 0, 0, 0};
+    r->input_blocked = blocked;
+    const int tip_key = r->hover.kind == RK_HIT_JACK ? (r->hover.node << 9) | (r->hover.is_out << 8) | r->hover.port : -1;
+    if (tip_key != r->tip_key) {
+        r->tip_key = tip_key;
+        r->tip_since = now;
+    }
     r->hover_cable = in_rack && r->mode == RACK_IDLE && r->hover.kind == RK_HIT_NONE ? find_hover_cable(r) : -1;
     if (r->selected && !fw_graph_node(g, r->selected)) r->selected = 0;
     if (r->wheel_id && now - r->wheel_time > WHEEL_GROUP_S) end_wheel_group(r);

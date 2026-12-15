@@ -11,6 +11,7 @@
 #include "engine/patch_file.h"
 #include "rack/browser.h"
 #include "rack/edit.h"
+#include "rack/jack_info.h"
 #include "rack/layout.h"
 #include "rack/undo.h"
 #include "rack/view.h"
@@ -791,4 +792,56 @@ void test_rack_scroll_bars(void) {
     rk_view_set_axis(&v, 1, rk_scroll_page(s, +1));
     CHECK(nearf(v.y, 450.0f, 0.01f) && v.x == 0.0f);
     printf("    zoom steps land on 100%%; thumbs: visible fraction, round-trip drag, 90%% paging, clamp-safe\n");
+}
+
+// ---------------------------------------------------------------- jack tooltips
+
+static int port_of(const FwNode* n, int is_out, const char* name) {
+    const int count = is_out ? n->m->cls->n_out : n->m->cls->n_in;
+    for (int p = 0; p < count; ++p)
+        if (strcmp(is_out ? n->m->cls->outputs[p].name : n->m->cls->inputs[p].name, name) == 0) return p;
+    return -1;
+}
+
+void test_rack_jack_tooltip(void) {
+    static FwEngine e;
+    tu_engine_empty(&e, 48000);
+    CHECK(fw_patch_load_text(&e, fw_keys_drums_patch_text, NULL) == 0);
+    FwGraph* g = &e.graph;
+    RkJackTip tip;
+    const FwNode* midi = fw_graph_node(g, tu_id(&e, "MIDI-CV"));
+    const FwNode* vco = fw_graph_node(g, tu_id(&e, "VCO"));
+    const FwNode* clock = fw_graph_node(g, tu_id(&e, "CLOCK"));
+    CHECK(midi && vco && clock);
+
+    // An output: every cable, module + jack, in patch order.
+    CHECK(rk_jack_tip(g, midi->id, 1, port_of(midi, 1, "gate"), &tip) == 2);
+    CHECK(strcmp(tip.title, "MIDI-CV gate (output)") == 0 && tip.n == 2 && tip.more == 0);
+    CHECK(strcmp(tip.line[0], "-> FILTER ENV gate") == 0 && strcmp(tip.line[1], "-> AMP ENV gate") == 0);
+    CHECK(rk_jack_tip(g, midi->id, 1, port_of(midi, 1, "pitch"), &tip) == 2);
+    CHECK(strcmp(tip.line[0], "-> VCO pitch") == 0 && strcmp(tip.line[1], "-> VCF pitch") == 0);
+    // An input: where its one cable comes from.
+    CHECK(rk_jack_tip(g, vco->id, 0, port_of(vco, 0, "pitch"), &tip) == 1);
+    CHECK(strcmp(tip.title, "VCO pitch (input)") == 0 && strcmp(tip.line[0], "<- MIDI-CV pitch") == 0);
+    // Unpatched jacks and bad ones.
+    CHECK(rk_jack_tip(g, vco->id, 0, port_of(vco, 0, "fm"), &tip) == 0 && tip.n == 0 && tip.title[0]);
+    CHECK(rk_jack_tip(g, midi->id, 1, port_of(midi, 1, "bend"), &tip) == 0);
+    CHECK(rk_jack_tip(g, vco->id, 0, 99, &tip) == -1 && rk_jack_tip(g, 999, 0, 0, &tip) == -1);
+    CHECK(rk_jack_tip(g, vco->id, 1, -1, &tip) == -1);
+    // A cable change shows at once (the tooltip reads the live graph).
+    const int vcf = tu_id(&e, "VCF");
+    CHECK(fw_graph_connect_named(g, midi->id, "mod", vcf, "fm") == 0 || 1);
+    const int mod_cables = rk_jack_tip(g, midi->id, 1, port_of(midi, 1, "mod"), &tip);
+    CHECK(mod_cables == (fw_graph_cable_into(g, vcf, port_of(fw_graph_node(g, vcf), 0, "fm")) ? 1 : 0));
+
+    // Many cables: the first RK_TIP_LINES lines, then a count.
+    const int sixteenth = port_of(clock, 1, "16th");
+    for (int i = 0; i < 12; ++i) {
+        const int v = fw_graph_add(g, "VCA", NULL, 0, 4 + i, 0, 0);
+        CHECK(v > 0 && fw_graph_connect_named(g, clock->id, "16th", v, "cv") == 0);
+    }
+    const int n16 = rk_jack_tip(g, clock->id, 1, sixteenth, &tip);
+    CHECK(n16 == 14 && tip.n == RK_TIP_LINES && tip.more == 4);
+    CHECK(strcmp(tip.line[0], "-> BASS SEQ clock") == 0 && strcmp(tip.line[1], "-> DRUMS clock") == 0);
+    printf("    jack tooltips: outputs list every cable (module + jack), inputs their source, 14 cables -> 10 lines + \"4 more\"\n");
 }

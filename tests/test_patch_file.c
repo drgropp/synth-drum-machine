@@ -295,3 +295,124 @@ void test_patch_load_while_playing(void) {
     CHECK(fw_alloc_audio_violations() == viol0);
     fw_free(other);
 }
+
+// ---------------------------------------------------------------- keys and drums
+
+static FwEngine g_kd, g_kf;
+
+// The cable into an input, as "<module label> <output>", or "" if none.
+static const char* source_of(FwEngine* e, const char* label, const char* input) {
+    static char buf[96];
+    buf[0] = '\0';
+    const int id = tu_id(e, label);
+    const FwNode* n = fw_graph_node(&e->graph, id);
+    if (!n) return buf;
+    for (int p = 0; p < n->m->cls->n_in; ++p) {
+        if (strcmp(n->m->cls->inputs[p].name, input) != 0) continue;
+        const FwCable* c = fw_graph_cable_into(&e->graph, id, p);
+        const FwNode* s = c ? fw_graph_node(&e->graph, c->src_id) : NULL;
+        if (s) snprintf(buf, sizeof buf, "%s %s", s->label, s->m->cls->outputs[c->src_port].name);
+    }
+    return buf;
+}
+
+static float block_peak(const float* x, int n) {
+    float p = 0;
+    for (int i = 0; i < n; ++i) p = fmaxf(p, fabsf(x[i]));
+    return p;
+}
+
+void test_patch_keys_and_drums(void) {
+    FwPatchLoadInfo info;
+    // The shipped file and the built-in are the same patch.
+    tu_engine_empty(&g_kf, 48000);
+    CHECK(fw_patch_load_file(&g_kf, FW_PATCH_KEYS_DRUMS_FILE, &info) == 0 && info.skipped == 0);
+    CHECK(info.modules == 17 && info.cables == 30);
+    tu_engine_empty(&g_kd, 48000);
+    CHECK(fw_patch_load_text(&g_kd, fw_keys_drums_patch_text, &info) == 0 && info.skipped == 0);
+    char *a = saved(&g_kd), *b = saved(&g_kf);
+    CHECK(a && b && strcmp(a, b) == 0);
+    fw_free(a);
+    fw_free(b);
+    CHECK(same_patch(&g_kd, &g_kf));
+    CHECK(fw_patch_builtin_count() == 2 && fw_patch_builtin_text(1) == fw_keys_drums_patch_text &&
+          fw_patch_builtin_text(0) == fw_default_patch_text && fw_patch_builtin_name(2) == NULL);
+    tu_adopt(&g_kd);
+    FwEngine* e = &g_kd;
+
+    // The keyboard plays the voice.
+    CHECK(strcmp(source_of(e, "VCO", "pitch"), "MIDI-CV pitch") == 0);
+    CHECK(strcmp(source_of(e, "VCF", "pitch"), "MIDI-CV pitch") == 0); // keytracking follows the keys
+    CHECK(strcmp(source_of(e, "FILTER ENV", "gate"), "MIDI-CV gate") == 0);
+    CHECK(strcmp(source_of(e, "AMP ENV", "gate"), "MIDI-CV gate") == 0);
+    CHECK(strcmp(source_of(e, "FILTER ENV", "trig"), "MIDI-CV retrig") == 0);
+    CHECK(strcmp(source_of(e, "AMP ENV", "trig"), "MIDI-CV retrig") == 0);
+    CHECK(strcmp(source_of(e, "VCA", "vel"), "MIDI-CV vel") == 0);
+    CHECK(strcmp(source_of(e, "OUTPUT", "l"), "MIXER out") == 0 && source_of(e, "OUTPUT", "r")[0] == '\0');
+    CHECK(strcmp(source_of(e, "MIXER", "in2"), "MIX out") == 0 && source_of(e, "MIXER", "in1")[0] == '\0');
+
+    // MIDI-CV feeds only the voice; the bass sequencer and quantizer stay in
+    // the rack but feed nothing but each other.
+    const int midi = tu_id(e, "MIDI-CV"), seq = tu_id(e, "BASS SEQ"), quant = tu_id(e, "QUANTIZER");
+    CHECK(midi > 0 && seq > 0 && quant > 0);
+    const char* voice[] = {"VCO", "VCF", "FILTER ENV", "AMP ENV", "VCA"};
+    int midi_cables = 0, stray = 0;
+    for (int i = 0; i < e->graph.n_cables; ++i) {
+        const FwCable* c = &e->graph.cable[i];
+        const FwNode* d = fw_graph_node(&e->graph, c->dst_id);
+        int to_voice = 0;
+        for (int k = 0; k < 5; ++k) to_voice |= strcmp(d->label, voice[k]) == 0;
+        if (c->src_id == midi) {
+            ++midi_cables;
+            stray += !to_voice;
+        }
+        if (c->src_id == seq) stray += c->dst_id != quant;
+        if (c->src_id == quant) ++stray;
+    }
+    CHECK(midi_cables == 7 && stray == 0);
+
+    // The drums are wired as in the default beat.
+    tu_engine_default(&g_kf, 48000);
+    const char* drums[][2] = {{"DRUMS", "clock"}, {"DRUMS", "reset"}, {"KICK", "trig"},   {"KICK", "accent"},
+                              {"SNARE", "trig"},  {"SNARE", "accent"}, {"HAT", "closed"}, {"HAT", "open"},
+                              {"HAT", "accent"},  {"DRUM MIX", "in1"}, {"DRUM MIX", "in2"}, {"DRUM MIX", "in3"},
+                              {"MIX", "synth"},   {"MIX", "kick"}};
+    int same = 0;
+    for (int i = 0; i < 14; ++i) {
+        char want[96];
+        snprintf(want, sizeof want, "%s", source_of(&g_kf, drums[i][0], drums[i][1]));
+        same += want[0] && strcmp(want, source_of(e, drums[i][0], drums[i][1])) == 0;
+    }
+    CHECK(same == 14);
+
+    // Sound: with the clock running, the drums play and the voice is silent
+    // until a key is held; a key makes it sound, release lets it die away.
+    tu_set(tu_mod(e, "CLOCK"), "MIDI SYNC", 0);
+    tu_set(tu_mod(e, "CLOCK"), "RUN", 1);
+    FwModule* vca = tu_mod(e, "VCA");
+    static float st[FW_BLOCK * 2];
+    float voice_peak = 0;
+    const unsigned hits0 = fw_kick_hits((FwKick*)tu_mod(e, "KICK"));
+    for (int i = 0; i < 48000 / FW_BLOCK; ++i) { // 1 s
+        fw_engine_render(e, st, FW_BLOCK);
+        voice_peak = fmaxf(voice_peak, block_peak(vca->out[0], FW_BLOCK));
+    }
+    CHECK(fw_kick_hits((FwKick*)tu_mod(e, "KICK")) >= hits0 + 2); // 124 BPM: two beats a second
+    CHECK(voice_peak < 1e-4f);
+    tu_route(e, fw_midi_note_on(1, 45, 110));
+    float held = 0;
+    for (int i = 0; i < 9600 / FW_BLOCK; ++i) { // 200 ms
+        fw_engine_render(e, st, FW_BLOCK);
+        held = fmaxf(held, block_peak(vca->out[0], FW_BLOCK));
+    }
+    CHECK(held > 0.05f);
+    tu_route(e, fw_midi_note_off(1, 45));
+    float tail = 0;
+    for (int i = 0; i < 48000 / FW_BLOCK; ++i) {
+        fw_engine_render(e, st, FW_BLOCK);
+        if (i > 48000 / FW_BLOCK / 2) tail = fmaxf(tail, block_peak(vca->out[0], FW_BLOCK));
+    }
+    CHECK(tail < 1e-3f);
+    printf("    keys-and-drums: file = built-in; 7 MIDI-CV cables, all to the voice; drums as the default; key held: voice peak %.2f\n",
+           held);
+}

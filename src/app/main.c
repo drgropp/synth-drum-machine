@@ -203,6 +203,21 @@ static void load_patch(App* a, const char* path) {
                  info.problem[0] ? " - " : "");
 }
 
+// A built-in patch (the LOAD dialog's last rows). SAVE then writes it to
+// its file in the patch folder.
+static void load_builtin(App* a, int i) {
+    static const char* const files[] = {"default.fwp", "keys-and-drums.fwp"};
+    FwPatchLoadInfo info;
+    if (fw_patch_load_text(&g_engine, fw_patch_builtin_text(i), &info) != 0) {
+        snprintf(a->status, sizeof a->status, "Could not load the built-in patch: %s", info.problem);
+        return;
+    }
+    snprintf(a->patch_path, sizeof a->patch_path, "%.400s/%s", a->patch_dir, i < 2 ? files[i] : "builtin.fwp");
+    after_load(a, info.version);
+    snprintf(a->status, sizeof a->status, "Loaded the built-in \"%s\": %d modules, %d cables", fw_patch_builtin_name(i),
+             info.modules, info.cables);
+}
+
 static void save_patch(App* a, const char* path) {
     if (!a->persist) return;
     if (!DirectoryExists(a->patch_dir)) MakeDirectory(a->patch_dir);
@@ -238,7 +253,8 @@ static void draw_modal(App* a) {
     ui_set_blocked(false);
     DrawRectangle(0, 0, WIN_W, WIN_H, Fade(BLACK, 0.55f));
     const bool loading = a->modal == MODAL_LOAD;
-    const int rows = a->n_files > 12 ? 12 : (a->n_files ? a->n_files : 1);
+    const int n_files = a->n_files > 12 ? 12 : a->n_files, n_builtin = fw_patch_builtin_count();
+    const int rows = (n_files ? n_files : 1) + n_builtin;
     const float h = loading ? 90.0f + (float)rows * 22.0f : 130.0f;
     const Rectangle r = {WIN_W / 2.0f - 220, 140, 440, h};
     DrawRectangleRounded(r, 0.04f, 6, UI_PANEL);
@@ -255,7 +271,7 @@ static void draw_modal(App* a) {
         if (patch_hash() != a->saved_hash)
             DrawText("unsaved changes to the current patch will be lost", (int)r.x + 16, (int)(r.y + r.height - 28), 10,
                      UI_WARN);
-        for (int i = 0; i < a->n_files && i < 12; ++i) {
+        for (int i = 0; i < n_files; ++i) {
             const Rectangle row = {r.x + 12, r.y + 36 + i * 22.0f, r.width - 24, 20};
             const bool over = CheckCollisionPointRec(GetMousePosition(), row);
             DrawRectangleRec(row, over ? (Color){48, 52, 70, 255} : (Color){24, 27, 25, 255});
@@ -265,6 +281,18 @@ static void draw_modal(App* a) {
                 snprintf(path, sizeof path, "%s", a->files[i]);
                 a->modal = MODAL_NONE;
                 load_patch(a, path);
+                return;
+            }
+        }
+        // The built-in patches, always there (even with no patch folder).
+        for (int i = 0; i < n_builtin; ++i) {
+            const Rectangle row = {r.x + 12, r.y + 36 + ((n_files ? n_files : 1) + i) * 22.0f, r.width - 24, 20};
+            const bool over = CheckCollisionPointRec(GetMousePosition(), row);
+            DrawRectangleRec(row, over ? (Color){48, 52, 70, 255} : (Color){30, 34, 44, 255});
+            DrawText(TextFormat("built-in: %s", fw_patch_builtin_name(i)), (int)row.x + 8, (int)row.y + 5, 10, UI_TEXT_DIM);
+            if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                a->modal = MODAL_NONE;
+                load_builtin(a, i);
                 return;
             }
         }
@@ -787,6 +815,22 @@ int main(void) {
                 rack_ui_zoom_step(r, +1); // the top bar's zoom + button
                 a->midi.picker_open = true; // the MIDI device picker (label, ports)
             }
+            if (frame == 149) { // hover the CLOCK's 16th output: the jack tooltip
+                a->midi.picker_open = false;
+                rack_ui_fit(r);
+            }
+            if (frame == 150) {
+                FwNode* cn = fw_graph_find_type(g, "CLOCK");
+                const FwModuleClass* cc = cn ? cn->m->cls : NULL;
+                for (int p = 0; cc && p < cc->n_out; ++p) {
+                    RkVec w;
+                    if (strcmp(cc->outputs[p].name, "16th") == 0 && rk_jack_world(cn, 1, p, &w) == 0) {
+                        r->fake_mouse = v2_from_rk(rk_to_screen(&r->view, w));
+                        r->use_fake_mouse = true;
+                    }
+                }
+            }
+            if (frame == 152) r->tip_since = 0; // past the hover delay, whatever the frame rate
         }
         if (bench) {
             a->key_down[12] = frame >= 10;
@@ -823,7 +867,8 @@ int main(void) {
             if (frame == 132) TakeScreenshot(TextFormat("%s-graph.png", shot_base));
             if (frame == 142) TakeScreenshot(TextFormat("%s-steps.png", shot_base));
             if (frame == 148) TakeScreenshot(TextFormat("%s-midi.png", shot_base));
-            if (frame == 150) {
+            if (frame == 154) TakeScreenshot(TextFormat("%s-tip.png", shot_base));
+            if (frame == 158) {
                 toggle_record(a);
                 FwNode* cn = fw_graph_find_type(&g_engine.graph, "CLOCK");
                 FwNode* kn = fw_graph_find_type(&g_engine.graph, "KICK");

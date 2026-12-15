@@ -65,6 +65,9 @@ typedef struct {
     int scroll_axis;    // SCROLL: 0 = horizontal bar, 1 = vertical
     float scroll_grab;  // SCROLL: mouse offset into the thumb (px)
     int scroll_hover;   // bar under the mouse: -1 none, 0 / 1
+    bool input_blocked; // last update was blocked (a dialog or the MIDI picker owns the mouse)
+    int tip_key;        // jack under the mouse for the tooltip ((id << 9) | (is_out << 8) | port, -1 = none)
+    double tip_since;   // when the mouse arrived on it
     int knob_id, knob_param;
     int wheel_id, wheel_param; // wheel changes grouped into one undo step
     double wheel_time;

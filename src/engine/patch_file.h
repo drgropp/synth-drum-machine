@@ -52,5 +52,13 @@ int fw_patch_load_default(FwEngine* e);
 // reference the null tests and the MIDI tests play.
 extern const char* const fw_classic_patch_text;
 int fw_patch_load_classic(FwEngine* e);
+// patches/keys-and-drums.fwp built in: the beat's drums, the bass voice
+// played by a MIDI keyboard.
+extern const char* const fw_keys_drums_patch_text;
+#define FW_PATCH_KEYS_DRUMS_FILE "patches/keys-and-drums.fwp"
+// The built-in patches, for the LOAD dialog: 0 = default, 1 = keys and drums.
+int fw_patch_builtin_count(void);
+const char* fw_patch_builtin_name(int i); // NULL if out of range
+const char* fw_patch_builtin_text(int i);
 
 #endif

@@ -60,6 +60,7 @@ typedef struct {
     // For the UI.
     atomic_int ext_state;     // FW_CLOCK_EXT_*
     atomic_uint ext_bpm_bits; // float bits
+    atomic_uint beats;        // beats fired (UI light)
 } FwClock;
 
 extern const FwModuleClass fw_clock_class;
@@ -77,5 +78,6 @@ void fw_clock_ext_release(FwClock* c);  // back to internal now
 // --- any thread ---
 int fw_clock_ext_state(const FwClock* c);
 float fw_clock_ext_bpm(const FwClock* c); // 0 if unknown
+unsigned fw_clock_beats(const FwClock* c); // any thread: beats fired so far
 
 #endif

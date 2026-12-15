@@ -1,0 +1,1123 @@
+#include "app/rack_ui.h"
+
+#include "app/fastdraw.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "dsp/kick.h"
+#include "dsp/output.h"
+#include "rack/browser.h"
+#include "rack/layout.h"
+#include "rlgl.h"
+#define CABLE_SS 2 // cable layer supersampling
+
+#define DRAG_PIXELS_FULL 220.0f // screen pixels of drag for a knob's whole range
+#define DOUBLE_CLICK_S 0.35
+#define WHEEL_GROUP_S 0.6        // wheel ticks closer than this are one undo step
+#define MENU_W 190.0f
+#define MENU_ITEM_H 20.0f
+#define BROWSER_W 320.0f
+#define BROWSER_ROW_H 22.0f
+#define ZOOM_STEP 1.1f
+
+static const Color k_cable_colors[RK_CABLE_COLORS] = {
+    {126, 196, 120, 255}, // fern
+    {240, 186, 70, 255},  // amber
+    {224, 122, 95, 255},  // coral
+    {127, 184, 224, 255}, // sky
+    {176, 140, 224, 255}, // violet
+    {214, 90, 140, 255},  // rose
+};
+
+Color rack_ui_cable_color(int i) { return k_cable_colors[((i % RK_CABLE_COLORS) + RK_CABLE_COLORS) % RK_CABLE_COLORS]; }
+
+static Vector2 v2(RkVec p) { return (Vector2){p.x, p.y}; }
+static RkVec rk(Vector2 p) { return (RkVec){p.x, p.y}; }
+static Color hex(uint32_t c) { return (Color){(unsigned char)(c >> 16), (unsigned char)(c >> 8), (unsigned char)c, 255}; }
+static bool ctrl_down(void) { return IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL); }
+static bool shift_down(void) { return IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT); }
+
+static void set_status(RackUi* r, const char* text) {
+    snprintf(r->status, sizeof r->status, "%s", text);
+    r->status_time = GetTime();
+}
+
+// ---------------------------------------------------------------- lifecycle
+
+void rack_ui_init(RackUi* r, FwEngine* e, MidiUi* midi, Rectangle area) {
+    memset(r, 0, sizeof *r);
+    r->engine = e;
+    r->midi = midi;
+    r->cable_opacity = 0.85f;
+    r->hover_cable = -1;
+    rk_view_init(&r->view, (RkRect){area.x, area.y, area.width, area.height});
+    rk_edit_init(&r->edit, &e->graph, &e->router.learn);
+}
+
+static void cache_clear(RackUi* r) {
+    for (int i = 0; i < r->n_cache; ++i)
+        if (r->cache[i].rt.id) UnloadRenderTexture(r->cache[i].rt);
+    r->n_cache = 0;
+}
+
+void rack_ui_free(RackUi* r) {
+    cache_clear(r);
+    if (r->cable_rt.id) UnloadRenderTexture(r->cable_rt);
+    free(r->cache);
+    rk_edit_free(&r->edit);
+}
+
+void rack_ui_set_area(RackUi* r, Rectangle a) { r->view.screen = (RkRect){a.x, a.y, a.width, a.height}; }
+
+void rack_ui_fit(RackUi* r) {
+    const RkRect b = rk_patch_bounds(&r->engine->graph);
+    rk_view_fit(&r->view, b.w > 0 ? b : (RkRect){0, 0, 60 * FW_HP_PX, FW_PANEL_H}, 1.0f);
+}
+
+void rack_ui_patch_loaded(RackUi* r, int version) {
+    FwGraph* g = &r->engine->graph;
+    if (version < 2) rk_layout_pack(g, 64); // 4a patches: pixel positions
+    rk_layout_fix(g);
+    rk_edit_reset_history(&r->edit);
+    cache_clear(r);
+    memset(r->lights, 0, sizeof r->lights);
+    r->selected = 0;
+    r->mode = RACK_IDLE;
+    r->menu_open = r->browser_open = false;
+    rack_ui_fit(r);
+}
+
+bool rack_ui_popup_open(const RackUi* r) { return r->menu_open || r->browser_open; }
+bool rack_ui_typing(const RackUi* r) { return r->browser_open; }
+
+// ---------------------------------------------------------------- lights table
+
+static RackLight* light_slot(RackUi* r, int key) {
+    unsigned h = ((unsigned)key * 2654435761u) & (RACK_LIGHTS - 1);
+    for (int probe = 0; probe < RACK_LIGHTS; ++probe) {
+        RackLight* l = &r->lights[(h + (unsigned)probe) & (RACK_LIGHTS - 1)];
+        if (l->key == key) return l;
+        if (l->key == 0) {
+            memset(l, 0, sizeof *l);
+            l->key = key;
+            l->last = -1.0f;
+            return l;
+        }
+    }
+    memset(r->lights, 0, sizeof r->lights); // full (a long session): start over
+    return light_slot(r, key);
+}
+
+// ---------------------------------------------------------------- panel art
+
+typedef struct {
+    float s; // world -> texture pixels
+} Art;
+
+static void art_text(const Art* a, const char* t, float cx, float y, float size, Color c) {
+    const int px = (int)(size * a->s);
+    if (px < 5 || !t) return;
+    const int w = MeasureText(t, px);
+    DrawText(t, (int)(cx * a->s - w / 2.0f), (int)(y * a->s), px, c);
+}
+
+static const char* widget_text(const FwNode* n, const FwPanelWidget* w) {
+    if (w->text) return w->text;
+    const FwModuleClass* c = n->m->cls;
+    switch (w->kind) {
+    case FW_W_KNOB:
+    case FW_W_KNOB_SMALL:
+    case FW_W_SWITCH: return c->params[w->index].name;
+    case FW_W_IN: return c->inputs[w->index].name;
+    case FW_W_OUT: return c->outputs[w->index].name;
+    default: return NULL;
+    }
+}
+
+static void draw_art(const FwNode* n, float s, int w_px, int h_px) {
+    const Art a = {s};
+    const FwPanelLayout* p = rk_panel(n->type);
+    const Color accent = hex(n->type->color);
+    const Rectangle body = {1, 1, (float)w_px - 2, (float)h_px - 2};
+    DrawRectangleRec(body, UI_PANEL);
+    DrawRectangleLinesEx(body, fmaxf(1.0f, s * 0.75f), UI_PANEL_EDGE);
+    DrawRectangle((int)(7 * s), (int)(9 * s), (int)fmaxf(2, 3 * s), (int)(13 * s), accent);
+    // Title: shrink to fit narrow panels.
+    const float width = p->hp * FW_HP_PX;
+    float ts = 10;
+    while (ts > 7 && MeasureText(n->label, (int)(ts * s)) > (width - 18) * s) ts -= 1;
+    DrawText(n->label, (int)(13 * s), (int)(10 * s), (int)(ts * s), UI_TEXT);
+    if (p->tag) {
+        const char* tag = p->tag(n->m);
+        const int tw = MeasureText(tag, (int)(8 * s));
+        if (MeasureText(n->label, (int)(ts * s)) + tw + 24 * s < width * s)
+            DrawText(tag, (int)((width - 7) * s - tw), (int)(12 * s), (int)(8 * s), UI_TEXT_DIM);
+    }
+    // Bottom rail marks (where the panel would screw on).
+    DrawCircle((int)(7 * s), (int)((FW_PANEL_H - 6) * s), 2.2f * s, (Color){20, 22, 21, 255});
+    DrawCircle((int)((width - 7) * s), (int)((FW_PANEL_H - 6) * s), 2.2f * s, (Color){20, 22, 21, 255});
+
+    for (int k = 0; k < p->n; ++k) {
+        const FwPanelWidget* w = &p->w[k];
+        const Vector2 c = {w->x * s, w->y * s};
+        const char* t = widget_text(n, w);
+        switch (w->kind) {
+        case FW_W_KNOB:
+        case FW_W_KNOB_SMALL: {
+            const float kr = w->kind == FW_W_KNOB ? FW_KNOB_R : FW_KNOB_SMALL_R;
+            const float t0 = kr + (w->kind == FW_W_KNOB ? 4 : 3), t1 = kr + (w->kind == FW_W_KNOB ? 7 : 5);
+            DrawRing(c, t0 * s, t1 * s, 135, 405, 40, (Color){50, 55, 52, 255});
+            DrawCircleV(c, (kr + 2) * s, (Color){12, 14, 13, 255});
+            DrawCircleV(c, kr * s, (Color){46, 51, 48, 255});
+            DrawCircleV((Vector2){c.x, c.y - kr * 0.15f * s}, kr * 0.8f * s, (Color){52, 57, 54, 255});
+            art_text(&a, t, w->x, w->y + t1 + 3, 8, UI_TEXT_DIM);
+            break;
+        }
+        case FW_W_SWITCH: art_text(&a, t, w->x, w->y + FW_SWITCH_H / 2 + 4, 8, UI_TEXT_DIM); break;
+        case FW_W_OUT: {
+            const Rectangle box = {(w->x - FW_OUT_BOX_W / 2) * s, (w->y - FW_OUT_BOX_TOP) * s, FW_OUT_BOX_W * s,
+                                   (FW_OUT_BOX_TOP + FW_OUT_BOX_BOTTOM) * s};
+            DrawRectangleRounded(box, 0.18f, 4, (Color){20, 23, 21, 255});
+            DrawRectangleRoundedLinesEx(box, 0.18f, 4, fmaxf(1.0f, s * 0.75f), (Color){78, 86, 80, 255});
+            art_text(&a, t, w->x, w->y - FW_OUT_BOX_TOP + 3, 8, UI_TEXT);
+        }
+            __attribute__((fallthrough)); // the jack itself
+        case FW_W_IN:
+            DrawCircleV(c, (FW_JACK_R + 1) * s, (Color){14, 16, 15, 255});
+            DrawCircleV(c, FW_JACK_R * s, (Color){120, 128, 122, 255});
+            DrawCircleV(c, FW_JACK_R * 0.72f * s, (Color){70, 76, 72, 255});
+            DrawCircleV(c, FW_JACK_R * 0.45f * s, (Color){6, 7, 6, 255});
+            if (w->kind == FW_W_IN) art_text(&a, t, w->x, w->y - FW_JACK_R - 11, 8, UI_TEXT_DIM);
+            break;
+        case FW_W_LIGHT:
+            DrawCircleV(c, (FW_LIGHT_R + 1.5f) * s, (Color){12, 13, 12, 255});
+            art_text(&a, t, w->x, w->y + FW_LIGHT_R + 4, 7, UI_TEXT_DIM);
+            break;
+        case FW_W_LABEL: art_text(&a, t, w->x, w->y - 4, 8, UI_TEXT_DIM); break;
+        case FW_W_METER:
+            DrawRectangle((int)(w->x * s), (int)(w->y * s), (int)(w->w * s), (int)(w->h * s), (Color){10, 11, 10, 255});
+            art_text(&a, "L", w->x + w->w * 0.25f, w->y + w->h + 3, 8, UI_TEXT_DIM);
+            art_text(&a, "R", w->x + w->w * 0.75f, w->y + w->h + 3, 8, UI_TEXT_DIM);
+            break;
+        case FW_W_PAD: {
+            const Rectangle pr = {w->x * s, w->y * s, w->w * s, w->h * s};
+            DrawRectangleRounded(pr, 0.15f, 6, (Color){50, 47, 41, 255});
+            DrawRectangleRoundedLinesEx(pr, 0.15f, 6, fmaxf(1.0f, s), UI_PANEL_EDGE);
+            art_text(&a, t ? t : "HIT", w->x + w->w / 2, w->y + w->h / 2 - 7, 12, UI_TEXT);
+            break;
+        }
+        }
+    }
+}
+
+// The cached texture of a node at the current zoom (rendered if needed).
+static RackCache* cache_for(RackUi* r, const FwNode* n) {
+    RackCache* c = NULL;
+    for (int i = 0; i < r->n_cache; ++i)
+        if (r->cache[i].id == n->id && r->cache[i].node == n) c = &r->cache[i];
+    if (!c) {
+        if (r->n_cache == r->cap_cache) {
+            const int cap = r->cap_cache ? 2 * r->cap_cache : 64;
+            RackCache* p = realloc(r->cache, sizeof *p * (size_t)cap);
+            if (!p) return NULL;
+            r->cache = p;
+            r->cap_cache = cap;
+        }
+        c = &r->cache[r->n_cache++];
+        memset(c, 0, sizeof *c);
+        c->id = n->id;
+        c->node = n;
+    }
+    c->seen = true;
+    const float zoom = r->view.zoom;
+    if (c->rt.id && c->zoom == zoom) return c;
+    const int ss = 2; // supersampled (there's no MSAA): smooth edges and text
+    const float s = zoom * (float)ss;
+    const int w = (int)ceilf(rk_panel(n->type)->hp * FW_HP_PX * s), h = (int)ceilf(FW_PANEL_H * s);
+    if (!c->rt.id || c->w != w || c->h != h) {
+        if (c->rt.id) UnloadRenderTexture(c->rt);
+        c->rt = LoadRenderTexture(w, h);
+        SetTextureFilter(c->rt.texture, TEXTURE_FILTER_BILINEAR);
+        c->w = w, c->h = h;
+    }
+    BeginTextureMode(c->rt);
+    ClearBackground(BLANK);
+    draw_art(n, s, w, h);
+    EndTextureMode();
+    c->zoom = zoom;
+    ++r->caches_rendered;
+    return c;
+}
+
+// Drop textures of modules that are gone (and, after a zoom change, of
+// modules not on screen: they are re-rendered when they come back).
+static void cache_prune(RackUi* r, bool zoom_changed) {
+    int k = 0;
+    for (int i = 0; i < r->n_cache; ++i) {
+        RackCache* c = &r->cache[i];
+        const FwNode* n = fw_graph_node(&r->engine->graph, c->id);
+        const bool keep = n == c->node && (c->seen || !zoom_changed);
+        if (!keep) {
+            if (c->rt.id) UnloadRenderTexture(c->rt);
+            continue;
+        }
+        c->seen = false;
+        r->cache[k++] = *c;
+    }
+    r->n_cache = k;
+}
+
+// ---------------------------------------------------------------- moving parts
+
+#define KNOB_START 135.0f
+#define KNOB_SWEEP 270.0f
+
+static Vector2 polar(Vector2 c, float rad, float deg) {
+    const float a = deg * (3.14159265f / 180.0f);
+    return (Vector2){c.x + cosf(a) * rad, c.y + sinf(a) * rad};
+}
+
+static bool is_hover(const RackUi* r, int id, int widget) {
+    return r->hover.node == id && r->hover.widget == widget;
+}
+
+static void draw_knob(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k, Vector2 c) {
+    const float z = r->view.zoom;
+    const float kr = w->kind == FW_W_KNOB ? FW_KNOB_R : FW_KNOB_SMALL_R;
+    const float t0 = kr + (w->kind == FW_W_KNOB ? 4 : 3), t1 = kr + (w->kind == FW_W_KNOB ? 7 : 5);
+    FwParam* p = &n->m->params[w->index];
+    const FwParamDesc* d = p->desc;
+    const float pos = fw_param_get_norm(p);
+    const bool active = r->mode == RACK_KNOB && r->knob_id == n->id && r->knob_param == w->index;
+    const bool hot = active || is_hover(r, n->id, k);
+    const Color accent = hex(n->type->color);
+    if (hot) fd_circle(c, kr * z, Fade(WHITE, 0.07f));
+    float from = 0.0f;
+    if (d->min < 0.0f && d->max > 0.0f && d->curve != FW_CURVE_EXP) from = fw_param_unmap(d, 0.0f);
+    const float a0 = KNOB_START + KNOB_SWEEP * fminf(from, pos), a1 = KNOB_START + KNOB_SWEEP * fmaxf(from, pos);
+    if (a1 - a0 > 0.5f) fd_ring(c, t0 * z, t1 * z, a0, a1, accent);
+    const float ang = KNOB_START + KNOB_SWEEP * pos;
+    fd_line(polar(c, kr * 0.2f * z, ang), polar(c, (kr - 2) * z, ang), fmaxf(1.5f, 2.6f * z), UI_TEXT);
+    midi_ui_knob_overlay(r->midi, n->id, w->index, c, kr * z);
+    if (hot) { // the value, in a little tag over the knob
+        char buf[32];
+        fw_param_format(d, fw_param_target_value(p), buf, sizeof buf);
+        const int tw = MeasureText(buf, 10);
+        const Rectangle tag = {c.x - tw / 2.0f - 4, c.y - (t1 * z) - 18, (float)tw + 8, 15};
+        DrawRectangleRec(tag, (Color){12, 14, 13, 235});
+        DrawText(buf, (int)tag.x + 4, (int)tag.y + 3, 10, accent);
+    }
+}
+
+static void draw_switch(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k, Vector2 c) {
+    const float z = r->view.zoom;
+    const bool on = fw_param_get_norm(&n->m->params[w->index]) > 0.5f;
+    const Rectangle sr = {c.x - FW_SWITCH_W / 2 * z, c.y - FW_SWITCH_H / 2 * z, FW_SWITCH_W * z, FW_SWITCH_H * z};
+    const Color accent = hex(n->type->color);
+    DrawRectangleRounded(sr, 0.5f, 8, on ? Fade(accent, 0.85f) : (Color){46, 51, 48, 255});
+    DrawRectangleRoundedLinesEx(sr, 0.5f, 8, 1.0f, is_hover(r, n->id, k) ? UI_TEXT_DIM : UI_PANEL_EDGE);
+    const float kx = on ? sr.x + sr.width - sr.height / 2 : sr.x + sr.height / 2;
+    fd_circle((Vector2){kx, sr.y + sr.height / 2}, fmaxf(1.0f, sr.height / 2 - 2.5f * z), on ? UI_BG : UI_TEXT_DIM);
+    midi_ui_knob_overlay(r->midi, n->id, w->index, c, FW_SWITCH_W / 2 * z);
+}
+
+static float light_level(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k, double now) {
+    const float v = w->light ? w->light(n->m) : 0.0f;
+    if (w->mode == FW_LIGHT_LEVEL) return v;
+    RackLight* l = light_slot(r, (n->id << 8) | k);
+    if (l->last >= 0 && v != l->last) l->flash_until = now + 0.09;
+    l->last = v;
+    return l->flash_until > now ? (float)((l->flash_until - now) / 0.09) : 0.0f;
+}
+
+static void draw_light(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k, Vector2 c, double now) {
+    const float z = r->view.zoom;
+    const float v = fminf(1.0f, fmaxf(0.0f, light_level(r, n, w, k, now)));
+    const Color col = w->color ? hex(w->color) : hex(n->type->color);
+    const Color off = {34, 36, 34, 255};
+    const Color mix = {(unsigned char)(off.r + (col.r - off.r) * v), (unsigned char)(off.g + (col.g - off.g) * v),
+                       (unsigned char)(off.b + (col.b - off.b) * v), 255};
+    if (v > 0.05f) fd_circle(c, FW_LIGHT_R * 2.4f * z, Fade(col, 0.22f * v));
+    fd_circle(c, FW_LIGHT_R * z, mix);
+}
+
+static void draw_meter(RackUi* r, const FwNode* n, const FwPanelWidget* w, double now) {
+    RackLight* l = light_slot(r, (n->id << 8) | 255);
+    float pk[2] = {0, 0}, pre = 0;
+    fw_output_take_peaks((FwOutput*)n->m, &pk[0], &pk[1], &pre);
+    const float fall = powf(10.0f, -26.0f * GetFrameTime() / 20.0f); // 26 dB/s
+    for (int c = 0; c < 2; ++c) {
+        l->meter[c] = fmaxf(pk[c], l->meter[c] * fall);
+        if (pk[c] >= l->hold[c] || now > l->hold_time[c]) {
+            l->hold[c] = pk[c];
+            l->hold_time[c] = now + 1.5;
+        }
+    }
+    if (pre > FW_OUT_KNEE) l->limit_until = now + 0.25;
+    const RkRect pr = rk_node_rect(n);
+    const RkVec tl = rk_to_screen(&r->view, (RkVec){pr.x + w->x, pr.y + w->y});
+    const float z = r->view.zoom, bw = (w->w / 2 - 6) * z;
+    ui_meter((Rectangle){tl.x + 4 * z, tl.y + 2 * z, bw, (w->h - 4) * z}, l->meter[0], l->hold[0]);
+    ui_meter((Rectangle){tl.x + w->w * z / 2 + 2 * z, tl.y + 2 * z, bw, (w->h - 4) * z}, l->meter[1], l->hold[1]);
+    if (now < l->limit_until) DrawRectangle((int)tl.x, (int)tl.y, (int)(w->w * z), (int)fmaxf(2, 3 * z), UI_REC);
+}
+
+static void draw_pad(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k, double now) {
+    RackLight* l = light_slot(r, (n->id << 8) | k);
+    const float hits = (float)fw_kick_hits((const FwKick*)n->m);
+    if (l->last >= 0 && hits != l->last) l->flash_until = now + 0.16;
+    l->last = hits;
+    const RkRect pr = rk_node_rect(n);
+    const RkVec tl = rk_to_screen(&r->view, (RkVec){pr.x + w->x, pr.y + w->y});
+    const Rectangle sr = {tl.x, tl.y, w->w * r->view.zoom, w->h * r->view.zoom};
+    if (l->flash_until > now) DrawRectangleRounded(sr, 0.15f, 6, Fade(UI_WARN, 0.7f * (float)((l->flash_until - now) / 0.16)));
+    if (is_hover(r, n->id, k) || (r->mode == RACK_PAD && r->knob_id == n->id))
+        DrawRectangleRoundedLinesEx(sr, 0.15f, 6, 1.5f, UI_TEXT_DIM);
+}
+
+// ---------------------------------------------------------------- cables
+
+static bool jack_screen(const RackUi* r, int id, int is_out, int port, Vector2* out) {
+    const FwNode* n = fw_graph_node(&r->engine->graph, id);
+    RkVec w;
+    if (!n || rk_jack_world(n, is_out, port, &w) != 0) return false;
+    *out = v2(rk_to_screen(&r->view, w));
+    return true;
+}
+
+// Control points of a sagging cable from a to b.
+static void cable_ctrl(const RackUi* r, Vector2 a, Vector2 b, Vector2* c1, Vector2* c2) {
+    const float dist = hypotf(b.x - a.x, b.y - a.y);
+    const float sag = fminf(40.0f * r->view.zoom + dist * 0.28f, 260.0f * r->view.zoom);
+    *c1 = (Vector2){a.x + (b.x - a.x) * 0.2f, a.y + sag};
+    *c2 = (Vector2){b.x - (b.x - a.x) * 0.2f, b.y + sag};
+}
+
+static Vector2 bezier(Vector2 a, Vector2 c1, Vector2 c2, Vector2 b, float t) {
+    const float u = 1 - t;
+    return (Vector2){u * u * u * a.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * b.x,
+                     u * u * u * a.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * b.y};
+}
+
+static float seg_dist(Vector2 p, Vector2 a, Vector2 b) {
+    const float vx = b.x - a.x, vy = b.y - a.y, wx = p.x - a.x, wy = p.y - a.y;
+    const float l2 = vx * vx + vy * vy;
+    float t = l2 > 0 ? (wx * vx + wy * vy) / l2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return hypotf(wx - t * vx, wy - t * vy);
+}
+
+static int find_hover_cable(const RackUi* r) {
+    const FwGraph* g = &r->engine->graph;
+    int best = -1;
+    float best_d = fmaxf(5.0f, 4.0f * r->view.zoom);
+    for (int i = 0; i < g->n_cables; ++i) {
+        Vector2 a, b, c1, c2;
+        if (!jack_screen(r, g->cable[i].src_id, 1, g->cable[i].src_port, &a) ||
+            !jack_screen(r, g->cable[i].dst_id, 0, g->cable[i].dst_port, &b))
+            continue;
+        cable_ctrl(r, a, b, &c1, &c2);
+        Vector2 prev = a;
+        for (int s = 1; s <= 20; ++s) {
+            const Vector2 p = bezier(a, c1, c2, b, s / 20.0f);
+            const float d = seg_dist(r->mouse, prev, p);
+            if (d < best_d) best_d = d, best = i;
+            prev = p;
+        }
+    }
+    return best;
+}
+
+static bool cable_touches_hover(const RackUi* r, const FwCable* c) {
+    if (r->hover.kind != RK_HIT_JACK) return false;
+    return r->hover.is_out ? c->src_id == r->hover.node && c->src_port == r->hover.port
+                           : c->dst_id == r->hover.node && c->dst_port == r->hover.port;
+}
+
+static void draw_cables(RackUi* r) {
+    const FwGraph* g = &r->engine->graph;
+    const float z = r->view.zoom;
+    const float thick = fmaxf(2.0f, 4.2f * z);
+    const unsigned char alpha = (unsigned char)(255 * r->cable_opacity);
+    // Three passes over all cables (shadows, cables, plugs): no state change
+    // between draws, so raylib sends each pass as one batch.
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int i = 0; i < g->n_cables; ++i) {
+            const FwCable* c = &g->cable[i];
+            Vector2 a, b, c1, c2;
+            if (!jack_screen(r, c->src_id, 1, c->src_port, &a) || !jack_screen(r, c->dst_id, 0, c->dst_port, &b))
+                continue;
+            const bool hot = i == r->hover_cable || cable_touches_hover(r, c);
+            Color col = rack_ui_cable_color(rk_cable_color(&r->edit, c->dst_id, c->dst_port));
+            col.a = hot ? 255 : alpha;
+            cable_ctrl(r, a, b, &c1, &c2);
+            if (pass == 0) {
+                const Vector2 o = {1.5f * z, 3.0f * z};
+                fd_bezier((Vector2){a.x + o.x, a.y + o.y}, (Vector2){c1.x + o.x, c1.y + o.y},
+                                             (Vector2){c2.x + o.x, c2.y + o.y}, (Vector2){b.x + o.x, b.y + o.y},
+                                             thick, (Color){0, 0, 0, (unsigned char)(90 * r->cable_opacity)});
+            } else if (pass == 1) {
+                fd_bezier(a, c1, c2, b, hot ? thick * 1.35f : thick, col);
+            } else {
+                for (int e = 0; e < 2; ++e) {
+                    const Vector2 p = e ? b : a;
+                    fd_circle(p, 6.0f * z, (Color){col.r / 2, col.g / 2, col.b / 2, col.a});
+                    fd_circle(p, 4.6f * z, col);
+                    fd_circle(p, 2.0f * z, (Color){10, 10, 10, col.a});
+                }
+            }
+        }
+    }
+}
+
+static uint64_t mix64(uint64_t h, uint64_t v) {
+    h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    return h * 0xff51afd7ed558ccdull;
+}
+
+static uint64_t fbits(float f) {
+    uint32_t u;
+    memcpy(&u, &f, sizeof u);
+    return u;
+}
+
+// Everything the cable picture depends on.
+static uint64_t cable_key(const RackUi* r) {
+    const FwGraph* g = &r->engine->graph;
+    uint64_t h = mix64(0, g->version);
+    h = mix64(h, (uint64_t)g->n_cables);
+    for (int i = 0; i < g->n_nodes; ++i)
+        h = mix64(h, ((uint64_t)(unsigned)g->node[i]->id << 32) ^ ((uint64_t)fbits(g->node[i]->x) << 12) ^ fbits(g->node[i]->y) ^
+                         ((uint64_t)g->node[i]->state << 60));
+    h = mix64(h, fbits(r->view.x) | (fbits(r->view.y) << 32));
+    h = mix64(h, fbits(r->view.zoom) | ((uint64_t)fbits(r->cable_opacity) << 32));
+    h = mix64(h, fbits(r->view.screen.w) | ((uint64_t)fbits(r->view.screen.h) << 32));
+    h = mix64(h, fbits(r->view.screen.x) | ((uint64_t)fbits(r->view.screen.y) << 32));
+    h = mix64(h, (uint64_t)(r->hover_cable + 1));
+    if (r->hover.kind == RK_HIT_JACK)
+        h = mix64(h, ((uint64_t)(unsigned)r->hover.node << 8) | ((uint64_t)r->hover.is_out << 7) | (uint64_t)r->hover.port);
+    return h;
+}
+
+static void render_cable_layer(RackUi* r) {
+    const RkRect a = r->view.screen;
+    const int w = (int)a.w * CABLE_SS, h = (int)a.h * CABLE_SS;
+    if (w <= 0 || h <= 0) return;
+    if (!r->cable_rt.id || r->cable_rt.texture.width != w || r->cable_rt.texture.height != h) {
+        if (r->cable_rt.id) UnloadRenderTexture(r->cable_rt);
+        r->cable_rt = LoadRenderTexture(w, h);
+        SetTextureFilter(r->cable_rt.texture, TEXTURE_FILTER_BILINEAR);
+        r->cable_key = 0;
+    }
+    const uint64_t key = cable_key(r);
+    if (key == r->cable_key) return;
+    r->cable_key = key;
+    ++r->cable_renders;
+    BeginTextureMode(r->cable_rt);
+    ClearBackground(BLANK);
+    // Straight alpha in, premultiplied out: colour = src * a + dst * (1 - a),
+    // alpha = a + dst_alpha * (1 - a).
+    rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA, RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD, RL_FUNC_ADD);
+    BeginBlendMode(BLEND_CUSTOM_SEPARATE);
+    rlPushMatrix();
+    rlScalef(CABLE_SS, CABLE_SS, 1);
+    rlTranslatef(-a.x, -a.y, 0);
+    draw_cables(r);
+    rlPopMatrix();
+    EndBlendMode();
+    EndTextureMode();
+}
+
+static void draw_cable_layer(const RackUi* r) {
+    if (!r->cable_rt.id) return;
+    const RkRect a = r->view.screen;
+    BeginBlendMode(BLEND_ALPHA_PREMULTIPLY);
+    DrawTexturePro(r->cable_rt.texture, (Rectangle){0, 0, (float)r->cable_rt.texture.width, -(float)r->cable_rt.texture.height},
+                   (Rectangle){a.x, a.y, a.w, a.h}, (Vector2){0, 0}, 0, WHITE);
+    EndBlendMode();
+}
+
+static void draw_drag(RackUi* r, double now) {
+    const RkCableDrag* d = &r->edit.drag;
+    if (r->mode != RACK_CABLE || !d->active) return;
+    const FwGraph* g = &r->engine->graph;
+    const float z = r->view.zoom;
+    const Color col = rack_ui_cable_color(d->color >= 0 ? d->color : r->edit.colors.next);
+    // Valid jacks light up.
+    const float pulse = 0.55f + 0.45f * sinf((float)now * 8.0f);
+    for (int i = 0; i < g->n_nodes; ++i) {
+        const FwNode* n = g->node[i];
+        if (n->state != FW_NODE_LIVE) continue;
+        const FwPanelLayout* p = rk_panel(n->type);
+        for (int k = 0; k < p->n; ++k) {
+            const FwPanelWidget* w = &p->w[k];
+            if (w->kind != FW_W_IN && w->kind != FW_W_OUT) continue;
+            if (!rk_cable_valid_target(&r->edit, n->id, w->kind == FW_W_OUT, w->index)) continue;
+            const Vector2 c = v2(rk_to_screen(&r->view, rk_widget_world(n, w)));
+            if (!CheckCollisionPointRec(c, (Rectangle){r->view.screen.x, r->view.screen.y, r->view.screen.w, r->view.screen.h}))
+                continue;
+            const bool on = is_hover(r, n->id, k);
+            fd_ring(c, (FW_JACK_R + 2) * z, (FW_JACK_R + (on ? 6.0f : 4.0f)) * z, 0, 360,
+                    Fade(col, on ? 1.0f : 0.5f + 0.4f * pulse));
+        }
+    }
+    Vector2 a;
+    if (!jack_screen(r, d->anchor_id, d->anchor_out, d->anchor_port, &a)) return;
+    Vector2 b = r->mouse, c1, c2;
+    if (d->anchor_out)
+        cable_ctrl(r, a, b, &c1, &c2);
+    else
+        cable_ctrl(r, b, a, &c2, &c1);
+    fd_bezier(a, c1, c2, b, fmaxf(2.0f, 4.2f * z), col);
+    fd_circle(a, 4.6f * z, col);
+    fd_circle(b, 5.2f * z, col);
+}
+
+// ---------------------------------------------------------------- drawing
+
+void rack_ui_draw(RackUi* r) {
+    FwGraph* g = &r->engine->graph;
+    const RkRect area = r->view.screen;
+    const double now = GetTime();
+    const bool zoom_changed = r->cache_zoom != r->view.zoom;
+    r->cache_zoom = r->view.zoom;
+    // Render the textures that need it first (each is a render-target switch).
+    for (int i = 0; i < g->n_nodes; ++i) {
+        const FwNode* n = g->node[i];
+        if (n->state != FW_NODE_LIVE) continue;
+        const RkRect wr = rk_node_rect(n);
+        const RkVec a = rk_to_screen(&r->view, (RkVec){wr.x, wr.y});
+        const RkRect sr = {a.x, a.y, wr.w * r->view.zoom, wr.h * r->view.zoom};
+        if (sr.x > area.x + area.w || sr.y > area.y + area.h || sr.x + sr.w < area.x || sr.y + sr.h < area.y) continue;
+        cache_for(r, n);
+    }
+    render_cable_layer(r);
+    BeginScissorMode((int)area.x, (int)area.y, (int)area.w, (int)area.h);
+    DrawRectangle((int)area.x, (int)area.y, (int)area.w, (int)area.h, (Color){15, 17, 16, 255});
+    // Rails: one band per row.
+    const float row_h = FW_PANEL_H * r->view.zoom;
+    const RkVec top = rk_to_world(&r->view, (RkVec){area.x, area.y});
+    const int first_row = (int)floorf(top.y / FW_PANEL_H);
+    for (int row = first_row < 0 ? 0 : first_row; row <= first_row + (int)(area.h / row_h) + 1; ++row) {
+        const RkVec s = rk_to_screen(&r->view, (RkVec){0, row * FW_PANEL_H});
+        DrawRectangle((int)area.x, (int)s.y, (int)area.w, (int)row_h, row % 2 ? (Color){19, 21, 20, 255} : (Color){17, 19, 18, 255});
+        DrawRectangle((int)area.x, (int)s.y, (int)area.w, (int)fmaxf(1, 3 * r->view.zoom), (Color){30, 33, 31, 255});
+        DrawRectangle((int)area.x, (int)(s.y + row_h - fmaxf(1, 3 * r->view.zoom)), (int)area.w, (int)fmaxf(1, 3 * r->view.zoom),
+                      (Color){30, 33, 31, 255});
+    }
+    // Panels: cached art, then the moving parts.
+    for (int i = 0; i < r->n_cache; ++i) {
+        RackCache* c = &r->cache[i];
+        if (!c->seen) continue;
+        const FwNode* n = c->node;
+        const RkRect wr = rk_node_rect(n);
+        const RkVec a = rk_to_screen(&r->view, (RkVec){wr.x, wr.y});
+        DrawTexturePro(c->rt.texture, (Rectangle){0, 0, (float)c->w, -(float)c->h},
+                       (Rectangle){a.x, a.y, wr.w * r->view.zoom, wr.h * r->view.zoom}, (Vector2){0, 0}, 0, WHITE);
+    }
+    for (int i = 0; i < r->n_cache; ++i) {
+        const RackCache* c = &r->cache[i];
+        if (!c->seen) continue;
+        const FwNode* n = c->node;
+        const FwPanelLayout* p = rk_panel(n->type);
+        for (int k = 0; k < p->n; ++k) {
+            const FwPanelWidget* w = &p->w[k];
+            const Vector2 ctr = v2(rk_to_screen(&r->view, rk_widget_world(n, w)));
+            switch (w->kind) {
+            case FW_W_KNOB:
+            case FW_W_KNOB_SMALL: draw_knob(r, n, w, k, ctr); break;
+            case FW_W_SWITCH: draw_switch(r, n, w, k, ctr); break;
+            case FW_W_LIGHT: draw_light(r, n, w, k, ctr, now); break;
+            case FW_W_METER: draw_meter(r, n, w, now); break;
+            case FW_W_PAD: draw_pad(r, n, w, k, now); break;
+            case FW_W_IN:
+            case FW_W_OUT:
+                if (is_hover(r, n->id, k) && r->mode != RACK_CABLE)
+                    fd_ring(ctr, (FW_JACK_R + 1) * r->view.zoom, (FW_JACK_R + 3) * r->view.zoom, 0, 360, UI_TEXT_DIM);
+                break;
+            default: break;
+            }
+        }
+        if (n->id == r->selected) {
+            const RkRect wr = rk_node_rect(n);
+            const RkVec a = rk_to_screen(&r->view, (RkVec){wr.x, wr.y});
+            DrawRectangleLinesEx((Rectangle){a.x, a.y, wr.w * r->view.zoom, wr.h * r->view.zoom}, 2.0f, UI_FERN);
+        }
+    }
+    draw_cable_layer(r);
+    draw_drag(r, now);
+    EndScissorMode();
+    cache_prune(r, zoom_changed);
+}
+
+// ---------------------------------------------------------------- popups
+
+static int menu_hit(const RackUi* r, Rectangle* rect) {
+    *rect = (Rectangle){r->menu_pos.x, r->menu_pos.y, MENU_W, 22 + 3 * MENU_ITEM_H + 4};
+    if (rect->x + rect->width > GetScreenWidth()) rect->x = GetScreenWidth() - rect->width - 4;
+    if (rect->y + rect->height > GetScreenHeight()) rect->y = GetScreenHeight() - rect->height - 4;
+    for (int i = 0; i < 3; ++i)
+        if (CheckCollisionPointRec(r->mouse, (Rectangle){rect->x, rect->y + 22 + i * MENU_ITEM_H, rect->width, MENU_ITEM_H}))
+            return i;
+    return -1;
+}
+
+static Rectangle browser_rect(const RackUi* r, int rows) {
+    Rectangle b = {r->browser_pos.x, r->browser_pos.y, BROWSER_W, 64 + rows * BROWSER_ROW_H};
+    if (b.x + b.width > GetScreenWidth() - 4) b.x = GetScreenWidth() - 4 - b.width;
+    if (b.y + b.height > GetScreenHeight() - 4) b.y = GetScreenHeight() - 4 - b.height;
+    if (b.y < 4) b.y = 4;
+    return b;
+}
+
+// Browser rows: results, with category headers when the query is empty.
+typedef struct {
+    int result; // -1 = header
+    FwCategory cat;
+} BrowserRow;
+
+static int browser_rows(const RackUi* r, BrowserRow* rows) {
+    int n = 0;
+    const bool grouped = r->query[0] == '\0';
+    for (int i = 0; i < r->n_results; ++i) {
+        if (grouped && (i == 0 || r->results[i]->category != r->results[i - 1]->category))
+            rows[n++] = (BrowserRow){-1, r->results[i]->category};
+        rows[n++] = (BrowserRow){i, r->results[i]->category};
+    }
+    return n;
+}
+
+void rack_ui_set_query(RackUi* r, const char* q) {
+    snprintf(r->query, sizeof r->query, "%s", q);
+    r->n_results = rk_browser_search(r->query, r->results, RACK_BROWSER_MAX);
+    if (r->browser_sel >= r->n_results) r->browser_sel = r->n_results ? r->n_results - 1 : 0;
+}
+
+void rack_ui_open_browser(RackUi* r, Vector2 at) {
+    r->browser_open = true;
+    r->browser_pos = at;
+    r->browser_world = rk_to_world(&r->view, rk(at));
+    r->browser_sel = 0;
+    rack_ui_set_query(r, "");
+    r->menu_open = false;
+}
+
+static void browser_add(RackUi* r, const FwModuleType* t) {
+    const int x = (int)floorf(fmaxf(0.0f, r->browser_world.x) / FW_HP_PX);
+    const int row = (int)floorf(fmaxf(0.0f, r->browser_world.y) / FW_PANEL_H);
+    const int id = rk_edit_add(&r->edit, t->name, x, row);
+    r->browser_open = false;
+    if (id > 0) {
+        r->selected = id;
+        set_status(r, TextFormat("Added %s  (Ctrl+Z to undo)", t->name));
+    }
+}
+
+static void browser_input(RackUi* r) {
+    for (int c = GetCharPressed(); c; c = GetCharPressed()) {
+        const size_t len = strlen(r->query);
+        if (c >= 32 && c < 127 && len + 1 < sizeof r->query) {
+            char q[sizeof r->query];
+            snprintf(q, sizeof q, "%s%c", r->query, (char)c);
+            rack_ui_set_query(r, q);
+            r->browser_sel = 0;
+        }
+    }
+    if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) && r->query[0]) {
+        char q[sizeof r->query];
+        snprintf(q, sizeof q, "%s", r->query);
+        q[strlen(q) - 1] = '\0';
+        rack_ui_set_query(r, q);
+    }
+    if (IsKeyPressed(KEY_DOWN) || IsKeyPressedRepeat(KEY_DOWN)) r->browser_sel = (r->browser_sel + 1) % (r->n_results ? r->n_results : 1);
+    if (IsKeyPressed(KEY_UP) || IsKeyPressedRepeat(KEY_UP))
+        r->browser_sel = (r->browser_sel + (r->n_results ? r->n_results : 1) - 1) % (r->n_results ? r->n_results : 1);
+    if (IsKeyPressed(KEY_ESCAPE)) {
+        r->browser_open = false;
+        return;
+    }
+    if (IsKeyPressed(KEY_ENTER) && r->n_results) {
+        browser_add(r, r->results[r->browser_sel]);
+        return;
+    }
+    BrowserRow rows[2 * RACK_BROWSER_MAX];
+    const int n = browser_rows(r, rows);
+    const Rectangle b = browser_rect(r, n);
+    const bool click = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    if ((click || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) && !CheckCollisionPointRec(r->mouse, b)) {
+        r->browser_open = false;
+        return;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (rows[i].result < 0) continue;
+        const Rectangle row = {b.x + 6, b.y + 56 + i * BROWSER_ROW_H, b.width - 12, BROWSER_ROW_H};
+        if (!CheckCollisionPointRec(r->mouse, row)) continue;
+        if (r->mouse.x != r->last_mouse.x || r->mouse.y != r->last_mouse.y) r->browser_sel = rows[i].result;
+        if (click) {
+            browser_add(r, r->results[rows[i].result]);
+            return;
+        }
+    }
+}
+
+void rack_ui_draw_popups(RackUi* r) {
+    if (r->menu_open) {
+        Rectangle m;
+        const int over = menu_hit(r, &m);
+        const FwNode* n = fw_graph_node(&r->engine->graph, r->menu_id);
+        DrawRectangleRec((Rectangle){m.x + 3, m.y + 3, m.width, m.height}, Fade(BLACK, 0.4f));
+        DrawRectangleRec(m, (Color){40, 44, 42, 255});
+        DrawRectangleLinesEx(m, 1.0f, UI_PANEL_EDGE);
+        DrawText(n ? TextFormat("%s  (%s)", n->label, n->type->name) : "", (int)m.x + 8, (int)m.y + 6, 10, UI_TEXT_DIM);
+        const char* items[3] = {"Reset knobs", "Duplicate", "Delete"};
+        const char* keys[3] = {"", "Ctrl+D", "Del"};
+        for (int i = 0; i < 3; ++i) {
+            const Rectangle it = {m.x, m.y + 22 + i * MENU_ITEM_H, m.width, MENU_ITEM_H};
+            if (i == over) DrawRectangleRec(it, (Color){60, 66, 92, 255});
+            DrawText(items[i], (int)it.x + 10, (int)it.y + 5, 10, i == 2 ? UI_REC : UI_TEXT);
+            DrawText(keys[i], (int)(it.x + it.width - 10 - MeasureText(keys[i], 10)), (int)it.y + 5, 10, UI_TEXT_DIM);
+        }
+    }
+    if (r->browser_open) {
+        BrowserRow rows[2 * RACK_BROWSER_MAX];
+        const int n = browser_rows(r, rows);
+        const Rectangle b = browser_rect(r, n);
+        DrawRectangleRec((Rectangle){b.x + 4, b.y + 4, b.width, b.height}, Fade(BLACK, 0.45f));
+        DrawRectangleRec(b, (Color){34, 38, 36, 255});
+        DrawRectangleLinesEx(b, 1.0f, UI_PANEL_EDGE);
+        DrawText("ADD MODULE", (int)b.x + 10, (int)b.y + 8, 10, UI_TEXT);
+        DrawText("type to search, Enter to add, Esc to close", (int)b.x + 90, (int)b.y + 8, 10, UI_TEXT_DIM);
+        const Rectangle field = {b.x + 8, b.y + 24, b.width - 16, 24};
+        DrawRectangleRec(field, (Color){20, 23, 21, 255});
+        DrawRectangleLinesEx(field, 1.0f, UI_FERN);
+        DrawText(TextFormat("%s%s", r->query, fmod(GetTime(), 1.0) < 0.5 ? "|" : ""), (int)field.x + 8, (int)field.y + 7,
+                 10, UI_TEXT);
+        if (n == 0) DrawText("no module matches", (int)b.x + 14, (int)b.y + 62, 10, UI_TEXT_DIM);
+        for (int i = 0; i < n; ++i) {
+            const Rectangle row = {b.x + 6, b.y + 56 + i * BROWSER_ROW_H, b.width - 12, BROWSER_ROW_H};
+            if (rows[i].result < 0) {
+                DrawText(rk_category_name(rows[i].cat), (int)row.x + 4, (int)row.y + 8, 10, UI_TEXT_DIM);
+                continue;
+            }
+            const FwModuleType* t = r->results[rows[i].result];
+            if (rows[i].result == r->browser_sel) DrawRectangleRec(row, (Color){52, 58, 80, 255});
+            DrawRectangle((int)row.x + 4, (int)row.y + 5, 3, 12, hex(t->color));
+            DrawText(t->name, (int)row.x + 12, (int)row.y + 6, 10, UI_TEXT);
+            DrawText(TextFormat("%d HP", rk_panel(t)->hp), (int)row.x + 84, (int)row.y + 6, 10, UI_TEXT_DIM);
+            char blurb[48];
+            snprintf(blurb, sizeof blurb, "%.40s", t->blurb);
+            DrawText(blurb, (int)row.x + 124, (int)row.y + 6, 10, UI_TEXT_DIM);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- editing helpers
+
+void rack_ui_undo(RackUi* r) {
+    const char* what = NULL;
+    if (r->mode == RACK_CABLE) r->mode = RACK_IDLE;
+    if (rk_edit_undo(&r->edit, &what) == 0)
+        set_status(r, TextFormat("Undo: %s", what));
+    else
+        set_status(r, "Nothing to undo");
+    if (r->selected && !fw_graph_node(&r->engine->graph, r->selected)) r->selected = 0;
+}
+
+void rack_ui_redo(RackUi* r) {
+    const char* what = NULL;
+    if (r->mode == RACK_CABLE) r->mode = RACK_IDLE;
+    if (rk_edit_redo(&r->edit, &what) == 0)
+        set_status(r, TextFormat("Redo: %s", what));
+    else
+        set_status(r, "Nothing to redo");
+    if (r->selected && !fw_graph_node(&r->engine->graph, r->selected)) r->selected = 0;
+}
+
+static void delete_module(RackUi* r, int id) {
+    const FwNode* n = fw_graph_node(&r->engine->graph, id);
+    if (!n) return;
+    set_status(r, TextFormat("Deleted %s  (Ctrl+Z to undo)", n->label));
+    rk_edit_delete(&r->edit, id);
+    if (r->selected == id) r->selected = 0;
+}
+
+static void duplicate_module(RackUi* r, int id) {
+    const int nid = rk_edit_duplicate(&r->edit, id);
+    if (nid > 0) {
+        r->selected = nid;
+        set_status(r, "Duplicated  (Ctrl+Z to undo)");
+    }
+}
+
+static void end_wheel_group(RackUi* r) {
+    if (r->wheel_id) rk_edit_param_end(&r->edit);
+    r->wheel_id = 0;
+}
+
+static void hover_info(RackUi* r) {
+    const FwGraph* g = &r->engine->graph;
+    r->hover_text[0] = '\0';
+    const FwNode* n = r->hover.node ? fw_graph_node(g, r->hover.node) : NULL;
+    if (n && (r->hover.kind == RK_HIT_KNOB || r->hover.kind == RK_HIT_SWITCH)) {
+        const FwParam* p = &n->m->params[r->hover.param];
+        char buf[32];
+        fw_param_format(p->desc, fw_param_target_value(p), buf, sizeof buf);
+        snprintf(r->hover_text, sizeof r->hover_text, "%s / %s: %s   (drag, Shift = fine, wheel, double-click = default, right-click = MIDI learn)",
+                 n->label, p->desc->name, buf);
+    } else if (n && r->hover.kind == RK_HIT_JACK) {
+        const char* name = r->hover.is_out ? n->m->cls->outputs[r->hover.port].name : n->m->cls->inputs[r->hover.port].name;
+        const FwCable* c = r->hover.is_out ? NULL : fw_graph_cable_into(g, n->id, r->hover.port);
+        const FwNode* s = c ? fw_graph_node(g, c->src_id) : NULL;
+        if (s)
+            snprintf(r->hover_text, sizeof r->hover_text, "%s %s (input) <- %s %s   (drag to move the cable, Ctrl+drag for another)",
+                     n->label, name, s->label, s->m->cls->outputs[c->src_port].name);
+        else
+            snprintf(r->hover_text, sizeof r->hover_text, "%s %s (%s)   (drag to patch%s)", n->label, name,
+                     r->hover.is_out ? "output" : "input", r->hover.is_out ? "; Ctrl+drag adds another cable" : "");
+    } else if (n && r->hover.kind == RK_HIT_PAD) {
+        snprintf(r->hover_text, sizeof r->hover_text, "%s: click to hit (higher = harder)", n->label);
+    } else if (n) {
+        snprintf(r->hover_text, sizeof r->hover_text, "%s (%s, %d HP): %s   (drag to move, right-click for the menu)", n->label,
+                 n->type->name, rk_panel(n->type)->hp, n->type->blurb);
+    } else if (r->hover_cable >= 0 && r->hover_cable < g->n_cables) {
+        const FwCable* c = &g->cable[r->hover_cable];
+        const FwNode* s = fw_graph_node(g, c->src_id);
+        const FwNode* d = fw_graph_node(g, c->dst_id);
+        if (s && d)
+            snprintf(r->hover_text, sizeof r->hover_text, "cable %s %s -> %s %s", s->label, s->m->cls->outputs[c->src_port].name,
+                     d->label, d->m->cls->inputs[c->dst_port].name);
+    }
+}
+
+// ---------------------------------------------------------------- input
+
+static void clamp_view(RackUi* r) {
+    const RkRect b = rk_patch_bounds(&r->engine->graph);
+    const float z = r->view.zoom;
+    const float min_x = -r->view.screen.w * 0.6f / z, min_y = -r->view.screen.h * 0.6f / z;
+    const float max_x = fmaxf(0.0f, b.x + b.w - r->view.screen.w * 0.4f / z);
+    const float max_y = fmaxf(0.0f, b.y + b.h - r->view.screen.h * 0.4f / z);
+    r->view.x = fminf(fmaxf(r->view.x, min_x), max_x);
+    r->view.y = fminf(fmaxf(r->view.y, min_y), max_y);
+}
+
+static void zoom_by(RackUi* r, Vector2 at, float factor) {
+    rk_view_zoom_at(&r->view, rk(at), r->view.zoom * factor);
+    clamp_view(r);
+}
+
+static void pad_down(RackUi* r, const FwNode* n) {
+    int ch, note;
+    if (!rk_pad_note(&r->engine->graph, n->id, &ch, &note)) {
+        ch = midi_ui_kick_channel(r->midi);
+        note = midi_ui_kick_note(r->midi);
+    }
+    const FwPanelLayout* p = rk_panel(n->type);
+    const FwPanelWidget* w = &p->w[r->hover.widget];
+    const RkVec wp = rk_to_world(&r->view, rk(r->mouse));
+    const float rel = (wp.y - (rk_node_rect(n).y + w->y)) / w->h; // 0 top .. 1 bottom
+    const int vel = (int)lroundf(127.0f * (1.0f - 0.7f * fminf(fmaxf(rel, 0.0f), 1.0f)));
+    fw_engine_send(r->engine, FW_MIDI_SRC_UI, fw_midi_note_on(ch, note, vel < 1 ? 1 : vel));
+    r->pad_channel = ch, r->pad_note = note;
+    r->knob_id = n->id;
+    r->mode = RACK_PAD;
+}
+
+void rack_ui_update(RackUi* r, bool blocked, bool typing) {
+    FwGraph* g = &r->engine->graph;
+    r->last_mouse = r->mouse;
+    r->mouse = r->use_fake_mouse ? r->fake_mouse : GetMousePosition();
+    const Rectangle area = {r->view.screen.x, r->view.screen.y, r->view.screen.w, r->view.screen.h};
+    const bool in_rack = CheckCollisionPointRec(r->mouse, area);
+    const double now = GetTime();
+    r->hover = in_rack ? rk_hit(g, &r->view, rk(r->mouse)) : (RkHit){RK_HIT_NONE, 0, -1, 0, 0, 0};
+    r->hover_cable = in_rack && r->mode == RACK_IDLE && r->hover.kind == RK_HIT_NONE ? find_hover_cable(r) : -1;
+    if (r->selected && !fw_graph_node(g, r->selected)) r->selected = 0;
+    if (r->wheel_id && now - r->wheel_time > WHEEL_GROUP_S) end_wheel_group(r);
+
+    // Popups own the input while open.
+    if (r->browser_open) {
+        browser_input(r);
+        return;
+    }
+    if (r->menu_open) {
+        Rectangle m;
+        const int item = menu_hit(r, &m);
+        if (IsKeyPressed(KEY_ESCAPE)) r->menu_open = false;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && fw_graph_node(g, r->menu_id)) {
+                if (item == 0) {
+                    rk_edit_reset(&r->edit, r->menu_id);
+                    set_status(r, "Knobs reset  (Ctrl+Z to undo)");
+                }
+                if (item == 1) duplicate_module(r, r->menu_id);
+                if (item == 2) delete_module(r, r->menu_id);
+            }
+            r->menu_open = false;
+        }
+        return;
+    }
+
+    // Drags in progress (they finish even if a popup opened meanwhile).
+    const bool left_down = r->use_fake_mouse ? r->fake_left : IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+    const bool mid_down = IsMouseButtonDown(MOUSE_BUTTON_MIDDLE);
+    switch (r->mode) {
+    case RACK_PAN:
+        rk_view_pan(&r->view, r->mouse.x - r->last_mouse.x, r->mouse.y - r->last_mouse.y);
+        clamp_view(r);
+        if (!left_down && !mid_down) r->mode = RACK_IDLE;
+        return;
+    case RACK_MOVE: {
+        const RkVec w = rk_to_world(&r->view, rk(r->mouse));
+        int x, row;
+        rk_snap_slot((RkVec){w.x - r->grab.x, w.y - r->grab.y}, &x, &row);
+        const FwNode* n = fw_graph_node(g, r->edit.moving);
+        if (n && ((int)n->x != x || (int)n->y != row)) rk_edit_move_to(&r->edit, x, row);
+        if (!left_down) {
+            rk_edit_move_end(&r->edit);
+            r->mode = RACK_IDLE;
+        }
+        return;
+    }
+    case RACK_KNOB: {
+        FwNode* n = fw_graph_node(g, r->knob_id);
+        if (n) {
+            FwParam* p = &n->m->params[r->knob_param];
+            const float delta = (r->last_mouse.y - r->mouse.y) / DRAG_PIXELS_FULL * (shift_down() ? 0.1f : 1.0f);
+            if (delta != 0.0f) fw_param_set_norm(p, fminf(1.0f, fmaxf(0.0f, fw_param_get_norm(p) + delta)));
+        }
+        if (!left_down || !n) {
+            rk_edit_param_end(&r->edit);
+            r->mode = RACK_IDLE;
+        }
+        return;
+    }
+    case RACK_CABLE:
+        if (!left_down) {
+            const bool on_jack = r->hover.kind == RK_HIT_JACK;
+            const int ok = rk_cable_end(&r->edit, on_jack, r->hover.node, r->hover.is_out, r->hover.port);
+            if (!ok && r->edit.drag.picked) set_status(r, "Cable removed  (Ctrl+Z to undo)");
+            r->mode = RACK_IDLE;
+        } else if (IsKeyPressed(KEY_ESCAPE)) {
+            rk_cable_cancel(&r->edit);
+            r->mode = RACK_IDLE;
+        }
+        return;
+    case RACK_PAD:
+        if (!left_down) {
+            fw_engine_send(r->engine, FW_MIDI_SRC_UI, fw_midi_note_off(r->pad_channel, r->pad_note));
+            r->mode = RACK_IDLE;
+        }
+        return;
+    case RACK_IDLE: break;
+    }
+
+    if (!typing && !blocked) {
+        // Keyboard: editing uses Ctrl or keys that aren't note keys.
+        const bool ctrl = ctrl_down();
+        if (ctrl && IsKeyPressed(KEY_Z)) shift_down() ? rack_ui_redo(r) : rack_ui_undo(r);
+        if (ctrl && IsKeyPressed(KEY_Y)) rack_ui_redo(r);
+        if (ctrl && IsKeyPressed(KEY_D) && r->selected) duplicate_module(r, r->selected);
+        if ((IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE)) && r->selected) delete_module(r, r->selected);
+        if (ctrl && IsKeyPressed(KEY_ZERO)) rack_ui_fit(r);
+        const Vector2 centre = {area.x + area.width / 2, area.y + area.height / 2};
+        if (ctrl && (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD))) zoom_by(r, centre, ZOOM_STEP);
+        if (ctrl && (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT))) zoom_by(r, centre, 1.0f / ZOOM_STEP);
+        if (IsKeyPressed(KEY_ESCAPE)) r->selected = 0;
+    }
+    if (blocked || !in_rack) {
+        hover_info(r);
+        return;
+    }
+
+    // Wheel: Ctrl = zoom at the mouse; over a knob = turn it; else scroll.
+    const float wheel = GetMouseWheelMove();
+    if (wheel != 0.0f) {
+        if (ctrl_down()) {
+            zoom_by(r, r->mouse, powf(ZOOM_STEP, wheel));
+        } else if (r->hover.kind == RK_HIT_KNOB) {
+            FwNode* n = fw_graph_node(g, r->hover.node);
+            FwParam* p = &n->m->params[r->hover.param];
+            if (r->wheel_id != n->id || r->wheel_param != r->hover.param) {
+                end_wheel_group(r);
+                rk_edit_param_begin(&r->edit, n->id, r->hover.param);
+                r->wheel_id = n->id;
+                r->wheel_param = r->hover.param;
+            }
+            r->wheel_time = now;
+            float step = shift_down() ? 0.004f : 0.025f;
+            if (p->desc->curve == FW_CURVE_STEP) step = 1.0f / (p->desc->max - p->desc->min);
+            fw_param_set_norm(p, fminf(1.0f, fmaxf(0.0f, fw_param_get_norm(p) + wheel * step)));
+        } else if (shift_down()) {
+            rk_view_pan(&r->view, wheel * 80.0f, 0);
+            clamp_view(r);
+        } else {
+            rk_view_pan(&r->view, 0, wheel * 80.0f);
+            clamp_view(r);
+        }
+    }
+
+    const bool lpress = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    const bool double_click = lpress && now - r->last_click_time < DOUBLE_CLICK_S &&
+                              fabsf(r->mouse.x - r->last_click_pos.x) < 4 && fabsf(r->mouse.y - r->last_click_pos.y) < 4;
+    if (lpress) r->last_click_time = double_click ? 0 : now, r->last_click_pos = r->mouse;
+
+    if (IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE) || (lpress && IsKeyDown(KEY_SPACE))) {
+        r->mode = RACK_PAN;
+    } else if (lpress) {
+        FwNode* n = fw_graph_node(g, r->hover.node);
+        end_wheel_group(r);
+        switch (r->hover.kind) {
+        case RK_HIT_JACK:
+            if (rk_cable_begin(&r->edit, n->id, r->hover.is_out, r->hover.port, ctrl_down())) r->mode = RACK_CABLE;
+            break;
+        case RK_HIT_KNOB:
+            if (double_click) {
+                const FwParamDesc* d = n->m->params[r->hover.param].desc;
+                rk_edit_param_set(&r->edit, n->id, r->hover.param, fw_param_unmap(d, d->def));
+            } else {
+                rk_edit_param_begin(&r->edit, n->id, r->hover.param);
+                r->knob_id = n->id;
+                r->knob_param = r->hover.param;
+                r->mode = RACK_KNOB;
+            }
+            break;
+        case RK_HIT_SWITCH: {
+            const bool on = fw_param_get_norm(&n->m->params[r->hover.param]) > 0.5f;
+            rk_edit_param_set(&r->edit, n->id, r->hover.param, on ? 0.0f : 1.0f);
+            break;
+        }
+        case RK_HIT_PAD: pad_down(r, n); break;
+        case RK_HIT_PANEL: {
+            r->selected = n->id;
+            const RkVec w = rk_to_world(&r->view, rk(r->mouse));
+            r->grab = (RkVec){w.x - n->x * FW_HP_PX, w.y - n->y * FW_PANEL_H};
+            rk_edit_move_begin(&r->edit, n->id);
+            r->mode = RACK_MOVE;
+            break;
+        }
+        case RK_HIT_NONE:
+            r->selected = 0;
+            if (double_click) rack_ui_open_browser(r, r->mouse);
+            break;
+        }
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+        FwNode* n = fw_graph_node(g, r->hover.node);
+        if (r->hover.kind == RK_HIT_KNOB || r->hover.kind == RK_HIT_SWITCH) {
+            char title[64];
+            snprintf(title, sizeof title, "%.30s / %.24s", n->label, n->m->params[r->hover.param].desc->name);
+            midi_ui_open_menu(r->midi, n->id, r->hover.param, &n->m->params[r->hover.param], title, r->mouse);
+        } else if (n) {
+            r->selected = n->id;
+            r->menu_open = true;
+            r->menu_id = n->id;
+            r->menu_pos = r->mouse;
+        } else {
+            rack_ui_open_browser(r, r->mouse);
+        }
+    }
+    hover_info(r);
+}

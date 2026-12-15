@@ -1,23 +1,23 @@
-fernwire-patch 1
+fernwire-patch 2
 # Fernwire patch. Plain text: edit freely ('#' = comment).
-# module <id> <TYPE> <x> <y> "<label>" [seed=<hex>]
+# module <id> <TYPE> <x> <y> "<label>" [seed=<hex>]   (x = HP column, y = rack row)
 # param <id> "<PARAM>" <value>
 # cable <from id> <output> <to id> <input>
 # map <channel> <cc> <id> "<PARAM>"   (MIDI learn)
 
-module 1 MIDI-CV 20 72 "KEYBOARD"
-module 2 VCO 276 72 "VCO" seed=0xF3A11
-module 3 NOISE 532 72 "NOISE" seed=0x5EED
-module 4 MIXER 640 72 "MIXER"
-module 5 ADSR 20 286 "FILTER ENV"
-module 6 ADSR 606 286 "AMP ENV"
-module 7 VCF 896 72 "VCF"
-module 8 VCA 350 286 "VCA"
-module 9 CLOCK 1118 286 "CLOCK"
-module 10 MIDI-TRIG 676 420 "KICK NOTE"
-module 11 KICK 20 420 "KICK" seed=0xB00D
-module 12 MIX 936 286 "MIX"
-module 13 OUTPUT 1434 72 "OUTPUT"
+module 1 MIDI-CV 0 0 "KEYBOARD"
+module 2 VCO 8 0 "VCO" seed=0xF3A11
+module 3 NOISE 18 0 "NOISE" seed=0x5EED
+module 4 MIXER 22 0 "MIXER"
+module 5 ADSR 40 0 "FILTER ENV"
+module 6 ADSR 48 0 "AMP ENV"
+module 7 VCF 30 0 "VCF"
+module 8 VCA 56 0 "VCA"
+module 9 CLOCK 0 1 "CLOCK"
+module 10 MIDI-TRIG 6 1 "KICK NOTE"
+module 11 KICK 12 1 "KICK" seed=0xB00D
+module 12 MIX 32 1 "MIX"
+module 13 OUTPUT 38 1 "OUTPUT"
 
 # KEYBOARD
 param 1 "OCTAVE" 0

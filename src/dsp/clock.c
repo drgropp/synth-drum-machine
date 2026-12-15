@@ -67,7 +67,10 @@ static void fire(FwClock* c) {
     c->accent = c->beat == 0 ? FW_CLOCK_ACCENT_DOWNBEAT : FW_CLOCK_ACCENT_BEAT;
     c->trig_remaining = (int)(TRIG_MS * 0.001f * c->m.sample_rate);
     c->beat = (c->beat + 1) & 3;
+    atomic_fetch_add_explicit(&c->beats, 1u, memory_order_relaxed);
 }
+
+unsigned fw_clock_beats(const FwClock* c) { return atomic_load_explicit(&((FwClock*)c)->beats, memory_order_relaxed); }
 
 static void ext_take_over(FwClock* c) {
     if (!c->ext_active) {

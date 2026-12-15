@@ -60,7 +60,7 @@ void test_patch_default_file(void) {
     tu_engine_empty(&g_pb, 48000);
     FwPatchLoadInfo info;
     CHECK(fw_patch_load_file(&g_pb, FW_PATCH_DEFAULT_FILE, &info) == 0);
-    CHECK(info.version == 1 && info.skipped == 0 && info.modules == 13 && info.cables == 23);
+    CHECK(info.version == 2 && info.skipped == 0 && info.modules == 13 && info.cables == 23);
     char *a = saved(&g_pa), *b = saved(&g_pb);
     CHECK(a && b && strcmp(a, b) == 0);
     CHECK(same_patch(&g_pa, &g_pb));

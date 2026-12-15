@@ -49,6 +49,7 @@ static void trig_process(FwModule* m, int n) {
     const float* in_acc = m->in[FW_MTRIG_IN_ACCENT];
     float* o_trig = m->out[FW_MTRIG_OUT_TRIG];
     float* o_acc = m->out[FW_MTRIG_OUT_ACCENT];
+    unsigned edges = 0;
     for (int s = 0; s < n; ++s) {
         if (t->gap) {
             t->gap = 0;
@@ -62,8 +63,14 @@ static void trig_process(FwModule* m, int n) {
             o_trig[s] = in_trig[s];
             o_acc[s] = in_acc[s];
         }
+        edges += o_trig[s] > FW_GATE_ON_THRESH && t->last_out <= FW_GATE_ON_THRESH;
         t->last_out = o_trig[s];
     }
+    if (edges) atomic_fetch_add_explicit(&t->hits, edges, memory_order_relaxed);
+}
+
+unsigned fw_midi_trig_hits(const FwMidiTrig* t) {
+    return atomic_load_explicit(&((FwMidiTrig*)t)->hits, memory_order_relaxed);
 }
 
 const FwModuleClass fw_midi_trig_class = {

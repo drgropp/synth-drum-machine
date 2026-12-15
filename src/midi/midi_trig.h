@@ -12,6 +12,8 @@
 // that hit. A hit that lands while the thru trigger is already high first
 // drops the output low for one sample, so no hit is ever swallowed.
 
+#include <stdatomic.h>
+
 #include "dsp/module.h"
 
 struct FwMidiMsg;
@@ -26,11 +28,13 @@ typedef struct {
     int gap;       // emit one low sample before the pulse
     float accent;  // velocity of the current hit, volts
     float last_out;
+    atomic_uint hits; // rising edges of the trig output (UI light)
 } FwMidiTrig;
 
 extern const FwModuleClass fw_midi_trig_class;
 
 void fw_midi_trig_init(FwMidiTrig* t, const char* label, float sample_rate);
 int fw_midi_trig_midi(FwModule* m, const struct FwMidiMsg* msg);
+unsigned fw_midi_trig_hits(const FwMidiTrig* t); // any thread
 
 #endif

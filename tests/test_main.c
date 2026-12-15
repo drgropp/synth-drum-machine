@@ -75,7 +75,16 @@ int g_failures = 0;
     X(test_patch_malformed)              \
     X(test_patch_load_while_playing)     \
     X(test_graph_live_threads)           \
-    X(test_graph_cpu)
+    X(test_graph_cpu)                 \
+    X(test_panel_layouts)             \
+    X(test_rack_hit_zoom)             \
+    X(test_rack_layout_no_overlap)    \
+    X(test_rack_cable_drag)           \
+    X(test_rack_undo_sequences)       \
+    X(test_rack_undo_while_playing)   \
+    X(test_rack_browser_search)       \
+    X(test_rack_positions_fwp)        \
+    X(test_rack_pad_note)
 
 #define DECLARE(name) void name(void);
 TESTS(DECLARE)

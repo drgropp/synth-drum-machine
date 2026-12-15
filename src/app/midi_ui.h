@@ -1,9 +1,9 @@
 #ifndef FW_MIDI_UI_H
 #define FW_MIDI_UI_H
-// The MIDI side of the app: device list and connection, quick controls for
-// the patch's MIDI modules (the first MIDI-CV's channel, the first
-// MIDI-TRIG's note and channel, the first CLOCK's MIDI sync), the MIDI
-// monitor, and the MIDI-learn context menu for knobs. The device to
+// The MIDI side of the app: the device picker in the top bar (port list,
+// connect, the MIDI monitor and clock status in its dropdown), and the
+// MIDI-learn context menu for knobs. Channels, kick note and clock source
+// are knobs on the patch's MIDI modules. The device to
 // reconnect is saved to a small text file in the app folder; everything
 // else is part of the patch.
 //
@@ -45,6 +45,12 @@ typedef struct {
     Vector2 menu_pos;
     char menu_title[64];
     char learn_title[64]; // knob being learned, for the status line
+    bool reset_pending;   // "Reset to default" chosen: the app applies it (undo)
+    int reset_id, reset_index;
+
+    // Device picker (top bar button + dropdown).
+    bool picker_open, picker_opened_now;
+    Rectangle picker_anchor;
 } MidiUi;
 
 // Load settings (if persist), list ports, reconnect the saved device.
@@ -57,7 +63,12 @@ void midi_ui_disconnect(MidiUi* m);
 
 // Per frame, before drawing: drain the monitor, save a changed device.
 void midi_ui_update(MidiUi* m);
-void midi_ui_draw_panel(MidiUi* m, Rectangle r);
+// Device picker: the button (draw it in the top bar), its input (call at
+// the start of a frame: true while the dropdown owns the mouse - then block
+// the other widgets) and the dropdown (draw it last, on top).
+void midi_ui_picker_button(MidiUi* m, Rectangle r);
+bool midi_ui_picker_input(MidiUi* m);
+void midi_ui_picker_draw(MidiUi* m);
 
 // Learn menu. Open it for a knob that was right-clicked.
 void midi_ui_open_menu(MidiUi* m, int id, int index, FwParam* p, const char* title, Vector2 pos);
@@ -67,6 +78,8 @@ bool midi_ui_menu_input(MidiUi* m);
 void midi_ui_menu_draw(MidiUi* m);
 // Learn state on a knob: "CC74" badge when mapped, pulsing ring while learning.
 void midi_ui_knob_overlay(MidiUi* m, int id, int index, Vector2 c, float radius);
+// The menu's "Reset to default" was chosen for (id, index): true once.
+bool midi_ui_take_reset(MidiUi* m, int* id, int* index);
 // "MIDI learn: move a controller..." while armed, else NULL.
 const char* midi_ui_learn_status(MidiUi* m);
 

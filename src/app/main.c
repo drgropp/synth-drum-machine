@@ -1,13 +1,10 @@
-// Fernwire app: window, knob panels, computer-keyboard piano, kick pad,
-// MIDI panel, record button, output meter, patch Load / Save / Save As and
-// a debug list of the patch graph. The UI thread only talks to the audio
-// thread through lock-free paths: the engine's plan hand-off (patch
-// edits), param atomics, the MIDI inbox (computer keys, piano and pad send
-// MIDI messages, the same path as a MIDI device), the recorder ring and the
-// meter / kick hit atomics.
-//
-// Milestone 4a: the panels are built from the loaded patch's modules, at
-// the positions saved in the patch. (Jacks, cables and a rack view: 4b.)
+// Fernwire app: the window, the top bar (patch files, record, CPU,
+// latency, MIDI device), the rack (app/rack_ui.c), the on-screen piano
+// strip and the debug list of the patch graph (F12). The UI thread talks to
+// the audio thread only through lock-free paths: the engine's plan
+// hand-off (patch edits), param atomics, the MIDI inbox (computer keys,
+// piano and pad send MIDI messages, the same path as a MIDI device), the
+// recorder ring and the meter / light atomics.
 
 #include <math.h>
 #include <stdint.h>
@@ -15,11 +12,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "app/fastdraw.h"
 #include "app/midi_ui.h"
+#include "app/rack_ui.h"
 #include "app/ui.h"
 #include "dsp/clock.h"
 #include "dsp/kick.h"
-#include "dsp/output.h"
 #include "engine/alloc.h"
 #include "engine/engine.h"
 #include "engine/patch_file.h"
@@ -27,17 +25,14 @@
 #include "platform/audio_out.h"
 #include "platform/clock.h"
 #include "platform/midi_in.h"
+#include "rack/layout.h"
 #include "raylib.h"
 
 #define WIN_W 1560
 #define WIN_H 800 // fits a 1600x900 screen with the title bar and taskbar
-#define KNOB_R 18.0f
-#define CELL_W 74
-#define CELL_H 80
-#define PAD_W 96
-#define PANEL_HEAD 34
-#define PANEL_GAP 14
-#define MAX_PANELS 64
+#define TOP_H 44
+#define STATUS_H 18
+#define PIANO_H 100
 #define MAX_FILES 64
 #define PERIOD_FRAMES 256 // 5.3 ms at 48 kHz
 #define FW_KB_NOTES 25    // on-screen / computer keyboard: C3..C5
@@ -57,131 +52,52 @@ static const char* k_note_key_names[FW_KB_NOTES] = {
     "Q", "2", "W", "3", "E", "R", "5", "T", "6", "Y", "7", "U", "I",
 };
 
-typedef struct {
-    int id;          // module id (MIDI learn is keyed by it)
-    FwModule* m;
-    Color accent;
-    Rectangle rect;
-    int cols;
-    bool has_pad;    // the kick pad, after the knobs
-    const char* tag; // small text at the right of the header
-} Panel;
-
 typedef enum { MODAL_NONE, MODAL_LOAD, MODAL_SAVE_AS } Modal;
 
 typedef struct {
     UiState ui;
-    Panel panels[MAX_PANELS];
-    int n_panels;
-    unsigned graph_version; // panels built for this graph version
-    float piano_y;
-    Rectangle midi_rect;
+    RackUi rack;
+    MidiUi midi;
+    bool show_piano;
     bool key_down[FW_KB_NOTES]; // held on the computer keyboard
     int mouse_note;             // held with the mouse on the piano, -1 = none
-    int mouse_vel;              // its velocity (from where the key was hit)
+    int mouse_vel;
     bool sounding[FW_KB_NOTES]; // what we've told the engine is held
-    int sent_channel;           // channel those notes went out on
-    float meter[2], hold[2];
-    double hold_time[2];
-    double limit_lamp_until;
+    int sent_channel;
+    int pad_note;               // kick note held with the 1 key, -1 = none
     char status[600];
     bool audio_ok;
-    unsigned kick_hits_seen;
-    float pad_flash;
-    int pad_note;               // kick note held on the pad / 1 key, -1 = none
-    MidiUi midi;
+    float cpu_avg, cpu_peak;
+    double cpu_peak_until;
 
     // Patch file.
     char patch_dir[512];
     char patch_path[600];
-    uint64_t saved_hash; // patch_hash() when last loaded / saved
+    uint64_t saved_hash; // rk_patch_hash() when last loaded / saved
     bool persist;        // false in smoke mode
     Modal modal;
     char files[MAX_FILES][256];
     int n_files;
     char save_name[48];
 
-    // Debug list of the graph.
+    // Debug list of the graph (F12).
     bool show_graph;
     FwPlan* debug_plan; // compiled here for display (the audio thread has its own)
     unsigned debug_version;
 } App;
 
-// ---------------------------------------------------------------- patch access
+static Vector2 v2_from_rk(RkVec p) { return (Vector2){p.x, p.y}; }
 
-static FwModule* first_of(const char* type) {
-    FwNode* n = fw_graph_find_type(&g_engine.graph, type);
-    return n ? n->m : NULL;
-}
-static FwMidiCv* first_midi_cv(void) { return (FwMidiCv*)first_of("MIDI-CV"); }
-
-// Changes since the last load / save: structure, MIDI mappings, knobs.
-static uint64_t patch_hash(void) {
-    const FwGraph* g = &g_engine.graph;
-    uint64_t h = 1469598103934665603ull;
-    h = (h ^ g->version) * 1099511628211ull;
-    h = (h ^ fw_learn_version(&g_engine.router.learn)) * 1099511628211ull;
-    for (int i = 0; i < g->n_nodes; ++i) {
-        FwModule* m = g->node[i]->m;
-        for (int k = 0; k < m->cls->n_params; ++k)
-            h = (h ^ atomic_load_explicit(&m->params[k].target, memory_order_relaxed)) * 1099511628211ull;
-    }
-    return h;
+static FwMidiCv* first_midi_cv(void) {
+    FwNode* n = fw_graph_find_type(&g_engine.graph, "MIDI-CV");
+    return n ? (FwMidiCv*)n->m : NULL;
 }
 
-// ---------------------------------------------------------------- layout
+static uint64_t patch_hash(void) { return rk_patch_hash(&g_engine.graph, &g_engine.router.learn); }
 
-static Panel* add_panel(App* a, FwNode* n) {
-    Panel* p = &a->panels[a->n_panels++];
-    memset(p, 0, sizeof *p);
-    p->id = n->id;
-    p->m = n->m;
-    const uint32_t c = n->type->color;
-    p->accent = (Color){(unsigned char)(c >> 16), (unsigned char)(c >> 8), (unsigned char)c, 255};
-    if (strcmp(n->label, n->type->name) != 0) p->tag = n->type->name;      // e.g. "ADSR"
-    if (n->m->cls == &fw_kick_class) p->tag = ((FwKick*)n->m)->model->name; // the sound model
-    const int np = n->m->cls->n_params;
-    // Up to 4 knobs in a row; 5-6 in rows of 3; more in two rows.
-    p->cols = np <= 4 ? (np ? np : 1) : (np <= 6 ? 3 : (np + 1) / 2);
-    const int rows = np ? (np + p->cols - 1) / p->cols : 1;
-    p->rect = (Rectangle){n->x, n->y, (float)(p->cols * CELL_W + 20), (float)(PANEL_HEAD + rows * CELL_H + 6)};
-    if (n->m->cls == &fw_kick_class) {
-        p->has_pad = true;
-        p->rect.width += PAD_W + 8;
-    }
-    return p;
-}
-
-// Panels for every module of the patch, at the patch's positions. OUTPUT
-// panels become a tall column holding the meters; the MIDI panel fills
-// the rest of the bottom row.
-static void build_panels(App* a) {
-    const FwGraph* g = &g_engine.graph;
-    a->n_panels = 0;
-    for (int i = 0; i < g->n_nodes && a->n_panels < MAX_PANELS; ++i)
-        if (g->node[i]->state == FW_NODE_LIVE) add_panel(a, g->node[i]);
-    float bottom = 72 + 120, last_y = 72;
-    for (int i = 0; i < a->n_panels; ++i) {
-        const Panel* p = &a->panels[i];
-        if (p->m->cls == &fw_output_class) continue;
-        bottom = fmaxf(bottom, p->rect.y + p->rect.height);
-        last_y = fmaxf(last_y, p->rect.y);
-    }
-    float row_right = 20, row_h = 120;
-    for (int i = 0; i < a->n_panels; ++i) {
-        Panel* p = &a->panels[i];
-        if (p->m->cls == &fw_output_class) {
-            p->rect.width = 106;
-            p->rect.height = fmaxf(bottom - p->rect.y, 260);
-        } else if (p->rect.y == last_y) {
-            row_right = fmaxf(row_right, p->rect.x + p->rect.width);
-            row_h = fmaxf(row_h, p->rect.height);
-        }
-    }
-    a->midi_rect = (Rectangle){row_right + PANEL_GAP, last_y, WIN_W - 150 - (row_right + PANEL_GAP), row_h};
-    if (a->midi_rect.width < 430) a->midi_rect.width = 430; // (an odd layout may overlap: 4b brings a rack view)
-    a->piano_y = fminf(bottom + 24, WIN_H - 126);
-    a->graph_version = g->version;
+static Rectangle rack_area(const App* a) {
+    const float top = TOP_H + STATUS_H;
+    return (Rectangle){0, top, WIN_W, WIN_H - top - (a->show_piano ? PIANO_H : 0)};
 }
 
 // ---------------------------------------------------------------- notes
@@ -216,25 +132,29 @@ static void kick_release(App* a) {
     a->pad_note = -1;
 }
 
-static void handle_note_keys(App* a) {
-    if (!IsWindowFocused() || a->modal != MODAL_NONE) {
+// Note keys play unless a text field has the keyboard or Ctrl is held
+// (Ctrl+Z, Ctrl+D ... are editing shortcuts, not notes).
+static void handle_note_keys(App* a, bool typing) {
+    if (!IsWindowFocused() || typing) {
         // Keys released while unfocused never arrive: drop everything.
         memset(a->key_down, 0, sizeof a->key_down);
         a->mouse_note = -1;
+        kick_release(a);
         return;
     }
+    const bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
     for (int n = 0; n < FW_KB_NOTES; ++n) {
-        if (IsKeyPressed(k_note_keys[n])) a->key_down[n] = true;
+        if (IsKeyPressed(k_note_keys[n]) && !ctrl) a->key_down[n] = true;
         if (IsKeyReleased(k_note_keys[n])) a->key_down[n] = false;
     }
     FwMidiCv* kb = first_midi_cv();
-    if (kb) {
+    if (kb && !ctrl) {
         FwParam* oct = &kb->m.params[FW_MCV_P_OCTAVE];
         const float step = 1.0f / 6.0f; // the octave knob spans -3..+3
         if (IsKeyPressed(KEY_UP)) fw_param_set_norm(oct, fw_param_get_norm(oct) + step);
         if (IsKeyPressed(KEY_DOWN)) fw_param_set_norm(oct, fw_param_get_norm(oct) - step);
     }
-    if (IsKeyPressed(KEY_ONE)) kick_press(a, 127);
+    if (IsKeyPressed(KEY_ONE) && !ctrl) kick_press(a, 127);
     if (IsKeyReleased(KEY_ONE)) kick_release(a);
 }
 
@@ -260,38 +180,38 @@ static void toggle_record(App* a) {
 
 // ---------------------------------------------------------------- patch files
 
-static void after_load(App* a) {
-    build_panels(a);
+static void after_load(App* a, int version) {
+    rack_ui_patch_loaded(&a->rack, version);
     a->saved_hash = patch_hash(); // (held notes carry over to the new patch's MIDI-CV)
-    a->kick_hits_seen = 0;
 }
 
 static void load_patch(App* a, const char* path) {
     FwPatchLoadInfo info;
     if (fw_patch_load_file(&g_engine, path, &info) != 0) {
-        snprintf(a->status, sizeof a->status, "Could not load %s: %s", path, info.problem);
+        snprintf(a->status, sizeof a->status, "Could not load %.400s: %s", path, info.problem);
         return;
     }
     snprintf(a->patch_path, sizeof a->patch_path, "%s", path);
-    after_load(a);
+    after_load(a, info.version);
     if (info.skipped)
         snprintf(a->status, sizeof a->status, "Loaded %s (%d modules, %d cables) - %d lines skipped, first: %s",
                  GetFileName(path), info.modules, info.cables, info.skipped, info.problem);
     else
         snprintf(a->status, sizeof a->status, "Loaded %s: %d modules, %d cables%s%s", GetFileName(path),
-                 info.modules, info.cables, info.problem[0] ? " - " : "", info.problem);
+                 info.modules, info.cables, info.version < 2 ? " (an older patch: modules laid out in rows)" : "",
+                 info.problem[0] ? " - " : "");
 }
 
 static void save_patch(App* a, const char* path) {
     if (!a->persist) return;
     if (!DirectoryExists(a->patch_dir)) MakeDirectory(a->patch_dir);
     if (fw_patch_save_file(&g_engine, path) != 0) {
-        snprintf(a->status, sizeof a->status, "Could not save %s", path);
+        snprintf(a->status, sizeof a->status, "Could not save %.500s", path);
         return;
     }
     snprintf(a->patch_path, sizeof a->patch_path, "%s", path);
     a->saved_hash = patch_hash();
-    snprintf(a->status, sizeof a->status, "Saved %s", path);
+    snprintf(a->status, sizeof a->status, "Saved %.500s", path);
 }
 
 static void open_load(App* a) {
@@ -306,6 +226,7 @@ static void open_load(App* a) {
 }
 
 static void open_save_as(App* a) {
+    if (!a->persist) return;
     snprintf(a->save_name, sizeof a->save_name, "%s", GetFileNameWithoutExt(a->patch_path));
     a->modal = MODAL_SAVE_AS;
 }
@@ -313,6 +234,7 @@ static void open_save_as(App* a) {
 // Modal dialogs: a list of patches to load, or a name to save as.
 static void draw_modal(App* a) {
     if (a->modal == MODAL_NONE) return;
+    ui_set_blocked(false);
     DrawRectangle(0, 0, WIN_W, WIN_H, Fade(BLACK, 0.55f));
     const bool loading = a->modal == MODAL_LOAD;
     const int rows = a->n_files > 12 ? 12 : (a->n_files ? a->n_files : 1);
@@ -330,8 +252,8 @@ static void draw_modal(App* a) {
     if (loading) {
         if (a->n_files == 0) DrawText("no .fwp files here", (int)r.x + 16, (int)r.y + 40, 10, UI_TEXT_DIM);
         if (patch_hash() != a->saved_hash)
-            DrawText("unsaved changes to the current patch will be lost", (int)r.x + 16,
-                     (int)(r.y + r.height - 28), 10, UI_WARN);
+            DrawText("unsaved changes to the current patch will be lost", (int)r.x + 16, (int)(r.y + r.height - 28), 10,
+                     UI_WARN);
         for (int i = 0; i < a->n_files && i < 12; ++i) {
             const Rectangle row = {r.x + 12, r.y + 36 + i * 22.0f, r.width - 24, 20};
             const bool over = CheckCollisionPointRec(GetMousePosition(), row);
@@ -364,16 +286,15 @@ static void draw_modal(App* a) {
     DrawText(TextFormat("%s%s.fwp", a->save_name, fmod(GetTime(), 1.0) < 0.5 ? "|" : " "), (int)field.x + 8,
              (int)field.y + 8, 10, UI_TEXT);
     const Rectangle ok = {r.x + r.width - 184, r.y + r.height - 34, 80, 22};
-    if ((ui_button_small(ok, "SAVE", (Color){48, 52, 76, 255}, UI_TEXT) || IsKeyPressed(KEY_ENTER)) &&
-        a->save_name[0]) {
+    if ((ui_button_small(ok, "SAVE", (Color){48, 52, 76, 255}, UI_TEXT) || IsKeyPressed(KEY_ENTER)) && a->save_name[0]) {
         char path[600];
-        snprintf(path, sizeof path, "%s/%s.fwp", a->patch_dir, a->save_name);
+        snprintf(path, sizeof path, "%.500s/%.40s.fwp", a->patch_dir, a->save_name);
         a->modal = MODAL_NONE;
         save_patch(a, path);
     }
 }
 
-// The debug list: modules in execution order, every cable, feedback marked.
+// The debug list (F12): modules in execution order, every cable, feedback marked.
 static void draw_graph_debug(App* a) {
     FwGraph* g = &g_engine.graph;
     if (!a->debug_plan || a->debug_version != g->version) {
@@ -383,21 +304,23 @@ static void draw_graph_debug(App* a) {
     }
     const FwPlan* p = a->debug_plan;
     if (!p) return;
-    const Rectangle r = {20, 64, 900, a->piano_y - 76};
-    DrawRectangleRec(r, Fade((Color){14, 16, 15, 255}, 0.94f));
+    const Rectangle area = rack_area(a);
+    const Rectangle r = {area.x + 16, area.y + 12, 1000, area.height - 24};
+    DrawRectangleRec(r, Fade((Color){14, 16, 15, 255}, 0.95f));
     DrawRectangleLinesEx(r, 1.0f, UI_PANEL_EDGE);
     const int sub = atomic_load(&g_engine.sub_block);
-    DrawText(TextFormat("PATCH GRAPH   %d modules, %d cables (%d feedback: %d samples late)   sub-block %d   plan #%llu",
+    DrawText(TextFormat("PATCH GRAPH (F12)   %d modules, %d cables (%d feedback: %d samples late)   sub-block %d   plan #%llu",
                         p->n, g->n_cables, p->n_fb, sub, sub, (unsigned long long)g->seq),
              (int)r.x + 12, (int)r.y + 10, 10, UI_TEXT);
-    DrawText("ORDER  ID  TYPE        LABEL", (int)r.x + 12, (int)r.y + 32, 10, UI_TEXT_DIM);
-    for (int k = 0; k < p->n && 48 + k * 13 < r.height - 10; ++k) {
+    DrawText("ORDER  ID  TYPE        LABEL           SLOT", (int)r.x + 12, (int)r.y + 32, 10, UI_TEXT_DIM);
+    const int max_lines = (int)((r.height - 58) / 13);
+    for (int k = 0; k < p->n && k < max_lines; ++k) {
         const FwNode* n = p->entry[k].node;
-        DrawText(TextFormat("%5d %3d  %-10s  %s%s", k + 1, n->id, n->type->name, n->label,
+        DrawText(TextFormat("%5d %3d  %-10s  %-14.14s  %d,%d%s", k + 1, n->id, n->type->name, n->label, (int)n->x, (int)n->y,
                             n->state == FW_NODE_LIVE ? "" : "  (removing)"),
                  (int)r.x + 12, (int)r.y + 48 + k * 13, 10, n->state == FW_NODE_LIVE ? UI_TEXT : UI_TEXT_DIM);
     }
-    DrawText("CABLES  (from > to)", (int)r.x + 330, (int)r.y + 32, 10, UI_TEXT_DIM);
+    DrawText("CABLES  (from > to)", (int)r.x + 340, (int)r.y + 32, 10, UI_TEXT_DIM);
     int row = 0;
     for (int k = 0; k < p->n; ++k) {
         const FwNode* d = p->entry[k].node;
@@ -405,85 +328,26 @@ static void draw_graph_debug(App* a) {
             const FwCable* c = fw_graph_cable_into(g, d->id, i);
             const FwNode* s = c ? fw_graph_node(g, c->src_id) : NULL;
             if (!s) continue;
-            const int col = row / 40, line = row % 40;
-            if (48 + line * 13 < r.height - 10 && col < 2)
+            const int col = row / max_lines, line = row % max_lines;
+            if (col < 2)
                 DrawText(TextFormat("%s.%s > %s.%s%s", s->label, s->m->cls->outputs[c->src_port].name, d->label,
                                     d->m->cls->inputs[i].name, p->entry[k].bind[i].fb ? "  [feedback]" : ""),
-                         (int)r.x + 330 + col * 290, (int)r.y + 48 + line * 13, 10,
+                         (int)r.x + 340 + col * 330, (int)r.y + 48 + line * 13, 10,
                          p->entry[k].bind[i].fb ? UI_WARN : UI_TEXT);
             ++row;
         }
     }
 }
 
-// ---------------------------------------------------------------- drawing
-
-static void draw_panel(App* a, Panel* p, int panel_index) {
-    FwModule* m = p->m;
-    DrawRectangleRounded(p->rect, 0.06f, 6, UI_PANEL);
-    DrawRectangleRoundedLinesEx(p->rect, 0.06f, 6, 1.0f, UI_PANEL_EDGE);
-    DrawRectangle((int)p->rect.x + 10, (int)p->rect.y + 10, 4, 14, p->accent);
-    DrawText(m->label, (int)p->rect.x + 20, (int)p->rect.y + 10, 10, UI_TEXT);
-    if (p->tag) {
-        int w = MeasureText(p->tag, 10);
-        DrawText(p->tag, (int)(p->rect.x + p->rect.width - 10 - w), (int)p->rect.y + 10, 10, UI_TEXT_DIM);
-    }
-    for (int i = 0; i < m->cls->n_params; ++i) {
-        const int col = i % p->cols, row = i / p->cols;
-        Vector2 c = {p->rect.x + 10 + col * CELL_W + CELL_W / 2.0f,
-                     p->rect.y + PANEL_HEAD + row * CELL_H + KNOB_R + 8};
-        FwParam* prm = &m->params[i];
-        const int id = (panel_index + 1) * 100 + i + 1;
-        if (prm->desc->unit && strcmp(prm->desc->unit, "on/off") == 0)
-            ui_toggle(&a->ui, id, c, KNOB_R, prm, p->accent);
-        else
-            ui_knob(&a->ui, id, c, KNOB_R, prm, p->accent);
-        midi_ui_knob_overlay(&a->midi, p->id, i, c, KNOB_R);
-        if (a->ui.context_id == id) {
-            char title[64];
-            snprintf(title, sizeof title, "%s / %s", m->label, prm->desc->name);
-            midi_ui_open_menu(&a->midi, p->id, i, prm, title, GetMousePosition());
-        }
-    }
-}
-
-// The kick pad: click to hit; higher on the pad = harder (velocity 38..127).
-// It sends the kick note like a MIDI pad would, and flashes on every hit,
-// whatever started it (pad, 1 key, MIDI, clock).
-static void draw_kick_pad(App* a, Panel* p) {
-    FwKick* kick = (FwKick*)p->m;
-    Rectangle r = {p->rect.x + 10 + p->cols * CELL_W + 4, p->rect.y + PANEL_HEAD, PAD_W,
-                   p->rect.height - PANEL_HEAD - 12};
-    const Vector2 mouse = GetMousePosition();
-    const bool over = !ui_blocked() && CheckCollisionPointRec(mouse, r);
-    if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && a->ui.active == 0) {
-        const float rel = (mouse.y - r.y) / r.height; // 0 top .. 1 bottom
-        kick_press(a, (int)lroundf(127.0f * (1.0f - 0.7f * rel)));
-    }
-    if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && !IsKeyDown(KEY_ONE)) kick_release(a);
-    const unsigned hits = fw_kick_hits(kick);
-    if (hits != a->kick_hits_seen) {
-        a->kick_hits_seen = hits;
-        a->pad_flash = 1.0f;
-    }
-    a->pad_flash = fmaxf(0.0f, a->pad_flash - GetFrameTime() * 6.0f);
-    Color base = over ? (Color){62, 58, 50, 255} : (Color){50, 47, 41, 255};
-    DrawRectangleRounded(r, 0.12f, 6, base);
-    if (a->pad_flash > 0.0f) DrawRectangleRounded(r, 0.12f, 6, Fade(UI_WARN, 0.75f * a->pad_flash));
-    DrawRectangleRoundedLinesEx(r, 0.12f, 6, 1.0f, UI_PANEL_EDGE);
-    ui_text_centered("KICK", r.x + r.width / 2, r.y + r.height / 2 - 14, 20, UI_TEXT);
-    ui_text_centered("click or 1", r.x + r.width / 2, r.y + r.height / 2 + 10, 10, UI_TEXT_DIM);
-    ui_text_centered("loud", r.x + r.width / 2, r.y + 6, 10, UI_TEXT_DIM);
-    ui_text_centered("soft", r.x + r.width / 2, r.y + r.height - 16, 10, UI_TEXT_DIM);
-}
+// ---------------------------------------------------------------- piano strip
 
 static bool is_black(int note) {
     const int k = note % 12;
     return k == 1 || k == 3 || k == 6 || k == 8 || k == 10;
 }
 
-static void draw_piano(App* a, float x0, float y0) {
-    const float ww = 42, wh = 110, bw = 26, bh = 68;
+static void draw_piano(App* a, float x0, float y0, bool blocked) {
+    const float ww = 40, wh = PIANO_H - 14, bw = 24, bh = 54;
     FwMidiCv* kb = first_midi_cv();
     const int sounding = kb ? fw_midi_cv_sounding(kb) : -1;
     const int octave = kb ? (int)lroundf(fw_param_target_value(&kb->m.params[FW_MCV_P_OCTAVE])) : 0;
@@ -506,7 +370,7 @@ static void draw_piano(App* a, float x0, float y0) {
                 hover = n;
                 break;
             }
-    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && a->ui.active == 0 && !ui_blocked()) {
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && !blocked && a->rack.mode == RACK_IDLE) {
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || a->mouse_note >= 0) {
             if (hover != a->mouse_note && hover >= 0) { // lower on the key = louder, like a real key
                 const float rel = (mouse.y - rects[hover].y) / rects[hover].height;
@@ -517,7 +381,6 @@ static void draw_piano(App* a, float x0, float y0) {
     } else {
         a->mouse_note = -1;
     }
-
     for (int pass = 0; pass < 2; ++pass) {
         for (int n = 0; n < FW_KB_NOTES; ++n) {
             if (is_black(n) != (pass == 1)) continue;
@@ -528,95 +391,183 @@ static void draw_piano(App* a, float x0, float y0) {
             if (lead) body = UI_FERN;
             DrawRectangleRounded(rects[n], 0.08f, 4, body);
             const Color label = is_black(n) ? UI_TEXT_DIM : (Color){90, 96, 88, 255};
-            ui_text_centered(k_note_key_names[n], rects[n].x + rects[n].width / 2,
-                             rects[n].y + rects[n].height - 20, 10, label);
+            ui_text_centered(k_note_key_names[n], rects[n].x + rects[n].width / 2, rects[n].y + rects[n].height - 18, 10,
+                             label);
             if (n % 12 == 0) {
                 char name[16];
                 snprintf(name, sizeof name, "C%d", 3 + n / 12 + octave);
-                ui_text_centered(name, rects[n].x + rects[n].width / 2, rects[n].y + rects[n].height - 36, 10,
+                ui_text_centered(name, rects[n].x + rects[n].width / 2, rects[n].y + rects[n].height - 32, 10,
                                  (Color){120, 126, 116, 255});
             }
         }
     }
 }
 
-static void update_meters(App* a) {
-    float pk[2] = {0, 0}, pre = 0;
-    FwModule* out = first_of("OUTPUT");
-    if (out) fw_output_take_peaks((FwOutput*)out, &pk[0], &pk[1], &pre);
-    const double now = GetTime();
-    const float fall = powf(10.0f, -26.0f * GetFrameTime() / 20.0f); // 26 dB/s fall
-    for (int c = 0; c < 2; ++c) {
-        a->meter[c] = fmaxf(pk[c], a->meter[c] * fall);
-        if (pk[c] >= a->hold[c] || now > a->hold_time[c]) {
-            a->hold[c] = pk[c];
-            a->hold_time[c] = now + 1.5;
-        }
-    }
-    if (pre > FW_OUT_KNEE) a->limit_lamp_until = now + 0.25;
+static void draw_piano_strip(App* a, bool blocked) {
+    const float y = WIN_H - PIANO_H;
+    DrawRectangle(0, (int)y, WIN_W, PIANO_H, (Color){22, 25, 23, 255});
+    DrawRectangle(0, (int)y, WIN_W, 1, UI_PANEL_EDGE);
+    draw_piano(a, 16, y + 7, blocked);
+    const int tx = 16 + 15 * 40 + 24, ty = (int)y + 10;
+    DrawText("PLAY", tx, ty, 10, UI_TEXT);
+    DrawText("Z..M = C3..B3   Q..I = C4..C5   UP/DOWN octave   1 = kick   or any MIDI input", tx, ty + 15, 10, UI_TEXT_DIM);
+    DrawText("RACK", tx, ty + 36, 10, UI_TEXT);
+    DrawText("drag jacks to patch (Ctrl = another cable)   drag panels to move   right-click / double-click empty "
+             "rack = add module",
+             tx, ty + 51, 10, UI_TEXT_DIM);
+    DrawText("Ctrl+wheel zoom   middle-drag or Space+drag pan   Ctrl+0 fit   Del delete   Ctrl+D duplicate   "
+             "Ctrl+Z / Ctrl+Y undo / redo",
+             tx, ty + 65, 10, UI_TEXT_DIM);
+    DrawText("Ctrl+S save   Ctrl+O load   Ctrl+R record   F2 keys   F12 graph", tx, ty + 79, 10, UI_TEXT_DIM);
 }
 
-static void draw_meters(App* a, float x, float y, float h) {
-    ui_meter((Rectangle){x, y, 22, h}, a->meter[0], a->hold[0]);
-    ui_meter((Rectangle){x + 28, y, 22, h}, a->meter[1], a->hold[1]);
-    ui_text_centered("L", x + 11, y + h + 6, 10, UI_TEXT_DIM);
-    ui_text_centered("R", x + 39, y + h + 6, 10, UI_TEXT_DIM);
-    const int ticks[] = {0, -6, -12, -24, -48};
-    for (int i = 0; i < 5; ++i) {
-        float ty = y + h * (-(float)ticks[i] / 60.0f);
-        DrawText(TextFormat("%d", ticks[i]), (int)x + 56, (int)ty - 4, 10, UI_TEXT_DIM);
-    }
-    const float peak_db = 20.0f * log10f(fmaxf(fmaxf(a->hold[0], a->hold[1]), 1e-6f));
-    DrawText(peak_db > -99 ? TextFormat("%+.1f dB", peak_db) : "-inf dB", (int)x, (int)(y + h + 22), 10, UI_TEXT);
-    const bool limiting = GetTime() < a->limit_lamp_until;
-    DrawCircle((int)x + 6, (int)(y + h + 46), 5, limiting ? UI_WARN : (Color){60, 56, 44, 255});
-    DrawText("LIMIT", (int)x + 16, (int)(y + h + 41), 10, limiting ? UI_WARN : UI_TEXT_DIM);
-}
+// ---------------------------------------------------------------- top bar
 
 static void draw_top_bar(App* a) {
-    DrawRectangle(0, 0, WIN_W, 56, (Color){24, 27, 25, 255});
-    DrawText("FERNWIRE", 20, 14, 30, UI_FERN);
-    DrawText("modular synth + kick  /  milestone 4a", 20 + MeasureText("FERNWIRE", 30) + 14, 26, 10, UI_TEXT_DIM);
+    DrawRectangle(0, 0, WIN_W, TOP_H, (Color){24, 27, 25, 255});
+    DrawText("FERNWIRE", 14, 10, 24, UI_FERN);
+    const Color fill = {44, 48, 46, 255};
+    const float by = 9, bh = 26;
+    float x = 160;
+    if (ui_button_small((Rectangle){x, by, 54, bh}, "LOAD", fill, UI_TEXT)) open_load(a);
+    x += 60;
+    if (ui_button_small((Rectangle){x, by, 54, bh}, "SAVE", fill, a->persist ? UI_TEXT : UI_TEXT_DIM))
+        save_patch(a, a->patch_path);
+    x += 60;
+    if (ui_button_small((Rectangle){x, by, 66, bh}, "SAVE AS", fill, a->persist ? UI_TEXT : UI_TEXT_DIM)) open_save_as(a);
+    x += 84;
 
+    // Record.
     FwRecorder* rec = &g_engine.rec;
     const bool recording = fw_recorder_is_recording(rec);
-    Rectangle btn = {440, 12, 110, 32};
-    if (ui_button(btn, recording ? "STOP" : "REC", recording ? (Color){90, 30, 28, 255} : (Color){44, 48, 46, 255},
-                  recording ? UI_TEXT : UI_REC))
+    if (ui_button_small((Rectangle){x, by, 60, bh}, recording ? "STOP" : "REC",
+                        recording ? (Color){90, 30, 28, 255} : fill, recording ? UI_TEXT : UI_REC))
         toggle_record(a);
+    x += 68;
     if (recording) {
         const bool blink = fmod(GetTime(), 1.0) < 0.6;
-        DrawCircle(574, 28, 8, blink ? UI_REC : Fade(UI_REC, 0.25f));
+        DrawCircle((int)x + 6, 22, 6, blink ? UI_REC : Fade(UI_REC, 0.25f));
         const double s = fw_recorder_seconds(rec);
-        DrawText(TextFormat("REC  %02d:%04.1f", (int)(s / 60), fmod(s, 60.0)), 590, 14, 20, UI_REC);
-        if (fw_recorder_dropped(rec) > 0)
-            DrawText(TextFormat("%u frames dropped", fw_recorder_dropped(rec)), 760, 18, 10, UI_WARN);
+        DrawText(TextFormat("%02d:%04.1f", (int)(s / 60), fmod(s, 60.0)), (int)x + 18, 17, 10, UI_REC);
+        if (fw_recorder_dropped(rec) > 0) DrawText("drops!", (int)x + 18, 29, 10, UI_WARN);
     } else {
-        DrawCircle(574, 28, 8, (Color){60, 40, 38, 255});
+        DrawCircle((int)x + 6, 22, 6, (Color){60, 40, 38, 255});
     }
-    const char* learn = midi_ui_learn_status(&a->midi);
-    if (learn)
-        DrawText(learn, 590, 38, 10, UI_WARN);
-    else
-        DrawText(a->status, 590, 38, 10, recording ? UI_TEXT_DIM : UI_TEXT);
+    x += 80;
 
-    // Patch: Load / Save / Save As, and the graph's debug list.
-    const Color fill = {44, 48, 46, 255};
-    const float px = 880, py = 10;
-    if (ui_button_small((Rectangle){px, py, 56, 22}, "LOAD", fill, UI_TEXT)) open_load(a);
-    if (ui_button_small((Rectangle){px + 62, py, 56, 22}, "SAVE", fill, a->persist ? UI_TEXT : UI_TEXT_DIM))
-        save_patch(a, a->patch_path);
-    if (ui_button_small((Rectangle){px + 124, py, 70, 22}, "SAVE AS", fill, a->persist ? UI_TEXT : UI_TEXT_DIM) &&
-        a->persist)
-        open_save_as(a);
-    if (ui_button_small((Rectangle){px + 200, py, 64, 22}, "GRAPH", a->show_graph ? (Color){70, 66, 40, 255} : fill,
-                        a->show_graph ? UI_WARN : UI_TEXT))
-        a->show_graph = !a->show_graph;
+    // CPU: the audio thread's render time / period time.
+    float avg, peak;
+    fw_audio_load(&avg, &peak);
+    a->cpu_avg = avg;
+    const double now = GetTime();
+    if (peak >= a->cpu_peak || now > a->cpu_peak_until) {
+        a->cpu_peak = peak;
+        a->cpu_peak_until = now + 1.0;
+    }
+    DrawText("CPU", (int)x, 16, 10, UI_TEXT_DIM);
+    const Rectangle bar = {x + 28, 15, 80, 12};
+    DrawRectangleRec(bar, (Color){12, 14, 13, 255});
+    const float f = fminf(avg, 1.0f);
+    const Color cc = avg > 0.8f ? UI_REC : avg > 0.5f ? UI_WARN : UI_FERN;
+    DrawRectangle((int)bar.x, (int)bar.y, (int)(bar.width * f), (int)bar.height, cc);
+    DrawRectangle((int)(bar.x + bar.width * fminf(a->cpu_peak, 1.0f)) - 1, (int)bar.y, 2, (int)bar.height, UI_TEXT);
+    DrawText(TextFormat("%2.0f%%", avg * 100.0f), (int)(bar.x + bar.width + 6), 16, 10, UI_TEXT);
+    x += 150;
+
+    // Latency: the device buffer (and MIDI is played one period later).
+    const int period = fw_audio_period_frames();
+    if (period)
+        DrawText(TextFormat("latency %.1f ms\n%d-frame period", fw_audio_latency_ms(), period), (int)x, 11, 10,
+                 UI_TEXT_DIM);
+    else
+        DrawText("no audio", (int)x, 16, 10, UI_REC);
+    x += 110;
+
+    // MIDI device.
+    midi_ui_picker_button(&a->midi, (Rectangle){x, by, 250, bh});
+    x += 262;
+
+    // Piano strip, cable opacity.
+    if (ui_button_small((Rectangle){x, by, 52, bh}, "KEYS", a->show_piano ? (Color){52, 66, 52, 255} : fill,
+                        a->show_piano ? UI_FERN : UI_TEXT_DIM))
+        a->show_piano = !a->show_piano;
+    x += 60;
+    if (ui_button_small((Rectangle){x, by, 22, bh}, "-", fill, UI_TEXT))
+        a->rack.cable_opacity = fmaxf(0.2f, a->rack.cable_opacity - 0.1f);
+    DrawText(TextFormat("CABLES %3.0f%%", a->rack.cable_opacity * 100.0f), (int)x + 28, 17, 10, UI_TEXT_DIM);
+    if (ui_button_small((Rectangle){x + 106, by, 22, bh}, "+", fill, UI_TEXT))
+        a->rack.cable_opacity = fminf(1.0f, a->rack.cable_opacity + 0.1f);
+    x += 140;
+
+    // Patch name.
     const bool modified = patch_hash() != a->saved_hash;
-    DrawText(TextFormat("patch: %s%s", GetFileName(a->patch_path), modified ? "  (modified)" : ""), (int)px + 274,
-             (int)py + 6, 10, modified ? UI_WARN : UI_TEXT_DIM);
+    DrawText(TextFormat("%s%s", GetFileName(a->patch_path), modified ? "  (modified)" : ""), (int)x, 17, 10,
+             modified ? UI_WARN : UI_TEXT_DIM);
+}
+
+static void draw_status_line(App* a) {
+    DrawRectangle(0, TOP_H, WIN_W, STATUS_H, (Color){20, 23, 21, 255});
+    const char* learn = midi_ui_learn_status(&a->midi);
+    const RackUi* r = &a->rack;
+    const char* text = a->status;
+    Color col = UI_TEXT_DIM;
+    if (learn) {
+        text = learn;
+        col = UI_WARN;
+    } else if (r->hover_text[0]) {
+        text = r->hover_text;
+        col = UI_TEXT;
+    } else if (GetTime() - r->status_time < 4.0 && r->status[0]) {
+        text = r->status;
+        col = UI_TEXT;
+    }
+    DrawText(text, 12, TOP_H + 4, 10, col);
     const char* dev = fw_audio_description();
-    DrawText(dev, WIN_W - 20 - MeasureText(dev, 10), 38, 10, a->audio_ok ? UI_TEXT_DIM : UI_REC);
+    DrawText(dev, WIN_W - 12 - MeasureText(dev, 10), TOP_H + 4, 10, a->audio_ok ? UI_TEXT_DIM : UI_REC);
+}
+
+// ---------------------------------------------------------------- benchmark patches
+
+// A patch of n modules for the frame-time report: the default patch plus
+// voices (VCO -> VCF -> VCA with an ADSR, all played by the keyboard) and a
+// mixer per four voices; below 13, the default patch minus some modules.
+static void build_bench_patch(int n) {
+    FwGraph* g = &g_engine.graph;
+    fw_patch_load_default(&g_engine);
+    const int drop[] = {3, 9, 10, 5, 12, 6, 4, 2};
+    for (int i = 0; i < 8 && 13 - i > n; ++i) fw_graph_remove(g, drop[i]);
+    int count = n < 13 ? n : 13, voice = 0, mixer = 0;
+    while (count < n) {
+        if (voice % 4 == 0) {
+            mixer = fw_graph_add(g, "MIXER", "VOICES", 0, 0, 0, 0);
+            if (++count >= n) break;
+        }
+        if (n - count < 4) { // pad with noise sources
+            const int nz = fw_graph_add(g, "NOISE", NULL, 0, 0, 0, 0);
+            fw_graph_connect_named(g, nz, "white", mixer, "in4");
+            ++count;
+            continue;
+        }
+        const int vco = fw_graph_add(g, "VCO", NULL, 0, 0, 0, 0);
+        const int vcf = fw_graph_add(g, "VCF", NULL, 0, 0, 0, 0);
+        const int env = fw_graph_add(g, "ADSR", NULL, 0, 0, 0, 0);
+        const int vca = fw_graph_add(g, "VCA", NULL, 0, 0, 0, 0);
+        fw_graph_connect_named(g, 1, "pitch", vco, "pitch");
+        fw_graph_connect_named(g, vco, "saw", vcf, "in");
+        fw_graph_connect_named(g, 1, "gate", env, "gate");
+        fw_graph_connect_named(g, env, "env", vcf, "cv");
+        fw_graph_connect_named(g, env, "env", vca, "cv");
+        fw_graph_connect_named(g, vcf, "lp", vca, "in");
+        fw_graph_connect(g, vca, 0, mixer, voice % 4);
+        ++voice;
+        count += 4;
+    }
+    rk_layout_pack(g, 100);
+}
+
+static int cmp_double(const void* x, const void* y) {
+    const double a = *(const double*)x, b = *(const double*)y;
+    return a < b ? -1 : a > b;
 }
 
 // ---------------------------------------------------------------- main
@@ -627,17 +578,34 @@ int main(void) {
     memset(a, 0, sizeof *a);
     a->mouse_note = -1;
     a->pad_note = -1;
-    snprintf(a->status, sizeof a->status, "Press SPACE or REC to record a 24-bit WAV");
+    a->show_piano = true;
+    snprintf(a->status, sizeof a->status, "Right-click or double-click the rack to add a module. Ctrl+R records a WAV.");
 
-    // Smoke-test mode (FERNWIRE_SMOKE=shot.png): hold notes, hit the kick,
-    // connect the built-in MIDI test player, save and reload the patch
-    // while it plays (to build/), remove a module, record, save screenshots
-    // and exit. It never writes the user's patches or MIDI settings.
+    // Smoke-test mode (FERNWIRE_SMOKE=shot.png): plays notes and the kick,
+    // connects the built-in MIDI test player, edits the rack (adds, cables,
+    // moves, undo), saves and reloads the patch (to build/), drags a cable,
+    // opens the browser and the graph list, records, saves three screenshots
+    // and exits. It never writes the user's patches or MIDI settings.
+    // FERNWIRE_SMOKE_MODULES=n instead times frames with an n-module patch.
     const char* smoke = getenv("FERNWIRE_SMOKE");
-    a->persist = smoke == NULL;
+    const char* bench_env = getenv("FERNWIRE_SMOKE_MODULES");
+    const int bench = bench_env ? atoi(bench_env) : 0;
+    a->persist = smoke == NULL && bench == 0;
 
     fw_engine_init(&g_engine, FW_SAMPLE_RATE);
     g_engine.now = fw_time_now; // one clock for MIDI, UI events and audio
+
+    // No VSYNC hint: on some drivers it fights SetTargetFPS and halves the
+    // frame rate (measured 45 ms frames vs a steady 16.7 ms without it).
+    // No MSAA either: it cost ~4 ms of GPU time per frame on this laptop's
+    // integrated GPU, and the rack's panels and cables are supersampled
+    // textures anyway (rack_ui.c).
+    InitWindow(WIN_W, WIN_H, "Fernwire");
+    fd_init(); // a bigger, multi-buffered render batch (see app/fastdraw.h)
+    SetExitKey(KEY_NULL); // Esc must not quit mid-performance
+    SetTargetFPS(60);
+
+    rack_ui_init(&a->rack, &g_engine, &a->midi, rack_area(a));
     // Patches live in ./patches (run from the project folder), else next to the exe's folder.
     snprintf(a->patch_dir, sizeof a->patch_dir, "%s", FW_PATCH_DIR);
     if (!DirectoryExists(a->patch_dir)) {
@@ -646,123 +614,214 @@ int main(void) {
     }
     snprintf(a->patch_path, sizeof a->patch_path, "%.500s/default.fwp", a->patch_dir);
     FwPatchLoadInfo info;
-    if (fw_patch_load_file(&g_engine, a->patch_path, &info) != 0) {
+    int version = FW_PATCH_VERSION;
+    if (bench) {
+        build_bench_patch(bench);
+    } else if (fw_patch_load_file(&g_engine, a->patch_path, &info) != 0) {
         fw_patch_load_default(&g_engine);
         snprintf(a->status, sizeof a->status, "%.400s not found: playing the built-in default (SAVE writes it)",
                  a->patch_path);
-    } else if (info.skipped) {
-        snprintf(a->status, sizeof a->status, "default.fwp: %d lines skipped, first: %s", info.skipped, info.problem);
+    } else {
+        version = info.version;
+        if (info.skipped)
+            snprintf(a->status, sizeof a->status, "default.fwp: %d lines skipped, first: %s", info.skipped, info.problem);
     }
-    after_load(a);
+    after_load(a, version);
 
-    // No VSYNC hint: on some drivers it fights SetTargetFPS and halves the
-    // frame rate (measured 45 ms frames vs a steady 16.7 ms without it).
-    SetConfigFlags(FLAG_MSAA_4X_HINT);
-    InitWindow(WIN_W, WIN_H, "Fernwire");
-    SetExitKey(KEY_NULL); // Esc must not quit mid-performance
-    SetTargetFPS(60);
-
-    midi_ui_init(&a->midi, &g_engine, smoke == NULL, GetApplicationDirectory());
-
+    midi_ui_init(&a->midi, &g_engine, a->persist, GetApplicationDirectory());
     a->audio_ok = fw_audio_start(FW_SAMPLE_RATE, PERIOD_FRAMES, fw_engine_render, &g_engine) == 0;
 
     int frame = 0;
-    double t10 = 0.0, worst = 0.0;
+    enum { BENCH_FROM = 60, BENCH_TO = 360 };
+    static double frame_ms[BENCH_TO], work_ms[BENCH_TO];
+    int cache_renders_before = 0, cable_renders_before = 0;
+    char shot_base[512] = "";
+    if (smoke) {
+        snprintf(shot_base, sizeof shot_base, "%s", smoke);
+        char* dot = strrchr(shot_base, '.');
+        if (dot) *dot = '\0';
+    }
 
     while (!WindowShouldClose()) {
+        const double t_frame = fw_time_now();
         ui_begin(&a->ui);
         fw_engine_pump(&g_engine); // publish edits, finish removals, free garbage
-        if (g_engine.graph.version != a->graph_version) build_panels(a);
-        ui_set_blocked(midi_ui_menu_input(&a->midi) || a->modal != MODAL_NONE);
-        handle_note_keys(a);
+        rack_ui_set_area(&a->rack, rack_area(a));
+        const bool picker = midi_ui_picker_input(&a->midi);
+        const bool menu = midi_ui_menu_input(&a->midi);
+        const bool modal = a->modal != MODAL_NONE;
+        const bool blocked = picker || menu || modal || rack_ui_popup_open(&a->rack);
+        ui_set_blocked(blocked);
+        const bool typing = modal || rack_ui_typing(&a->rack);
+        handle_note_keys(a, typing);
+        int reset_id, reset_index;
+        if (midi_ui_take_reset(&a->midi, &reset_id, &reset_index)) {
+            FwNode* n = fw_graph_node(&g_engine.graph, reset_id);
+            if (n) {
+                const FwParamDesc* d = n->m->params[reset_index].desc;
+                rk_edit_param_set(&a->rack.edit, reset_id, reset_index, fw_param_unmap(d, d->def));
+            }
+        }
+
+        // App shortcuts (Ctrl or function keys: never note keys).
+        if (!typing && !picker && !menu) {
+            const bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+            const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+            if (ctrl && IsKeyPressed(KEY_S)) shift ? open_save_as(a) : save_patch(a, a->patch_path);
+            if (ctrl && IsKeyPressed(KEY_O)) open_load(a);
+            if (ctrl && IsKeyPressed(KEY_R)) toggle_record(a);
+            if (IsKeyPressed(KEY_F2)) a->show_piano = !a->show_piano;
+            if (IsKeyPressed(KEY_F12)) a->show_graph = !a->show_graph;
+        }
+
         if (smoke) {
+            RackUi* r = &a->rack;
+            FwGraph* g = &g_engine.graph;
             if (frame == 10) toggle_record(a);
-            a->key_down[12] = frame >= 10 && frame < 70; // C4
-            a->key_down[19] = frame >= 20 && frame < 70; // G4 (last-note priority)
+            a->key_down[12] = frame >= 10 && frame < 140; // C4
+            a->key_down[19] = frame >= 20 && frame < 140; // G4 (last-note priority)
             if (frame == 12) kick_press(a, 127);
             if (frame == 14) kick_release(a);
             if (frame == 30) midi_ui_connect(&a->midi, a->midi.n_ports - 1); // the test player
             if (frame == 40 && fw_patch_save_file(&g_engine, "build/smoke-patch.fwp") == 0)
-                load_patch(a, "build/smoke-patch.fwp"); // reload under the running audio
-            if (frame == 50) { // live edit: remove the noise module (two-phase)
-                FwNode* noise = fw_graph_find_type(&g_engine.graph, "NOISE");
-                if (noise) fw_graph_remove(&g_engine.graph, noise->id);
+                load_patch(a, "build/smoke-patch.fwp"); // save and reload under the running audio
+            if (frame == 50) { // rack edits: add, cable, move, undo
+                const int vco = rk_edit_add(&r->edit, "VCO", 46, 1);
+                rk_cable_begin(&r->edit, 1, 1, 0, 1); // Ctrl-drag: another cable from KEYBOARD.pitch
+                rk_cable_end(&r->edit, 1, vco, 0, 0);
+                rk_cable_begin(&r->edit, vco, 1, 3, 0); // its sine into the MIXER's 4th input (replaces NOISE)
+                rk_cable_end(&r->edit, 1, 4, 0, 3);
+                const int extra = rk_edit_add(&r->edit, "NOISE", 56, 1);
+                rack_ui_undo(r); // the NOISE again
+                r->selected = vco;
+                printf("smoke: added VCO %d, cabled it, undo removed module %d: %s\n", vco, extra,
+                       fw_graph_node(g, extra) ? "NO" : "yes");
             }
-            if (frame == 92) a->show_graph = true;
+            if (frame == 60) {
+                FwNode* noise = fw_graph_find_type(g, "NOISE");
+                if (noise) {
+                    rk_edit_move_begin(&r->edit, noise->id);
+                    rk_edit_move_to(&r->edit, 0, 1); // pushes the row-1 modules right
+                    rk_edit_move_end(&r->edit);
+                }
+            }
+            if (frame == 80) { // drag a new cable from the VCF's lp output (scripted pointer)
+                FwNode* vcf = fw_graph_find_type(g, "VCF");
+                RkVec j;
+                if (vcf && rk_jack_world(vcf, 1, 0, &j) == 0) {
+                    r->use_fake_mouse = true;
+                    r->fake_left = true;
+                    r->fake_mouse = v2_from_rk(rk_to_screen(&r->view, j));
+                    if (rk_cable_begin(&r->edit, vcf->id, 1, 0, 1)) r->mode = RACK_CABLE;
+                }
+            }
+            if (frame > 80 && frame <= 100 && r->use_fake_mouse) { // towards the AMP ENV's gate input
+                FwNode* env = fw_graph_node(g, 6);
+                RkVec j;
+                if (env && rk_jack_world(env, 0, 0, &j) == 0) {
+                    const Vector2 to = v2_from_rk(rk_to_screen(&r->view, j));
+                    r->fake_mouse.x += (to.x + 30 - r->fake_mouse.x) * 0.25f;
+                    r->fake_mouse.y += (to.y - 20 - r->fake_mouse.y) * 0.25f;
+                }
+            }
+            if (frame == 104) { // drop it on empty space: discarded
+                r->fake_left = false;
+                r->fake_mouse = (Vector2){WIN_W - 40, rack_area(a).y + rack_area(a).height - 20};
+            }
+            if (frame == 106) r->use_fake_mouse = false;
+            if (frame == 110) {
+                rack_ui_open_browser(r, (Vector2){700, 300});
+                rack_ui_set_query(r, "fil");
+            }
+            if (frame == 124) r->browser_open = false;
+            if (frame == 126) a->show_graph = true;
+            if (frame == 134) a->show_graph = false;
         }
-        if (IsKeyPressed(KEY_SPACE) && a->modal == MODAL_NONE) toggle_record(a);
+        if (bench) {
+            a->key_down[12] = frame >= 10;
+            if (frame == 30) midi_ui_connect(&a->midi, a->midi.n_ports - 1);
+            if (frame == BENCH_FROM) {
+                cache_renders_before = a->rack.caches_rendered;
+                cable_renders_before = a->rack.cable_renders;
+            }
+        }
+
         fw_recorder_pump(&g_engine.rec);
-        update_meters(a);
         midi_ui_update(&a->midi);
+        rack_ui_update(&a->rack, picker || menu || modal, typing);
 
         BeginDrawing();
         ClearBackground(UI_BG);
-        draw_top_bar(a);
-        for (int i = 0; i < a->n_panels; ++i) {
-            draw_panel(a, &a->panels[i], i);
-            if (a->panels[i].has_pad) draw_kick_pad(a, &a->panels[i]);
-        }
-        draw_piano(a, 20, a->piano_y);
-        sync_notes(a); // after the piano so mouse notes count this frame
-        for (int i = 0; i < a->n_panels; ++i) {
-            const Panel* p = &a->panels[i];
-            if (p->m == first_of("OUTPUT")) draw_meters(a, p->rect.x + 16, p->rect.y + 150, p->rect.height - 222);
-        }
-        midi_ui_draw_panel(&a->midi, a->midi_rect);
-
-        const float tx = 20 + 15 * 42 + 24, ty = a->piano_y; // text to the right of the piano
-        DrawText("PATCH", (int)tx, (int)ty, 10, UI_TEXT);
-        DrawText(TextFormat("%s: %d modules, %d cables.  LOAD / SAVE / SAVE AS: .fwp text files in %s/",
-                            GetFileName(a->patch_path), a->n_panels, g_engine.graph.n_cables, a->patch_dir),
-                 (int)tx, (int)ty + 16, 10, UI_TEXT_DIM);
-        DrawText("GRAPH lists the modules (in processing order) and every cable.  Patching with the mouse: "
-                 "milestone 4b.",
-                 (int)tx, (int)ty + 30, 10, UI_TEXT_DIM);
-        DrawText("PLAY", (int)tx, (int)ty + 52, 10, UI_TEXT);
-        DrawText("Z..M = C3..B3,  Q..I = C4..C5,  UP/DOWN octave,  1 = kick,  SPACE = record,  or any MIDI input",
-                 (int)tx, (int)ty + 68, 10, UI_TEXT_DIM);
-        DrawText("knobs: drag (Shift = fine), wheel, double-click = default, right-click = MIDI learn menu", (int)tx,
-                 (int)ty + 82, 10, UI_TEXT_DIM);
-        if (!a->audio_ok) DrawText("No audio device: running silent.", (int)tx, (int)ty + 100, 20, UI_REC);
+        rack_ui_draw(&a->rack);
         if (a->show_graph) draw_graph_debug(a);
+        if (a->show_piano) draw_piano_strip(a, blocked);
+        sync_notes(a); // after the piano so mouse notes count this frame
+        ui_set_blocked(blocked);
+        draw_top_bar(a);
+        draw_status_line(a);
+        rack_ui_draw_popups(&a->rack);
         midi_ui_menu_draw(&a->midi);
+        midi_ui_picker_draw(&a->midi);
         draw_modal(a);
+        const double t_work = fw_time_now();
         EndDrawing();
-        if (smoke && ++frame == 10) t10 = GetTime();
-        if (smoke && frame > 10 && GetFrameTime() > worst) worst = GetFrameTime();
-        if (smoke && frame == 90) TakeScreenshot(smoke);
-        if (smoke && frame == 95) {
-            char shot[512];
-            snprintf(shot, sizeof shot, "%s", smoke);
-            char* dot = strrchr(shot, '.');
-            if (dot) *dot = '\0';
-            TakeScreenshot(TextFormat("%s-graph.png", shot));
+
+        if (smoke) {
+            if (frame == 100) TakeScreenshot(smoke);
+            if (frame == 120) TakeScreenshot(TextFormat("%s-browser.png", shot_base));
+            if (frame == 132) TakeScreenshot(TextFormat("%s-graph.png", shot_base));
+            if (frame == 150) {
+                toggle_record(a);
+                FwNode* cn = fw_graph_find_type(&g_engine.graph, "CLOCK");
+                FwNode* kn = fw_graph_find_type(&g_engine.graph, "KICK");
+                printf("smoke: audio=%s | %s | latency %.1f ms\n", a->audio_ok ? "ok" : "FAILED", fw_audio_description(),
+                       fw_audio_latency_ms());
+                printf("smoke: %s\n", a->status);
+                printf("smoke: midi inputs %d, test player sent %u messages, clock %.1f bpm, kick hits %u\n",
+                       a->midi.n_ports, fw_midi_in_received(), cn ? fw_clock_ext_bpm((FwClock*)cn->m) : 0.0f,
+                       kn ? fw_kick_hits((FwKick*)kn->m) : 0u);
+                printf("smoke: %d modules, %d cables, layout %s, %d undo steps, audio CPU %.0f%%, allocations on the "
+                       "audio thread: %ld\n",
+                       g_engine.graph.n_nodes, g_engine.graph.n_cables, rk_layout_ok(&g_engine.graph) ? "ok" : "OVERLAP",
+                       a->rack.edit.undo.n_undo, a->cpu_avg * 100.0f, fw_alloc_audio_violations());
+                break;
+            }
         }
-        if (smoke && frame == 89)
-            printf("smoke: frames 10..89 averaged %.2f ms (worst %.2f ms)\n", (GetTime() - t10) * 1000.0 / 79.0,
-                   worst * 1000.0);
-        if (smoke && frame == 100) {
-            toggle_record(a);
-            FwClock* clock = (FwClock*)first_of("CLOCK");
-            FwKick* kick = (FwKick*)first_of("KICK");
-            printf("smoke: audio=%s | %s\n", a->audio_ok ? "ok" : "FAILED", fw_audio_description());
-            printf("smoke: %s\n", a->status);
-            printf("smoke: midi inputs %d, test player sent %u messages, clock %.1f bpm, kick hits %u\n",
-                   a->midi.n_ports, fw_midi_in_received(), clock ? fw_clock_ext_bpm(clock) : 0.0f,
-                   kick ? fw_kick_hits(kick) : 0u);
-            printf("smoke: patch %s: %d modules, %d cables, plan #%llu, %d dead modules waiting; "
-                   "allocations on the audio thread: %ld\n",
-                   GetFileName(a->patch_path), a->n_panels, g_engine.graph.n_cables,
-                   (unsigned long long)g_engine.graph.seq, g_engine.graph.n_dead, fw_alloc_audio_violations());
+        if (bench && frame >= BENCH_FROM && frame < BENCH_TO) {
+            frame_ms[frame] = GetFrameTime() * 1000.0;
+            work_ms[frame] = (t_work - t_frame) * 1000.0;
+        }
+        if (bench && frame == BENCH_TO) {
+            const int n = BENCH_TO - BENCH_FROM;
+            double f[BENCH_TO], w[BENCH_TO], fs = 0, ws = 0;
+            for (int i = 0; i < n; ++i) {
+                f[i] = frame_ms[BENCH_FROM + i], w[i] = work_ms[BENCH_FROM + i];
+                fs += f[i], ws += w[i];
+            }
+            qsort(f, (size_t)n, sizeof f[0], cmp_double);
+            qsort(w, (size_t)n, sizeof w[0], cmp_double);
+            printf("bench: %d modules, %d cables, zoom %.2f: frame %.2f ms avg, %.2f p99, %.2f worst | UI work %.2f ms avg, "
+                   "%.2f p99, %.2f worst | %d panel textures and %d cable layers re-rendered | audio CPU %.0f%%\n",
+                   g_engine.graph.n_nodes, g_engine.graph.n_cables, a->rack.view.zoom, fs / n, f[n * 99 / 100], f[n - 1],
+                   ws / n, w[n * 99 / 100], w[n - 1], a->rack.caches_rendered - cache_renders_before,
+                   a->rack.cable_renders - cable_renders_before, a->cpu_avg * 100.0f);
+            if (smoke == NULL) {
+                char shot[64];
+                snprintf(shot, sizeof shot, "build/bench-%d.png", bench);
+                TakeScreenshot(shot);
+            }
             break;
         }
+        ++frame;
     }
 
     midi_ui_shutdown(&a->midi); // saves the device, closes it
     fw_audio_stop();
     if (fw_recorder_is_recording(&g_engine.rec)) fw_recorder_stop(&g_engine.rec);
     fw_plan_free(a->debug_plan);
+    rack_ui_free(&a->rack);
     fw_engine_free(&g_engine);
+    fd_shutdown();
     CloseWindow();
     return 0;
 }

@@ -1,0 +1,74 @@
+#ifndef FW_ENGINE_PANEL_H
+#define FW_ENGINE_PANEL_H
+// Panel layouts: how a module type looks in the rack. Each registry entry
+// points at one (engine/panels.c): a width in HP and a list of widgets -
+// knobs, switches, jacks, lights, labels, a meter, a pad - placed in panel
+// pixels at zoom 1. Plain data: the rack logic (src/rack) hit-tests it and
+// the app (src/app) draws it, so a new module gets a panel by adding a
+// layout, with no change to either.
+//
+// Geometry. A panel is FW_PANEL_H tall (one rack row) and hp * FW_HP_PX
+// wide. Positions are panel pixels from its top-left corner: the centre of
+// a knob, switch, jack, light or label; the top-left corner of a meter or
+// pad (which also have a size).
+
+#include <stdint.h>
+
+#include "dsp/module.h"
+
+#define FW_HP_PX 15.0f        // one HP at zoom 1
+#define FW_PANEL_H 380.0f     // one rack row at zoom 1
+#define FW_PANEL_HEAD 30.0f   // title strip
+#define FW_KNOB_R 16.0f
+#define FW_KNOB_SMALL_R 12.0f
+#define FW_JACK_R 9.0f
+#define FW_SWITCH_W 24.0f
+#define FW_SWITCH_H 14.0f
+#define FW_LIGHT_R 4.0f
+#define FW_OUT_BOX_W 32.0f    // outputs sit in a box with their label
+#define FW_OUT_BOX_TOP 24.0f  // box from y - TOP ...
+#define FW_OUT_BOX_BOTTOM 13.0f // ... to y + BOTTOM
+
+typedef enum {
+    FW_W_KNOB,       // index = param
+    FW_W_KNOB_SMALL, // index = param
+    FW_W_SWITCH,     // index = param (a two-state param, unit "on/off")
+    FW_W_IN,         // index = input port
+    FW_W_OUT,        // index = output port
+    FW_W_LIGHT,      // light(m) gives its state
+    FW_W_LABEL,      // static text
+    FW_W_METER,      // stereo level meter (OUTPUT): x, y, w, h
+    FW_W_PAD,        // a pad to hit (KICK): x, y, w, h
+} FwWidgetKind;
+
+typedef enum {
+    FW_LIGHT_LEVEL, // light() is a brightness, 0..1
+    FW_LIGHT_COUNT, // light() is an event counter: the light flashes when it changes
+} FwLightMode;
+
+typedef struct {
+    FwWidgetKind kind;
+    float x, y;
+    float w, h;       // meter, pad
+    int index;        // param or port; -1 for other widgets
+    const char* text; // label; NULL = the param or port name
+    float (*light)(const FwModule* m); // lights: any thread-safe read (atomics)
+    FwLightMode mode;
+    uint32_t color;   // light colour 0xRRGGBB; 0 = the module's accent
+} FwPanelWidget;
+
+typedef struct {
+    int hp;                       // width in HP
+    int n;
+    const FwPanelWidget* w;
+    const char* (*tag)(const FwModule* m); // optional text at the right of the title (e.g. the kick model)
+} FwPanelLayout;
+
+// The layouts (engine/panels.c).
+extern const FwPanelLayout fw_panel_midi_cv, fw_panel_midi_trig, fw_panel_clock, fw_panel_vco, fw_panel_noise,
+    fw_panel_mixer, fw_panel_adsr, fw_panel_vcf, fw_panel_vca, fw_panel_kick, fw_panel_mix, fw_panel_output;
+
+// Size of a widget's hit area / drawing, in panel pixels (rect: x, y, w, h).
+void fw_panel_widget_rect(const FwPanelWidget* w, float* x, float* y, float* wd, float* ht);
+
+#endif

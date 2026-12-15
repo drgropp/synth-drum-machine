@@ -42,8 +42,12 @@
 
 #include "platform/audio_out.h"
 
+#include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+#include "platform/clock.h"
 
 #if defined(__SSE__) || defined(__x86_64__)
 #include <pmmintrin.h>
@@ -56,9 +60,24 @@ static int g_running = 0;
 static FwRenderFn g_fn = NULL;
 static void* g_user = NULL;
 static char g_desc[256] = "no audio device";
+static double g_load_avg = 0.0;       // audio thread only
+static atomic_uint g_load_bits;       // float bits of g_load_avg
+static atomic_uint g_peak_bits;       // float bits, max since the last read
+static float g_latency_ms = 0.0f;
+static int g_period = 0;
+
+static uint32_t f2u(float f) {
+    uint32_t u;
+    memcpy(&u, &f, sizeof u);
+    return u;
+}
+static float u2f(uint32_t u) {
+    float f;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
 
 static void data_callback(ma_device* dev, void* out, const void* in, ma_uint32 frames) {
-    (void)dev;
     (void)in;
 #ifdef HAVE_SSE_DENORMAL_CONTROL
     // Flush denormals to zero on the audio thread: decaying filter and
@@ -66,8 +85,23 @@ static void data_callback(ma_device* dev, void* out, const void* in, ma_uint32 f
     _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
     _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
 #endif
+    const double t0 = fw_time_now();
     g_fn(g_user, (float*)out, (int)frames);
+    const double load = (fw_time_now() - t0) * (double)dev->sampleRate / (double)(frames ? frames : 1);
+    g_load_avg += (load - g_load_avg) * 0.05; // ~20 callbacks
+    atomic_store_explicit(&g_load_bits, f2u((float)g_load_avg), memory_order_relaxed);
+    // (one writer: the audio thread; the UI resets the peak)
+    if ((float)load > u2f(atomic_load_explicit(&g_peak_bits, memory_order_relaxed)))
+        atomic_store_explicit(&g_peak_bits, f2u((float)load), memory_order_relaxed);
 }
+
+void fw_audio_load(float* avg, float* peak) {
+    *avg = u2f(atomic_load_explicit(&g_load_bits, memory_order_relaxed));
+    *peak = u2f(atomic_exchange_explicit(&g_peak_bits, 0u, memory_order_relaxed));
+}
+
+float fw_audio_latency_ms(void) { return g_running ? g_latency_ms : 0.0f; }
+int fw_audio_period_frames(void) { return g_running ? g_period : 0; }
 
 int fw_audio_start(int sample_rate, int period_frames, FwRenderFn fn, void* user) {
     if (g_running) return -1;
@@ -94,6 +128,9 @@ int fw_audio_start(int sample_rate, int period_frames, FwRenderFn fn, void* user
         return -1;
     }
     g_running = 1;
+    g_period = (int)g_device.playback.internalPeriodSizeInFrames;
+    g_latency_ms = 1000.0f * (float)(g_device.playback.internalPeriodSizeInFrames * g_device.playback.internalPeriods) /
+                   (float)g_device.sampleRate;
     snprintf(g_desc, sizeof g_desc, "%.200s | %u Hz | %u-frame period", g_device.playback.name,
              (unsigned)g_device.sampleRate, (unsigned)g_device.playback.internalPeriodSizeInFrames);
     return 0;

@@ -3,9 +3,10 @@
 A virtual modular synthesizer and drum machine, written in C17. See
 [VISION.md](VISION.md) for what it is meant to become and
 [ROADMAP.md](ROADMAP.md) for the plan. **Milestones 1** (engine, core
-modules, WAV recording), **2** (kick module v1), **3** (MIDI input) **and
-4a** (the patch engine: patches as graphs, saved as text files) are
-complete. 4b, the rack UI with cables, is next.
+modules, WAV recording), **2** (kick module v1), **3** (MIDI input), **4a**
+(the patch engine: patches as graphs, saved as text files) **and 4b** (the
+rack UI: panels, cables, module browser, undo) are complete. 5 (LFO,
+sequencer, clock divider, sample & hold) is next.
 
 ## Build and run (Windows, MinGW gcc)
 
@@ -30,12 +31,17 @@ built-in copy of it if that file is missing.
 Smoke test of the live app (opens the window and audio device, plays two
 notes and a kick through the MIDI path, connects the built-in MIDI test
 player, saves the patch to `build/smoke-patch.fwp` and loads it back while
-it plays, removes a module live, records it all, saves a screenshot and one
-with the graph list (`build/smoke-graph.png`), exits; it never touches the
-MIDI settings file or `patches/`):
+it plays, then edits the rack through the same calls the mouse uses: adds a
+VCO and cables it, adds a module and undoes it, moves NOISE so its row is
+pushed aside, and drags a cable with a scripted pointer. It records it all,
+saves three screenshots (`build/smoke.png` mid cable drag,
+`build/smoke-browser.png` with the module browser searching "fil",
+`build/smoke-graph.png` with the F12 graph list) and exits; it never touches
+the MIDI settings file or `patches/`):
 
 ```sh
 FERNWIRE_SMOKE=build/smoke.png ./build/fernwire.exe
+FERNWIRE_SMOKE_MODULES=30 ./build/fernwire.exe   # frame times with a 30-module patch
 ```
 
 ## Playing
@@ -48,13 +54,59 @@ FERNWIRE_SMOKE=build/smoke.png ./build/fernwire.exe
 | Up / Down | octave shift |
 | `1` or the KICK pad | hit the kick (higher on the pad = harder) |
 | CLOCK `RUN` | internal four-on-the-floor clock for the kick, `BPM` knob (`MIDI SYNC` on: MIDI clock takes over when it arrives) |
-| Space or the REC button | start/stop recording (24-bit 48 kHz stereo WAV) |
+| Ctrl+R or the REC button | start/stop recording (24-bit 48 kHz stereo WAV). Space now pans the rack |
 | Knobs | drag vertically (Shift = fine), mouse wheel, double-click = default |
 | Right-click a knob | menu: MIDI learn / clear mapping / reset to default |
-| Esc | cancel MIDI learn, close a dialog |
-| LOAD / SAVE / SAVE AS | patch files in `patches/` (the top bar shows the patch name and `(modified)`) |
-| GRAPH | debug list: modules in processing order, every cable, feedback cables marked |
+| Esc | cancel MIDI learn, a cable drag, a menu or dialog; deselect |
+| LOAD / SAVE / SAVE AS, Ctrl+O / Ctrl+S / Ctrl+Shift+S | patch files in `patches/` (the top bar shows the patch name and `(modified)`) |
+| KEYS or F2 | show / hide the piano strip |
+| F12 | debug list: modules in processing order, every cable, feedback cables marked |
 | Any MIDI input | see [MIDI](#midi) |
+
+Note keys never fire while Ctrl is held (Ctrl+Z, Ctrl+D … are editing
+shortcuts) or while a text field (the browser, Save As) has the keyboard.
+
+## The rack
+
+Modules sit in rows, like a eurorack case: each panel is 380 px tall and
+some number of HP wide (1 HP = 15 px at 100% zoom; VCO 10 HP, KICK 20 HP,
+NOISE 4 HP). Positions snap to whole HP columns and rows, and panels never
+overlap: dragging one into a row pushes its neighbours aside (the ones on
+its left go left, the rest go right); adding or duplicating one inserts it
+and pushes the rest of the row to the right.
+
+| Input | Action |
+|---|---|
+| Ctrl+wheel, Ctrl + / Ctrl − | zoom (25%–300%) around the mouse |
+| Middle-drag, Space+drag, wheel / Shift+wheel | pan |
+| Ctrl+0 | fit the whole patch |
+| Drag a panel (not a control) | move it; click selects it |
+| Drag from a jack to a jack | patch a cable (an input takes one cable: plugging a second one replaces it) |
+| Drag from a patched input | pick that cable up (re-plug it, or drop it on empty space to remove it) |
+| Drag from a patched output | pick up its newest cable by the output end; **Ctrl**+drag adds another cable instead |
+| Ctrl+drag from a patched input | a new cable from the same output |
+| Right-click or double-click empty rack | module browser: type to search (name, category, description), arrows + Enter or click to add the module there |
+| Right-click a panel | module menu: reset knobs, duplicate, delete |
+| Delete / Backspace, Ctrl+D | delete / duplicate the selected module |
+| Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | undo / redo: adding, removing, moving modules, cables, knobs (one step per drag or wheel gesture) |
+| CABLES − / + | cable opacity (20–100%, not saved) |
+
+While a cable is dragged, the jacks it can go to are ringed in its colour.
+Hovering a cable or a jack highlights its cables, and the status line under
+the top bar tells what is under the mouse (a knob's value, a jack's cable).
+New cables cycle through six colours; a cable that is picked up and
+re-plugged keeps its colour.
+
+The layout follows the conventions of software modular racks (HP widths,
+rows, boxed outputs and plain inputs, sagging cables), drawn in Fernwire's
+own style; no panel art, names or code are taken from any product (see
+[VISION.md](VISION.md)).
+
+**Top bar:** LOAD, SAVE, SAVE AS, REC (with the recording time), CPU (the
+audio callback's render time as a share of its period, average bar and
+peak tick), latency (the device buffer; MIDI plays one period later), the
+MIDI device picker (ports, RESCAN, CONNECT / DISCONNECT, clock status, the
+monitor), KEYS, cable opacity and the patch name.
 
 The keyboard is mono with last-note priority. RETRIG on means every new
 key restarts the envelopes; with it off, legato playing doesn't.
@@ -81,8 +133,8 @@ milestone 6 adds more models.
 
 ## MIDI
 
-Pick an input in the MIDI panel (click a port, then CONNECT, or click it
-twice). RESCAN lists newly plugged devices.
+Pick an input with the MIDI button in the top bar (click a port, then
+CONNECT, or click it twice). RESCAN lists newly plugged devices.
 
 MIDI enters the patch through **MIDI modules**; what each note or CC does
 is then a matter of cables, like any other signal:
@@ -99,9 +151,11 @@ the VCA's velocity input (`VEL AMT`, square law); MIDI-TRIG and the CLOCK
 both drive the kick. Any CC also moves the knobs that learned it (a learned
 CC goes only to its knobs).
 
-The MIDI panel's SYNTH CHANNEL, KICK CHANNEL / KICK NOTE and CLOCK SOURCE
-are shortcuts to those params of the first MIDI-CV, MIDI-TRIG and CLOCK in
-the patch; the computer keys, piano and pad send on those channels.
+Channels, the kick note and the clock source are knobs and switches on the
+MIDI-CV, MIDI-TRIG and CLOCK panels. The computer keys and the piano send on
+the first MIDI-CV's channel (channel 1 when it is omni); a KICK panel's pad
+sends the note of the MIDI-TRIG that feeds its `trig` input (else the first
+MIDI-TRIG's note), so hitting it is the same as a MIDI kick.
 
 **MIDI learn:** right-click a knob → *MIDI learn* → move a controller. The
 knob shows `CC74` (or whichever) from then on. Right-click it again →
@@ -124,7 +178,7 @@ block, so the timing between events is kept, whatever the block size.
 1. **The built-in test player.** The last port in the list is always
    *Fernwire test player (built-in)*. Connect it: it streams a 4-bar loop at
    118 BPM as raw MIDI bytes through the same parser a device uses: clock
-   and Start (the kick locks to it, the MIDI panel shows `clock: 118.0 bpm`),
+   and Start (the kick locks to it, the MIDI picker shows `clock: 118.0 bpm`),
    a bass line on channel 1 with running status and velocity-0 note-offs,
    a mod-wheel sweep, a pitch-bend scoop, extra soft kicks on note 36 /
    channel 10, and a sysex message that must be (and is) ignored. Watch
@@ -164,8 +218,8 @@ follows `L`.
 Plain text, one item per line, `#` starts a comment:
 
 ```
-fernwire-patch 1
-module 7 VCF 896 72 "VCF"                  # id, type, x, y (rack position, for 4b), label [seed=0x..]
+fernwire-patch 2
+module 7 VCF 30 0 "VCF"                    # id, type, x (HP column), y (rack row), label [seed=0x..]
 param 7 "CUTOFF" 400                       # value in the param's units
 cable 1 pitch 7 pitch                      # from id, output -> to id, input
 map 1 74 7 "CUTOFF"                        # MIDI channel, CC -> id, param (MIDI learn)
@@ -184,6 +238,11 @@ Loading while playing crossfades from the old patch to the new one over
 5 ms; held notes and a running clock carry over to the new patch's MIDI-CV
 and CLOCK.
 
+**Versions.** Version 2 (4b) stores rack positions as HP column and row.
+Version-1 files (4a) stored pixel positions of the temporary UI: they still
+load, and their modules are laid out in rows in file order. After any load,
+overlapping or off-grid positions are fixed (snapped, then pushed right).
+
 ## Architecture
 
 ```
@@ -192,8 +251,10 @@ src/midi      MIDI parser, timestamped inbox, router, learn table, MIDI modules:
 src/io        WAV writer + recorder, MIDI settings text file
 src/engine    module registry, patch graph, plan hand-off, patch files, render callback; the only
               code (besides the UI) that allocates
+src/rack      rack UI logic without raylib: view/zoom, hit-testing, layout, cable drags, undo,
+              browser search (tested in tests/test_rack_ui.c)
 src/platform  miniaudio audio device, WinMM MIDI input, monotonic clock
-src/app       raylib window, knobs, meters, piano: the only code that sees raylib
+src/app       raylib window, rack drawing and input, top bar, piano: the only code that sees raylib
 tests         unit tests for every module, linked without raylib or miniaudio
 ```
 
@@ -223,9 +284,11 @@ tests         unit tests for every module, linked without raylib or miniaudio
   dither to 24 bits, and FTZ/DAZ on the audio thread. Per-sample math uses
   inline `exp2`/`sin`/`tan`/`tanh` that are tested against libm to within
   a few ulp. MinGW's libm versions are several times slower.
+- **Rack UI** (`src/rack` + `app/rack_ui.c`): see [below](#the-rack-ui-internals).
 - `make test` also runs `check-dsp`, which fails the build if `src/dsp` or
   `src/midi` references raylib/miniaudio/windows.h or calls
-  malloc/free/mutex functions.
+  malloc/free/mutex functions, or if `src/engine` or `src/rack` references
+  raylib.
 
 ## The patch engine
 
@@ -301,6 +364,57 @@ analog drift being evaluated once per (sub-)block: with drift at 0 all three
 sizes are bit-identical. The test allows 1e-4. The reference was made by
 `tools/make_null_ref_m3.c`, built against commit 5e88ca3 (see its header).
 
+## The rack UI internals
+
+**Panels** are data: every registry entry points at an `FwPanelLayout`
+(`engine/panels.c`): width in HP, and widgets (knob, small knob, switch,
+input, output, light, label, meter, pad) at positions in panel pixels, each
+bound to a param or port index; lights read a function of the module (gate,
+trigger and beat counters, kick hits). A type without a layout gets a
+generated one. `src/rack` does all the geometry on these without raylib:
+world ↔ screen at any zoom, hit-testing (closest control wins, jacks
+slightly preferred, never smaller than 6 screen pixels), the no-overlap
+layout, the cable drag state machine, undo / redo and browser search.
+
+**Undo** records actions, not snapshots of the whole patch: a module
+added or removed (with its params, cables and MIDI mappings), a cable
+change on one input, a param change, a move. Undoing a delete brings the
+module back under its old id when it is free (else a fresh id, which later
+steps are remapped to).
+
+**Drawing.** Each panel's static art (background, labels, knob bodies,
+jack sockets, output boxes) is drawn once into a texture at 2x the screen
+resolution and re-drawn only when the zoom changes; textures of panels off
+screen are dropped on a zoom change. Every frame draws the textures and
+then only what moves: knob value arcs and pointers, switch states, lights,
+meters, the pad flash, selection. All cables go into one more texture
+(shadows, cables, plugs, 2x supersampled), re-drawn only when the patch,
+the view, the hover or the opacity changes; a cable being dragged is drawn
+live on top. The moving parts are emitted as triangles into one large
+multi-buffered batch (`app/fastdraw.c`): raylib's own circle and ring
+calls alternate quads and triangles (a new draw call each time) and use a
+fixed segment count, and here every flush otherwise waited for the GPU.
+There is no MSAA (it cost ~4 ms of GPU time per frame here); the
+supersampled textures keep edges smooth.
+
+Frame times on this laptop (AMD Radeon R5 integrated graphics, other apps
+running; `FERNWIRE_SMOKE_MODULES=n`: the default patch, minus modules for
+10, plus voices of VCO / VCF / ADSR / VCA with a mixer per four voices;
+packed in rows and fitted to the window; 300 frames at the 60 fps cap with a
+note held and the clock running). *UI work* is the CPU time from the start
+of the frame until the frame is handed to the GPU:
+
+| Modules | Cables | Zoom | Frame avg | p99 | worst | UI work avg | p99 |
+|---|---|---|---|---|---|---|---|
+| 10 | 18 | 100% | 16.75 ms | 18.6 ms | 19.8 ms | 2.6 ms | 5.2 ms |
+| 30 | 51 | 54% | 16.86 ms | 20.6 ms | 28.1 ms | 3.5 ms | 7.3 ms |
+| 60 | 100 | 27% | 16.79 ms | 18.8 ms | 23.2 ms | 4.2 ms | 9.3 ms |
+
+Before the cable layer, the batch and dropping MSAA, the same 30-module
+patch ran at 42 ms per frame (24 fps). Panning and zooming re-draw the cable
+layer every frame (about 5 ms more for 50 cables), and a zoom change
+re-renders the visible panels once.
+
 ## Files
 
 | File | What it does |
@@ -347,14 +461,22 @@ sizes are bit-identical. The test allows 1e-4. The reference was made by
 | `src/engine/registry.h/.c` | Module type registry: create/destroy, category, colour, default label, description |
 | `src/engine/graph.h/.c` | Patch graph (modules, cables), topological sort with feedback, plan compile and lock-free hand-off, two-phase removal, garbage return |
 | `src/engine/engine.h/.c` | Render callback: plan adoption with load crossfade, sub-blocks, cable crossfades, feedback history, MIDI events at their sample, recorder |
-| `src/engine/patch_file.h/.c` | `.fwp` patch text format: save (atomic rename), tolerant load, the built-in default patch |
+| `src/engine/patch_file.h/.c` | `.fwp` patch text format (version 2: rack positions): save (atomic rename), tolerant load, the built-in default patch |
+| `src/engine/panel.h`, `src/engine/panels.c` | Panel layout data (HP width, knobs, jacks, lights, labels, meter, pad) for all 12 modules, referenced from the registry |
+| `src/rack/view.h/.c` | Rack view: world ↔ screen, zoom around a point, fit, panel geometry (incl. generated layouts), hit-testing |
+| `src/rack/layout.h/.c` | Grid snapping, no-overlap placement (push neighbours aside), insert, layout check / fix, packing into rows |
+| `src/rack/undo.h/.c` | Undo / redo history: module add/remove snapshots, cable, param and move actions, id remapping |
+| `src/rack/edit.h/.c` | Rack edits as undoable steps: add, delete, duplicate, reset, move, knob gestures, the cable drag state machine and cable colours, patch hash, pad note |
+| `src/rack/browser.h/.c` | Module browser search: words over name, label, category and description, ranked |
 | `patches/default.fwp` | The default patch, loaded at start |
 | `src/platform/audio_out.h/.c` | miniaudio playback device (private static copy), FTZ/DAZ on the audio thread |
 | `src/platform/clock.h/.c` | One monotonic clock (QueryPerformanceCounter) for all timestamps |
 | `src/platform/midi_in.h/.c` | MIDI ports: platform-neutral API (in/out listing), WinMM input backend, built-in test player port |
 | `src/app/ui.h/.c` | raylib widgets: knob, on/off toggle, buttons, segmented dB meter, palette, input blocking for popups |
-| `src/app/midi_ui.h/.c` | MIDI panel (ports; channel, kick note, clock source steppers bound to the patch's MIDI modules), monitor, learn menu and knob badges, device autosave |
-| `src/app/main.c` | App: panels built from the patch's modules, Load / Save / Save As, graph debug list, piano / keys / pad as MIDI messages, record toggle, meters, smoke mode |
+| `src/app/midi_ui.h/.c` | MIDI device picker (ports, monitor, clock status), learn menu and knob badges, device autosave |
+| `src/app/rack_ui.h/.c` | The rack: cached panel textures, moving parts, cable layer, drag / pan / zoom / knob / pad input, module browser and menu |
+| `src/app/fastdraw.h/.c` | Batched triangle circles, rings, lines and cable curves; the large multi-buffered render batch |
+| `src/app/main.c` | App: top bar (Load / Save / Save As, REC, CPU, latency, MIDI, keys, cable opacity), status line, piano strip, keys / piano / pad as MIDI messages, F12 graph list, smoke and frame-time modes |
 | `tools/make_null_ref_m3.c` | Generates the null-test reference from the milestone-3 sources (not built by default) |
 | `tests/test.h` | Minimal CHECK / CHECK_NEAR test macros |
 | `tests/test_util.h/.c` | Test helpers: render a module, RMS/peak/DFT, sine-gain measurement |
@@ -372,4 +494,5 @@ sizes are bit-identical. The test allows 1e-4. The reference was made by
 | `tests/test_output.c` | Limiter curve, oversampler passband/stopband, DC blocker, metering, limiter aliasing |
 | `tests/test_io.c` | WAV format/bytes, dither bounds, recorder, default patch + engine integration |
 | `tests/test_kick.c` | Kick pitch sweep/timing/curve, amp shape, accent, DC, clicks at trigger/retrigger, drive aliasing, level vs limiter, CPU; CLOCK; MIX bus |
+| `tests/test_rack_ui.c` | Panel layouts, hit-testing at six zoom levels, no-overlap layout (random drags), cable drag rules, undo / redo sequences (also while rendering), browser search, positions through `.fwp`, pad note |
 | `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, MIDI-TRIG, router, learn by module id, settings round trip, fake MIDI device through the default patch |

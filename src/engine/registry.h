@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "dsp/module.h"
+#include "engine/panel.h"
 
 typedef enum {
     FW_CAT_MIDI,
@@ -29,6 +30,7 @@ typedef struct {
     uint32_t color;           // 0xRRGGBB panel accent
     const char* default_label;
     const char* blurb;        // one line, for the UI
+    const FwPanelLayout* panel; // how it looks in the rack (engine/panels.c)
 } FwModuleType;
 
 int fw_registry_count(void);

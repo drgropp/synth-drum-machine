@@ -54,11 +54,23 @@ Each milestone ends with all tests passing and a commit.
 - Temporary UI: the existing panels bound to the loaded patch, Load / Save /
   Save As, and a debug list of modules and cables.
 
-## 4b. Rack UI  (current)
-- Jacks on every panel, cables dragged with the mouse.
-- Add / remove / move modules in a rack view; patch browser.
+## 4b. Rack UI  ✅
+- A scrollable, zoomable rack: rows of panels with widths in HP, snapped to
+  a grid, dragged to move, neighbours pushed aside (no overlaps).
+- Panel layouts (knobs, jacks, lights, labels, width) in each module's
+  registry entry; boxed outputs, plain inputs.
+- Cables dragged from jack to jack: pick up, re-plug, Ctrl-drag for another
+  cable from an output, drop on empty space to remove. Sagging curves,
+  colours cycling per cable, hover highlight, valid jacks lit while dragging,
+  cable opacity setting.
+- Module browser (searchable, by name and category), delete, duplicate,
+  module menu, undo / redo for every edit (one step per knob drag).
+- Top bar (Load, Save, Save As, REC, CPU, latency, MIDI device), piano strip
+  with show/hide, graph debug list behind F12.
+- Cached panel art and cable layer: a steady 60 fps with 60 modules on this
+  laptop.
 
-## 5. Movement
+## 5. Movement  (current)
 - LFO, step sequencer, clock/divider, sample & hold.
 
 ## 6. Character

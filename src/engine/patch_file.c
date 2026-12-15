@@ -15,21 +15,21 @@
 // random streams (oscillator drift, noise, kick), so it sounds the same to
 // the sample. Positions are the old panel layout.
 const char* const fw_default_patch_text =
-    "fernwire-patch 1\n"
+    "fernwire-patch 2\n"
     "# Fernwire default patch: saw bass/lead + kick\n"
-    "module 1 MIDI-CV 20 72 \"KEYBOARD\"\n"
-    "module 2 VCO 276 72 \"VCO\" seed=0xF3A11\n"
-    "module 3 NOISE 532 72 \"NOISE\" seed=0x5EED\n"
-    "module 4 MIXER 640 72 \"MIXER\"\n"
-    "module 5 ADSR 20 286 \"FILTER ENV\"\n"
-    "module 6 ADSR 606 286 \"AMP ENV\"\n"
-    "module 7 VCF 896 72 \"VCF\"\n"
-    "module 8 VCA 350 286 \"VCA\"\n"
-    "module 9 CLOCK 1118 286 \"CLOCK\"\n"
-    "module 10 MIDI-TRIG 676 420 \"KICK NOTE\"\n"
-    "module 11 KICK 20 420 \"KICK\" seed=0xB00D\n"
-    "module 12 MIX 936 286 \"MIX\"\n"
-    "module 13 OUTPUT 1434 72 \"OUTPUT\"\n"
+    "module 1 MIDI-CV 0 0 \"KEYBOARD\"\n"
+    "module 2 VCO 8 0 \"VCO\" seed=0xF3A11\n"
+    "module 3 NOISE 18 0 \"NOISE\" seed=0x5EED\n"
+    "module 4 MIXER 22 0 \"MIXER\"\n"
+    "module 5 ADSR 40 0 \"FILTER ENV\"\n"
+    "module 6 ADSR 48 0 \"AMP ENV\"\n"
+    "module 7 VCF 30 0 \"VCF\"\n"
+    "module 8 VCA 56 0 \"VCA\"\n"
+    "module 9 CLOCK 0 1 \"CLOCK\"\n"
+    "module 10 MIDI-TRIG 6 1 \"KICK NOTE\"\n"
+    "module 11 KICK 12 1 \"KICK\" seed=0xB00D\n"
+    "module 12 MIX 32 1 \"MIX\"\n"
+    "module 13 OUTPUT 38 1 \"OUTPUT\"\n"
     "param 4 \"LEVEL 1\" 0.8\n"
     "param 7 CUTOFF 400\n"
     "param 7 RES 0.35\n"
@@ -401,7 +401,7 @@ char* fw_patch_save_text(const FwEngine* e) {
     char tmp[FW_LABEL_MAX + 8];
     put(&b, "fernwire-patch %d\n", FW_PATCH_VERSION);
     put(&b, "# Fernwire patch. Plain text: edit freely ('#' = comment).\n");
-    put(&b, "# module <id> <TYPE> <x> <y> \"<label>\" [seed=<hex>]\n");
+    put(&b, "# module <id> <TYPE> <x> <y> \"<label>\" [seed=<hex>]   (x = HP column, y = rack row)\n");
     put(&b, "# param <id> \"<PARAM>\" <value>\n# cable <from id> <output> <to id> <input>\n");
     put(&b, "# map <channel> <cc> <id> \"<PARAM>\"   (MIDI learn)\n\n");
     for (int i = 0; i < g->n_nodes; ++i) {

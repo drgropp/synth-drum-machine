@@ -3,8 +3,8 @@
 // Patch files (.fwp): plain text, one item per line, '#' starts a comment,
 // "double quotes" around names with spaces.
 //
-//   fernwire-patch 1
-//   module <id> <TYPE> <x> <y> "<label>" [seed=<hex>]
+//   fernwire-patch 2
+//   module <id> <TYPE> <x> <y> "<label>" [seed=<hex>]   # x = HP column, y = rack row
 //   param  <id> "<PARAM>" <value>
 //   cable  <from id> <output> <to id> <input>
 //   map    <channel> <cc> <id> "<PARAM>"          # MIDI learn
@@ -20,7 +20,7 @@
 
 #include "engine/engine.h"
 
-#define FW_PATCH_VERSION 1
+#define FW_PATCH_VERSION 2 // 2: x / y are the rack position (HP column, row); 1: 4a pixel positions
 #define FW_PATCH_DIR "patches"
 #define FW_PATCH_DEFAULT_FILE "patches/default.fwp"
 

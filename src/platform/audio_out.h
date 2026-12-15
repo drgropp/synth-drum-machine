@@ -13,4 +13,12 @@ void fw_audio_stop(void);
 // Description of the opened device (name, rate, period) for the UI.
 const char* fw_audio_description(void);
 
+// Audio thread load: render time / period time, smoothed (avg) and the
+// highest since the last call (peak, read and reset). 0..1+ (1 = 100%).
+void fw_audio_load(float* avg, float* peak);
+// Output latency of the device buffer (period x periods), in ms; 0 if closed.
+float fw_audio_latency_ms(void);
+// Period size actually used, in frames; 0 if closed.
+int fw_audio_period_frames(void);
+
 #endif

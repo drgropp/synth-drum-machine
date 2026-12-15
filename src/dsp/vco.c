@@ -9,15 +9,15 @@
 #define MAX_DT 0.45f // keep the BLEP kernels from overlapping too much
 
 static const FwPortDesc k_in[FW_VCO_NUM_IN] = {
-    {"pitch", FW_PORT_PITCH},
-    {"fm", FW_PORT_CV},
-    {"pwm", FW_PORT_CV},
+    {"pitch", FW_PORT_PITCH, 0.0f, 0},
+    {"fm", FW_PORT_CV, 0.0f, 0},
+    {"pwm", FW_PORT_CV, 0.0f, 0},
 };
 static const FwPortDesc k_out[FW_VCO_NUM_OUT] = {
-    {"saw", FW_PORT_AUDIO},
-    {"pulse", FW_PORT_AUDIO},
-    {"tri", FW_PORT_AUDIO},
-    {"sine", FW_PORT_AUDIO},
+    {"saw", FW_PORT_AUDIO, 0.0f, 0},
+    {"pulse", FW_PORT_AUDIO, 0.0f, 0},
+    {"tri", FW_PORT_AUDIO, 0.0f, 0},
+    {"sine", FW_PORT_AUDIO, 0.0f, 0},
 };
 static const FwParamDesc k_params[FW_VCO_NUM_PARAMS] = {
     {"COARSE", "st", -24.0f, 24.0f, 0.0f, FW_CURVE_STEP, 0.0f},
@@ -102,7 +102,7 @@ static void vco_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_vco_class = {
-    "VCO", FW_VCO_NUM_IN, FW_VCO_NUM_OUT, FW_VCO_NUM_PARAMS, k_in, k_out, k_params, vco_reset, vco_process,
+    "VCO", FW_VCO_NUM_IN, FW_VCO_NUM_OUT, FW_VCO_NUM_PARAMS, k_in, k_out, k_params, vco_reset, vco_process, NULL, 0, NULL,
 };
 
 void fw_vco_init(FwVco* v, const char* label, float sample_rate, unsigned seed) {

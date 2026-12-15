@@ -6,8 +6,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "dsp/clock.h"
+#include "dsp/kick.h"
+#include "dsp/output.h"
 #include "dsp/tempo_tracker.h"
-#include "engine/engine.h"
+#include "dsp/vca.h"
+#include "dsp/vcf.h"
+#include "midi/midi_cv.h"
+#include "midi/midi_trig.h"
+#include "tu_engine.h"
 #include "io/midi_settings.h"
 #include "midi/midi_demo.h"
 #include "midi/midi_parser.h"
@@ -225,39 +232,39 @@ void test_midi_inbox_placement(void) {
 // ------------------------------------------------------------------ keyboard / VCA / VCF
 
 void test_keyboard_midi_cvs(void) {
-    FwKeyboard k;
-    fw_keyboard_init(&k, NULL, (float)SR);
-    fw_keyboard_note_on(&k, 69, 0.5f); // A4, half velocity
+    FwMidiCv k;
+    fw_midi_cv_init(&k, NULL, (float)SR);
+    fw_midi_cv_note_on(&k, 69, 0.5f); // A4, half velocity
     fw_module_process(&k.m, FW_BLOCK);
-    CHECK_NEAR(k.m.out[FW_KB_OUT_PITCH][0], 0.75, 1e-6);
-    CHECK_NEAR(k.m.out[FW_KB_OUT_VEL][0], 5.0, 1e-6);
-    CHECK(fw_keyboard_sounding(&k) == 69);
+    CHECK_NEAR(k.m.out[FW_MCV_OUT_PITCH][0], 0.75, 1e-6);
+    CHECK_NEAR(k.m.out[FW_MCV_OUT_VEL][0], 5.0, 1e-6);
+    CHECK(fw_midi_cv_sounding(&k) == 69);
 
     // Bend: +/-2 semitones by default, glides (no step), range knob scales it.
-    fw_keyboard_bend(&k, 1.0f);
+    fw_midi_cv_bend(&k, 1.0f);
     fw_module_process(&k.m, FW_BLOCK);
-    CHECK(k.m.out[FW_KB_OUT_PITCH][0] < 0.75f + 0.02f); // smoothed: no jump on the first sample
+    CHECK(k.m.out[FW_MCV_OUT_PITCH][0] < 0.75f + 0.02f); // smoothed: no jump on the first sample
     for (int i = 0; i < 40; ++i) fw_module_process(&k.m, FW_BLOCK);
-    CHECK_NEAR(k.m.out[FW_KB_OUT_PITCH][FW_BLOCK - 1], 0.75 + 2.0 / 12.0, 1e-4);
-    fw_keyboard_bend(&k, -1.0f);
+    CHECK_NEAR(k.m.out[FW_MCV_OUT_PITCH][FW_BLOCK - 1], 0.75 + 2.0 / 12.0, 1e-4);
+    fw_midi_cv_bend(&k, -1.0f);
     for (int i = 0; i < 40; ++i) fw_module_process(&k.m, FW_BLOCK);
-    CHECK_NEAR(k.m.out[FW_KB_OUT_PITCH][FW_BLOCK - 1], 0.75 - 2.0 / 12.0, 1e-4);
-    fw_param_set_value(&k.m.params[FW_KB_P_BEND], 12.0f);
+    CHECK_NEAR(k.m.out[FW_MCV_OUT_PITCH][FW_BLOCK - 1], 0.75 - 2.0 / 12.0, 1e-4);
+    fw_param_set_value(&k.m.params[FW_MCV_P_BEND], 12.0f);
     for (int i = 0; i < 4; ++i) fw_module_process(&k.m, FW_BLOCK);
-    CHECK_NEAR(k.m.out[FW_KB_OUT_PITCH][FW_BLOCK - 1], 0.75 - 1.0, 1e-4);
-    fw_keyboard_bend(&k, 0.0f);
+    CHECK_NEAR(k.m.out[FW_MCV_OUT_PITCH][FW_BLOCK - 1], 0.75 - 1.0, 1e-4);
+    fw_midi_cv_bend(&k, 0.0f);
 
     // Mod wheel: 0..10 V, smoothed.
-    fw_keyboard_mod(&k, 1.0f);
+    fw_midi_cv_mod(&k, 1.0f);
     fw_module_process(&k.m, FW_BLOCK);
-    CHECK(k.m.out[FW_KB_OUT_MOD][0] < 0.1f && k.m.out[FW_KB_OUT_MOD][0] > 0.0f);
+    CHECK(k.m.out[FW_MCV_OUT_MOD][0] < 0.1f && k.m.out[FW_MCV_OUT_MOD][0] > 0.0f);
     for (int i = 0; i < 100; ++i) fw_module_process(&k.m, FW_BLOCK);
-    CHECK_NEAR(k.m.out[FW_KB_OUT_MOD][FW_BLOCK - 1], 10.0, 1e-3);
+    CHECK_NEAR(k.m.out[FW_MCV_OUT_MOD][FW_BLOCK - 1], 10.0, 1e-3);
 
     // More held notes than slots: the oldest drop, the newest still sounds.
-    for (int n = 30; n < 30 + FW_KB_MAX_HELD + 4; ++n) fw_keyboard_note_on(&k, n, 1.0f);
-    CHECK(k.n_held == FW_KB_MAX_HELD);
-    CHECK(fw_keyboard_sounding(&k) == 30 + FW_KB_MAX_HELD + 3);
+    for (int n = 30; n < 30 + FW_MCV_MAX_HELD + 4; ++n) fw_midi_cv_note_on(&k, n, 1.0f);
+    CHECK(k.n_held == FW_MCV_MAX_HELD);
+    CHECK(fw_midi_cv_sounding(&k) == 30 + FW_MCV_MAX_HELD + 3);
 }
 
 void test_vca_velocity_vcf_mod(void) {
@@ -339,7 +346,7 @@ void test_tempo_tracker(void) {
 
 // Drive a test clock with ticks at given samples; collect trigger onsets.
 typedef struct {
-    FwTempClock* c;
+    FwClock* c;
     long pos;
     long onsets[64];
     float accents[64];
@@ -352,7 +359,7 @@ static void clock_until(ClockRun* r, long until) {
         const int n = (int)(until - r->pos < FW_BLOCK ? until - r->pos : FW_BLOCK);
         fw_module_process(&r->c->m, n);
         for (int s = 0; s < n; ++s) {
-            const int high = r->c->m.out[FW_CLOCK_OUT_TRIG][s] > 5.0f;
+            const int high = r->c->m.out[FW_CLOCK_OUT_CLOCK][s] > 5.0f;
             if (high && !r->was_high && r->n_on < 64) {
                 r->onsets[r->n_on] = r->pos + s;
                 r->accents[r->n_on++] = r->c->m.out[FW_CLOCK_OUT_ACCENT][s];
@@ -363,25 +370,25 @@ static void clock_until(ClockRun* r, long until) {
     }
 }
 
-void test_tempclock_external(void) {
-    static FwTempClock c;
-    fw_tempclock_init(&c, NULL, SR);
+void test_clock_external(void) {
+    static FwClock c;
+    fw_clock_init(&c, NULL, SR);
     ClockRun r = {&c, 0, {0}, {0}, 0, 0};
     g_rng = 4242u;
     const long per = SR * 60 / (120 * 24); // 1000 samples per tick at 120 BPM
     const long t0 = 5000;
 
     clock_until(&r, 2000);
-    fw_tempclock_ext_start(&c);
-    CHECK(fw_tempclock_ext_state(&c) == FW_CLOCK_EXT_STOPPED); // armed: waits for the first tick
+    fw_clock_ext_start(&c);
+    CHECK(fw_clock_ext_state(&c) == FW_CLOCK_EXT_STOPPED); // armed: waits for the first tick
     for (int i = 0; i < 24 * 8; ++i) {
         const long tt = t0 + i * per + (long)(96.0 * urand()); // +/-2 ms jitter
         clock_until(&r, tt);
-        fw_tempclock_ext_tick(&c);
+        fw_clock_ext_tick(&c);
     }
     clock_until(&r, t0 + 24 * 8 * per - 10);
-    CHECK(fw_tempclock_ext_state(&c) == FW_CLOCK_EXT_RUNNING);
-    CHECK_NEAR(fw_tempclock_ext_bpm(&c), 120.0, 0.2);
+    CHECK(fw_clock_ext_state(&c) == FW_CLOCK_EXT_RUNNING);
+    CHECK_NEAR(fw_clock_ext_bpm(&c), 120.0, 0.2);
     CHECK(r.n_on == 8);
     CHECK(r.onsets[0] >= t0 - 96 && r.onsets[0] <= t0 + 96); // downbeat on the first tick
     CHECK(r.accents[0] == FW_CLOCK_ACCENT_DOWNBEAT && r.accents[1] == FW_CLOCK_ACCENT_BEAT);
@@ -395,19 +402,19 @@ void test_tempclock_external(void) {
     CHECK(worst < 0.5 * 96.0); // smoother than the ticks
 
     // Stop: no more beats while ticks continue. Continue: beats again.
-    fw_tempclock_ext_stop(&c);
+    fw_clock_ext_stop(&c);
     long base = t0 + 24 * 8 * per;
     for (int i = 0; i < 48; ++i) {
         clock_until(&r, base + i * per);
-        fw_tempclock_ext_tick(&c);
+        fw_clock_ext_tick(&c);
     }
     CHECK(r.n_on == 8);
-    CHECK(fw_tempclock_ext_state(&c) == FW_CLOCK_EXT_STOPPED);
-    fw_tempclock_ext_continue(&c);
+    CHECK(fw_clock_ext_state(&c) == FW_CLOCK_EXT_STOPPED);
+    fw_clock_ext_continue(&c);
     base += 48 * per;
     for (int i = 0; i < 48; ++i) {
         clock_until(&r, base + i * per);
-        fw_tempclock_ext_tick(&c);
+        fw_clock_ext_tick(&c);
     }
     CHECK(r.n_on == 10);
 
@@ -416,7 +423,7 @@ void test_tempclock_external(void) {
     const long last_tick = base + 47 * per;
     fw_param_set_value(&c.m.params[FW_CLOCK_P_RUN], 1.0f);
     clock_until(&r, r.pos + SR * 6 / 10);
-    CHECK(fw_tempclock_ext_state(&c) == FW_CLOCK_EXT_OFF);
+    CHECK(fw_clock_ext_state(&c) == FW_CLOCK_EXT_OFF);
     CHECK(r.n_on == 12);
     CHECK(r.onsets[10] < last_tick + 3 * per);
     CHECK(r.onsets[11] >= last_tick + SR / 2 && r.onsets[11] < last_tick + SR / 2 + 2 * FW_BLOCK);
@@ -426,71 +433,82 @@ void test_tempclock_external(void) {
 
 static FwEngine g_mengine;
 
-static int rack_index(FwPatch* p, FwModule* m) {
-    for (int i = 0; i < p->rack.count; ++i)
-        if (p->rack.modules[i] == m) return i;
-    return -1;
-}
-
 void test_midi_router(void) {
     FwEngine* e = &g_mengine;
-    fw_engine_init(e, SR);
-    FwPatch* p = &e->patch;
+    tu_engine_default(e, SR);
+    FwMidiCv* kb = (FwMidiCv*)tu_mod(e, "KEYBOARD");
+    FwKick* kick = (FwKick*)tu_mod(e, "KICK");
+    FwClock* clock = (FwClock*)tu_mod(e, "CLOCK");
+    FwModule* trig = tu_mod(e, "KICK NOTE");
     FwMidiRouter* r = &e->router;
     float st[2 * FW_BLOCK];
 
-    // Synth channel 1: other channels ignored; omni takes any.
-    fw_midi_route(r, p, fw_midi_note_on(2, 60, 100), 0);
-    CHECK(fw_keyboard_sounding(&p->kb) == -1);
-    fw_midi_route(r, p, fw_midi_note_on(1, 60, 100), 0);
-    CHECK(fw_keyboard_sounding(&p->kb) == 60);
-    CHECK_NEAR(p->kb.vel, 100.0 / 127.0, 1e-6);
-    fw_midi_route(r, p, fw_midi_note_on(1, 60, 0), 0); // vel 0 = off
-    CHECK(fw_keyboard_sounding(&p->kb) == -1);
-    atomic_store(&r->cfg.synth_channel, FW_MIDI_OMNI);
-    fw_midi_route(r, p, fw_midi_note_on(7, 62, 100), 0);
-    CHECK(fw_keyboard_sounding(&p->kb) == 62);
-    fw_midi_route(r, p, fw_midi_cc(7, 123, 0), 0); // all notes off
-    CHECK(fw_keyboard_sounding(&p->kb) == -1);
-    atomic_store(&r->cfg.synth_channel, 1);
+    // MIDI-CV on channel 1: other channels ignored; omni (0) takes any.
+    tu_route(e, fw_midi_note_on(2, 60, 100));
+    CHECK(fw_midi_cv_sounding(kb) == -1);
+    tu_route(e, fw_midi_note_on(1, 60, 100));
+    CHECK(fw_midi_cv_sounding(kb) == 60);
+    CHECK_NEAR(kb->vel, 100.0 / 127.0, 1e-6);
+    tu_route(e, fw_midi_note_on(1, 60, 0)); // vel 0 = off
+    CHECK(fw_midi_cv_sounding(kb) == -1);
+    tu_set(&kb->m, "CHANNEL", 0.0f);
+    tu_route(e, fw_midi_note_on(7, 62, 100));
+    CHECK(fw_midi_cv_sounding(kb) == 62);
+    tu_route(e, fw_midi_cc(7, 123, 0)); // all notes off
+    CHECK(fw_midi_cv_sounding(kb) == -1);
 
-    // Kick: note 36 on channel 10 hits (velocity -> accent); never the synth.
-    const unsigned h0 = fw_kick_hits(&p->kick);
-    fw_midi_route(r, p, fw_midi_note_on(10, 36, 127), 0);
-    CHECK(fw_kick_hits(&p->kick) == h0 + 1);
-    fw_midi_route(r, p, fw_midi_note_on(10, 36, 0), 0); // its note off: nothing
-    fw_midi_route(r, p, fw_midi_note_on(10, 38, 127), 0); // other note on ch 10: nothing
-    fw_midi_route(r, p, fw_midi_note_on(1, 36, 127), 0);  // note 36 on ch 1: synth
-    CHECK(fw_kick_hits(&p->kick) == h0 + 1);
-    CHECK(fw_keyboard_sounding(&p->kb) == 36);
-    fw_midi_route(r, p, fw_midi_note_off(1, 36), 0);
-    atomic_store(&r->cfg.kick_note, 38);
-    fw_midi_route(r, p, fw_midi_note_on(10, 38, 127), 0);
-    CHECK(fw_kick_hits(&p->kick) == h0 + 2);
-
-    // Pitch bend and mod wheel reach the keyboard.
-    fw_midi_route(r, p, fw_midi_bend(1, 0.5f), 0);
-    CHECK_NEAR(p->kb.bend, 0.5, 1e-3);
-    fw_midi_route(r, p, fw_midi_cc(1, 1, 127), 0);
-    CHECK_NEAR(p->kb.mod, 1.0, 1e-6);
-    fw_midi_route(r, p, fw_midi_cc(2, 1, 0), 0); // other channel: not the synth's wheel
-    CHECK_NEAR(p->kb.mod, 1.0, 1e-6);
-
-    // Clock source: internal ignores MIDI clock; MIDI follows it.
-    atomic_store(&r->cfg.clock_source, FW_CLOCK_SRC_INTERNAL);
-    fw_midi_route(r, p, fw_midi_system(0xFA), 0);
-    fw_midi_route(r, p, fw_midi_system(0xF8), 0);
-    CHECK(fw_tempclock_ext_state(&p->clock) == FW_CLOCK_EXT_OFF);
-    atomic_store(&r->cfg.clock_source, FW_CLOCK_SRC_MIDI);
-    fw_midi_route(r, p, fw_midi_system(0xFA), 0);
-    fw_midi_route(r, p, fw_midi_system(0xF8), 0);
-    CHECK(fw_tempclock_ext_state(&p->clock) == FW_CLOCK_EXT_RUNNING);
-    fw_midi_route(r, p, fw_midi_system(0xFC), 0);
-    CHECK(fw_tempclock_ext_state(&p->clock) == FW_CLOCK_EXT_STOPPED);
-    // Switching the source to internal hands the clock back on the next render.
-    atomic_store(&r->cfg.clock_source, FW_CLOCK_SRC_INTERNAL);
+    // MIDI-TRIG claims note 36 on channel 10: the kick hits, and the omni
+    // MIDI-CV never hears it.
+    const unsigned h0 = fw_kick_hits(kick);
+    tu_route(e, fw_midi_note_on(10, 36, 127));
     fw_engine_render(e, st, FW_BLOCK);
-    CHECK(fw_tempclock_ext_state(&p->clock) == FW_CLOCK_EXT_OFF);
+    CHECK(fw_kick_hits(kick) == h0 + 1);
+    CHECK(fw_midi_cv_sounding(kb) == -1);
+    tu_route(e, fw_midi_note_on(10, 36, 0)); // its note off: nothing
+    tu_route(e, fw_midi_note_on(10, 38, 127)); // other note: the omni synth plays it
+    CHECK(fw_midi_cv_sounding(kb) == 38);
+    tu_route(e, fw_midi_note_off(10, 38));
+    tu_set(&kb->m, "CHANNEL", 1.0f);
+    tu_route(e, fw_midi_note_on(1, 36, 127)); // note 36 on ch 1: synth
+    fw_engine_render(e, st, FW_BLOCK);
+    CHECK(fw_kick_hits(kick) == h0 + 1);
+    CHECK(fw_midi_cv_sounding(kb) == 36);
+    tu_route(e, fw_midi_note_off(1, 36));
+    tu_set(trig, "NOTE", 38.0f);
+    tu_route(e, fw_midi_note_on(10, 38, 127));
+    fw_engine_render(e, st, FW_BLOCK);
+    CHECK(fw_kick_hits(kick) == h0 + 2);
+    // Velocity -> accent output (0..10 V) while the trigger is high.
+    tu_route(e, fw_midi_note_on(10, 38, 64));
+    fw_engine_render(e, st, FW_BLOCK);
+    CHECK_NEAR(trig->out[FW_MTRIG_OUT_ACCENT][0], 64.0 / 127.0 * 10.0, 1e-5);
+    CHECK(trig->out[FW_MTRIG_OUT_TRIG][0] > 5.0f);
+
+    // Pitch bend and mod wheel reach the MIDI-CV.
+    tu_route(e, fw_midi_bend(1, 0.5f));
+    CHECK_NEAR(kb->bend, 0.5, 1e-3);
+    tu_route(e, fw_midi_cc(1, 1, 127));
+    CHECK_NEAR(kb->mod, 1.0, 1e-6);
+    tu_route(e, fw_midi_cc(2, 1, 0)); // other channel: not this module's wheel
+    CHECK_NEAR(kb->mod, 1.0, 1e-6);
+    for (int i = 0; i < 20; ++i) fw_engine_render(e, st, FW_BLOCK);
+    CHECK_NEAR(kb->m.out[FW_MCV_OUT_BEND][0], 2.5, 1e-3); // bend output: +/-5 V
+
+    // CLOCK: MIDI SYNC off ignores MIDI clock; on follows it.
+    tu_set(&clock->m, "MIDI SYNC", 0.0f);
+    tu_route(e, fw_midi_system(0xFA));
+    tu_route(e, fw_midi_system(0xF8));
+    CHECK(fw_clock_ext_state(clock) == FW_CLOCK_EXT_OFF);
+    tu_set(&clock->m, "MIDI SYNC", 1.0f);
+    tu_route(e, fw_midi_system(0xFA));
+    tu_route(e, fw_midi_system(0xF8));
+    CHECK(fw_clock_ext_state(clock) == FW_CLOCK_EXT_RUNNING);
+    tu_route(e, fw_midi_system(0xFC));
+    CHECK(fw_clock_ext_state(clock) == FW_CLOCK_EXT_STOPPED);
+    // Switching MIDI SYNC off hands the clock back on the next render.
+    tu_set(&clock->m, "MIDI SYNC", 0.0f);
+    fw_engine_render(e, st, FW_BLOCK);
+    CHECK(fw_clock_ext_state(clock) == FW_CLOCK_EXT_OFF);
 
     // The monitor saw the messages, but not the clock ticks.
     FwMidiMonitorItem it;
@@ -504,85 +522,72 @@ void test_midi_router(void) {
 
 void test_midi_learn_settings(void) {
     FwEngine* e = &g_mengine;
-    fw_engine_init(e, SR);
-    FwPatch* p = &e->patch;
+    tu_engine_default(e, SR);
     FwMidiRouter* r = &e->router;
-    const int vcf = rack_index(p, &p->vcf.m), kick = rack_index(p, &p->kick.m);
-    const int s_cut = fw_learn_slot(vcf, FW_VCF_P_CUTOFF), s_res = fw_learn_slot(vcf, FW_VCF_P_RES);
-    FwParam* cutoff = &p->vcf.m.params[FW_VCF_P_CUTOFF];
+    FwMidiCv* kb = (FwMidiCv*)tu_mod(e, "KEYBOARD");
+    FwModule* vcf = tu_mod(e, "VCF");
+    const int vcf_id = tu_id(e, "VCF"), kick_id = tu_id(e, "KICK");
+    FwParam* cutoff = &vcf->params[FW_VCF_P_CUTOFF];
+    FwLearnTarget t;
 
     // Learn: arm CUTOFF, move CC 74 on channel 3: captured and applied.
     const unsigned v0 = fw_learn_version(&r->learn);
-    fw_learn_arm(&r->learn, s_cut);
-    CHECK(fw_learn_armed(&r->learn) == s_cut);
-    fw_midi_route(r, p, fw_midi_cc(3, 74, 127), 0);
+    fw_learn_arm(&r->learn, vcf_id, FW_VCF_P_CUTOFF);
+    CHECK(fw_learn_armed(&r->learn, &t) && t.id == vcf_id && t.param == FW_VCF_P_CUTOFF);
+    tu_route(e, fw_midi_cc(3, 74, 127));
     int ch = 0, cc = 0;
-    CHECK(fw_learn_get(&r->learn, s_cut, &ch, &cc) && ch == 3 && cc == 74);
-    CHECK(fw_learn_armed(&r->learn) == FW_LEARN_NONE);
+    CHECK(fw_learn_get(&r->learn, vcf_id, FW_VCF_P_CUTOFF, &ch, &cc) && ch == 3 && cc == 74);
+    CHECK(!fw_learn_armed(&r->learn, NULL));
     CHECK(fw_learn_version(&r->learn) != v0);
     CHECK_NEAR(fw_param_get_norm(cutoff), 1.0, 1e-6);
-    fw_midi_route(r, p, fw_midi_cc(3, 74, 0), 0);
+    tu_route(e, fw_midi_cc(3, 74, 0));
     CHECK_NEAR(fw_param_get_norm(cutoff), 0.0, 1e-6);
-    fw_midi_route(r, p, fw_midi_cc(4, 74, 100), 0); // other channel: not this mapping
+    tu_route(e, fw_midi_cc(4, 74, 100)); // other channel: not this mapping
     CHECK_NEAR(fw_param_get_norm(cutoff), 0.0, 1e-6);
 
     // One controller, two knobs.
-    fw_learn_arm(&r->learn, s_res);
-    fw_midi_route(r, p, fw_midi_cc(3, 74, 64), 0);
+    fw_learn_arm(&r->learn, vcf_id, FW_VCF_P_RES);
+    tu_route(e, fw_midi_cc(3, 74, 64));
     CHECK_NEAR(fw_param_get_norm(cutoff), 64.0 / 127.0, 1e-6);
-    CHECK_NEAR(fw_param_get_norm(&p->vcf.m.params[FW_VCF_P_RES]), 64.0 / 127.0, 1e-6);
+    CHECK_NEAR(fw_param_get_norm(&vcf->params[FW_VCF_P_RES]), 64.0 / 127.0, 1e-6);
 
-    // A knob that learned the mod wheel takes it over from the filter.
-    const int s_lvl = fw_learn_slot(kick, FW_KICK_P_LEVEL);
-    fw_learn_arm(&r->learn, s_lvl);
-    fw_midi_route(r, p, fw_midi_cc(1, 1, 30), 0); // captured: does not move the wheel CV
-    CHECK(p->kb.mod == 0.0f);
-    fw_midi_route(r, p, fw_midi_cc(1, 1, 90), 0);
-    CHECK(p->kb.mod == 0.0f);
-    CHECK_NEAR(fw_param_get_norm(&p->kick.m.params[FW_KICK_P_LEVEL]), 90.0 / 127.0, 1e-6);
+    // A knob that learned the mod wheel takes it over from MIDI-CV.
+    fw_learn_arm(&r->learn, kick_id, FW_KICK_P_LEVEL);
+    tu_route(e, fw_midi_cc(1, 1, 30)); // captured: does not move the wheel CV
+    CHECK(kb->mod == 0.0f);
+    tu_route(e, fw_midi_cc(1, 1, 90));
+    CHECK(kb->mod == 0.0f);
+    CHECK_NEAR(fw_param_get_norm(&tu_mod(e, "KICK")->params[FW_KICK_P_LEVEL]), 90.0 / 127.0, 1e-6);
 
     // Clear (right-click again): the knob no longer follows.
-    fw_learn_clear(&r->learn, s_res);
-    fw_midi_route(r, p, fw_midi_cc(3, 74, 10), 0);
-    CHECK_NEAR(fw_param_get_norm(&p->vcf.m.params[FW_VCF_P_RES]), 64.0 / 127.0, 1e-6);
+    fw_learn_clear(&r->learn, vcf_id, FW_VCF_P_RES);
+    tu_route(e, fw_midi_cc(3, 74, 10));
+    CHECK_NEAR(fw_param_get_norm(&vcf->params[FW_VCF_P_RES]), 64.0 / 127.0, 1e-6);
 
-    // Save / load round trip, with every setting changed.
-    atomic_store(&r->cfg.synth_channel, 5);
-    atomic_store(&r->cfg.kick_channel, 0);
-    atomic_store(&r->cfg.kick_note, 38);
-    atomic_store(&r->cfg.clock_source, FW_CLOCK_SRC_INTERNAL);
-    CHECK(fw_midi_settings_save("build/test_midi_settings.txt", r, &p->rack, "My Keys 2") == 0);
+    // Keyed by module id: mappings follow the module wherever it moves, and
+    // go away with it. Removing the KICK drops its mapping, not the VCF's.
+    fw_graph_remove(&e->graph, kick_id);
+    CHECK(!fw_learn_get(&r->learn, kick_id, FW_KICK_P_LEVEL, NULL, NULL));
+    CHECK(fw_learn_get(&r->learn, vcf_id, FW_VCF_P_CUTOFF, NULL, NULL));
+    // A table full of mappings refuses more, without breaking.
+    fw_learn_clear_all(&r->learn);
+    int ok = 0;
+    for (int i = 0; i < FW_LEARN_MAX + 3; ++i) ok += fw_learn_set(&r->learn, 1000 + i, 0, 1, i & 127) == 0;
+    CHECK(ok == FW_LEARN_MAX);
+    CHECK(fw_learn_set(&r->learn, 5, 0, 17, 1) == -1 && fw_learn_set(&r->learn, 5, 0, 1, 128) == -1);
 
-    static FwMidiRouter r2;
-    fw_midi_router_init(&r2);
-    fw_learn_set(&r2.learn, s_res, 9, 9); // loading replaces old mappings
+    // Settings file: the device only (milestone 3 lines are ignored).
+    CHECK(fw_midi_settings_save("build/test_midi_settings.txt", "My Keys 2") == 0);
     char dev[128] = "x";
-    CHECK(fw_midi_settings_load("build/test_midi_settings.txt", &r2, &p->rack, dev, sizeof dev) == 2);
+    CHECK(fw_midi_settings_load("build/test_midi_settings.txt", dev, sizeof dev) == 0);
     CHECK(strcmp(dev, "My Keys 2") == 0);
-    CHECK(atomic_load(&r2.cfg.synth_channel) == 5);
-    CHECK(atomic_load(&r2.cfg.kick_channel) == 0);
-    CHECK(atomic_load(&r2.cfg.kick_note) == 38);
-    CHECK(atomic_load(&r2.cfg.clock_source) == FW_CLOCK_SRC_INTERNAL);
-    int identical = 1;
-    for (int s = 0; s < FW_LEARN_SLOTS; ++s) {
-        int c1 = 0, n1 = 0, c2 = 0, n2 = 0;
-        const int a = fw_learn_get(&r->learn, s, &c1, &n1), b = fw_learn_get(&r2.learn, s, &c2, &n2);
-        if (a != b || c1 != c2 || n1 != n2) identical = 0;
-    }
-    CHECK(identical);
-
-    // A hand-edited file: comments, junk, unknown knobs and bad numbers are skipped.
     FILE* f = fopen("build/test_midi_junk.txt", "w");
-    fprintf(f, "# hello\n\n  synth_channel 99  \nbogus line\nmap 1 7 NOPE / LEVEL\nmap 1 300 VCF / RES\n"
-               "map 2 71 VCF / RES   # resonance\nmap 2 72 VCF/RES\nclock_source midi\nkick_note -4\n");
+    fprintf(f, "# hello\n\n  synth_channel 99  \nbogus line\nmap 1 7 NOPE / LEVEL\ndevice   Old Keys  # note\n"
+               "devices nope\n");
     fclose(f);
-    CHECK(fw_midi_settings_load("build/test_midi_junk.txt", &r2, &p->rack, NULL, 0) == 1);
-    CHECK(atomic_load(&r2.cfg.synth_channel) == 16);
-    CHECK(atomic_load(&r2.cfg.kick_note) == 0);
-    CHECK(atomic_load(&r2.cfg.clock_source) == FW_CLOCK_SRC_MIDI);
-    CHECK(fw_learn_get(&r2.learn, s_res, &ch, &cc) && ch == 2 && cc == 71);
-    CHECK(!fw_learn_get(&r2.learn, s_cut, NULL, NULL));
-    CHECK(fw_midi_settings_load("build/does-not-exist.txt", &r2, &p->rack, NULL, 0) == -1);
+    CHECK(fw_midi_settings_load("build/test_midi_junk.txt", dev, sizeof dev) == 0);
+    CHECK(strcmp(dev, "Old Keys") == 0);
+    CHECK(fw_midi_settings_load("build/does-not-exist.txt", dev, sizeof dev) == -1);
 }
 
 // ------------------------------------------------------------------ engine: timing and full patch
@@ -611,7 +616,7 @@ void test_engine_event_placement(void) {
     float* y2 = (float*)calloc(total, sizeof(float));
     const double t1 = 0.0123;  // sample 590.4 -> 590
     for (int run = 0; run < 2; ++run) {
-        fw_engine_init(&g_mengine, SR);
+        tu_engine_default(&g_mengine, SR);
         g_mengine.now = fake_now;
         fw_engine_send_at(&g_mengine, FW_MIDI_SRC_DEVICE, t1 + run * 37.0 / SR, fw_midi_note_on(10, 36, 127));
         long pos = 0;
@@ -640,7 +645,6 @@ static void device_bytes(FwEngine* e, FwMidiParser* p, double t, const uint8_t* 
 
 void test_midi_full_patch(void) {
     FwEngine* e = &g_mengine;
-    FwPatch* p = &e->patch;
     const int frames = 480;
     FwMidiParser parser;
     float pl, pr, pre;
@@ -648,16 +652,16 @@ void test_midi_full_patch(void) {
     // 1) Velocity: the same note at velocity 127 and 40 (VEL AMT 50%).
     float peaks[2];
     for (int run = 0; run < 2; ++run) {
-        fw_engine_init(e, SR);
+        tu_engine_default(e, SR);
         e->now = fake_now;
         fw_midi_parser_reset(&parser);
         const uint8_t on[] = {0x90, 57, (uint8_t)(run ? 40 : 127)};
         device_bytes(e, &parser, 0.01, on, 3);
         long pos = 0;
         render_cb(e, NULL, SR / 2, frames, &pos);
-        fw_output_take_peaks(&p->out, &pl, &pr, &pre);
+        fw_output_take_peaks((FwOutput*)tu_mod(e, "OUTPUT"), &pl, &pr, &pre);
         peaks[run] = pre;
-        CHECK_NEAR(p->kb.m.out[FW_KB_OUT_PITCH][0], -0.25, 1e-5); // A3
+        CHECK_NEAR(tu_mod(e, "KEYBOARD")->out[FW_MCV_OUT_PITCH][0], -0.25, 1e-5); // A3
     }
     const double expect = fw_vca_velocity(40.0f / 127.0f, 0.5f);
     printf("    velocity 40 vs 127: level %.3f (expected %.3f)\n", peaks[1] / peaks[0], expect);
@@ -666,9 +670,13 @@ void test_midi_full_patch(void) {
     // 2) The built-in test player as a fake MIDI device: clock at 118 BPM
     //    with +/-1.5 ms jitter, Start, bass notes (running status, vel-0
     //    note-offs), mod wheel, sysex, extra kick notes. 4.5 s of it.
-    fw_engine_init(e, SR);
+    tu_engine_default(e, SR);
     e->now = fake_now;
     fw_midi_parser_reset(&parser);
+    FwMidiCv* kb = (FwMidiCv*)tu_mod(e, "KEYBOARD");
+    FwKick* kick = (FwKick*)tu_mod(e, "KICK");
+    FwClock* clock = (FwClock*)tu_mod(e, "CLOCK");
+    FwOutput* out = (FwOutput*)tu_mod(e, "OUTPUT");
     FwMidiDemo demo;
     fw_midi_demo_init(&demo);
     g_rng = 31337u;
@@ -686,20 +694,20 @@ void test_midi_full_patch(void) {
     int max_mod = 0, notes_seen = 0;
     for (int done = 0; done < total; done += frames) {
         render_cb(e, y + done, frames, frames, &pos);
-        fw_output_take_peaks(&p->out, &pl, &pr, &pre);
+        fw_output_take_peaks(out, &pl, &pr, &pre);
         worst_pre = fmaxf(worst_pre, pre);
-        if (p->kb.mod * 127.0f > (float)max_mod) max_mod = (int)(p->kb.mod * 127.0f + 0.5f);
-        notes_seen += fw_keyboard_sounding(&p->kb) >= 0;
+        if (kb->mod * 127.0f > (float)max_mod) max_mod = (int)(kb->mod * 127.0f + 0.5f);
+        notes_seen += fw_midi_cv_sounding(kb) >= 0;
     }
     const double beats = (total_s - start) / (60.0 / FW_MIDI_DEMO_BPM);
     const int expect_beats = (int)beats + 1; // downbeat at the start
     const int ghost_kicks = 2;               // last off-beat of bars 1 and 2
     printf("    fake device: %d ticks, tempo %.2f BPM, %u kick hits (%d beats + %d notes), peak %.1f dBFS\n", ticks,
-           fw_tempclock_ext_bpm(&p->clock), fw_kick_hits(&p->kick), expect_beats, ghost_kicks,
+           fw_clock_ext_bpm(clock), fw_kick_hits(kick), expect_beats, ghost_kicks,
            20.0 * log10(worst_pre));
-    CHECK(fw_tempclock_ext_state(&p->clock) == FW_CLOCK_EXT_RUNNING);
-    CHECK_NEAR(fw_tempclock_ext_bpm(&p->clock), FW_MIDI_DEMO_BPM, 0.2);
-    CHECK(fw_kick_hits(&p->kick) == (unsigned)(expect_beats + ghost_kicks));
+    CHECK(fw_clock_ext_state(clock) == FW_CLOCK_EXT_RUNNING);
+    CHECK_NEAR(fw_clock_ext_bpm(clock), FW_MIDI_DEMO_BPM, 0.2);
+    CHECK(fw_kick_hits(kick) == (unsigned)(expect_beats + ghost_kicks));
     CHECK(notes_seen > 100);  // the bass line played (callbacks with a key down)
     CHECK(max_mod > 50);      // the mod wheel moved the filter CV
     CHECK(tu_all_finite(y, total));
@@ -718,4 +726,38 @@ void test_midi_full_patch(void) {
     CHECK(on > 10 && ccs > 10 && bad == 0);
     CHECK(kick_on >= 1); // (the 64-entry monitor ring fills: the UI drains it every frame)
     free(y);
+}
+
+void test_midi_trig(void) {
+    FwMidiTrig t;
+    fw_midi_trig_init(&t, NULL, (float)SR);
+    TestSrc thru, acc;
+    tsrc_fill(&thru, 0.0f);
+    tsrc_fill(&acc, 3.0f);
+    fw_set_input(&t.m, FW_MTRIG_IN_TRIG, thru.buf);
+    fw_set_input(&t.m, FW_MTRIG_IN_ACCENT, acc.buf);
+    const FwMidiMsg on = fw_midi_note_on(10, 36, 127);
+    // Its note claims; other notes and channels pass.
+    CHECK(fw_midi_trig_midi(&t.m, &on) == 1);
+    const FwMidiMsg other = fw_midi_note_on(10, 37, 127), other_ch = fw_midi_note_on(9, 36, 127);
+    CHECK(fw_midi_trig_midi(&t.m, &other) == 0 && fw_midi_trig_midi(&t.m, &other_ch) == 0);
+    fw_module_process(&t.m, FW_BLOCK);
+    fw_module_process(&t.m, FW_BLOCK); // 2 ms = 96 samples of trigger, velocity as accent
+    CHECK(t.m.out[FW_MTRIG_OUT_TRIG][95 - FW_BLOCK] == 10.0f && t.m.out[FW_MTRIG_OUT_TRIG][96 - FW_BLOCK] == 0.0f);
+    CHECK(t.m.out[FW_MTRIG_OUT_ACCENT][0] == 10.0f);
+    CHECK(t.m.out[FW_MTRIG_OUT_ACCENT][96 - FW_BLOCK] == 3.0f); // then the thru accent
+    // Thru: the input trigger passes when no MIDI hit sounds.
+    tsrc_fill(&thru, 10.0f);
+    fw_module_process(&t.m, FW_BLOCK);
+    CHECK(t.m.out[FW_MTRIG_OUT_TRIG][0] == 10.0f);
+    // A MIDI hit while the thru trigger is high: one low sample first, so
+    // the drum sees a new edge.
+    const FwMidiMsg soft = fw_midi_note_on(10, 36, 64);
+    fw_midi_trig_midi(&t.m, &soft);
+    fw_module_process(&t.m, FW_BLOCK);
+    CHECK(t.m.out[FW_MTRIG_OUT_TRIG][0] == 0.0f && t.m.out[FW_MTRIG_OUT_TRIG][1] == 10.0f);
+    CHECK_NEAR(t.m.out[FW_MTRIG_OUT_ACCENT][1], 64.0 / 127.0 * 10.0, 1e-5);
+    // Omni.
+    fw_param_set_value(&t.m.params[FW_MTRIG_P_CHANNEL], 0.0f);
+    CHECK(fw_midi_trig_midi(&t.m, &other_ch) == 1);
 }

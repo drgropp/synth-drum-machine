@@ -1,0 +1,476 @@
+#include "engine/patch_file.h"
+
+#include <errno.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "engine/alloc.h"
+
+// ---------------------------------------------------------------- default
+
+// The hard-wired patch of milestones 1-3, as a patch. Seeds keep the old
+// random streams (oscillator drift, noise, kick), so it sounds the same to
+// the sample. Positions are the old panel layout.
+const char* const fw_default_patch_text =
+    "fernwire-patch 1\n"
+    "# Fernwire default patch: saw bass/lead + kick\n"
+    "module 1 MIDI-CV 20 72 \"KEYBOARD\"\n"
+    "module 2 VCO 276 72 \"VCO\" seed=0xF3A11\n"
+    "module 3 NOISE 532 72 \"NOISE\" seed=0x5EED\n"
+    "module 4 MIXER 640 72 \"MIXER\"\n"
+    "module 5 ADSR 20 286 \"FILTER ENV\"\n"
+    "module 6 ADSR 606 286 \"AMP ENV\"\n"
+    "module 7 VCF 896 72 \"VCF\"\n"
+    "module 8 VCA 350 286 \"VCA\"\n"
+    "module 9 CLOCK 1118 286 \"CLOCK\"\n"
+    "module 10 MIDI-TRIG 676 420 \"KICK NOTE\"\n"
+    "module 11 KICK 20 420 \"KICK\" seed=0xB00D\n"
+    "module 12 MIX 936 286 \"MIX\"\n"
+    "module 13 OUTPUT 1434 72 \"OUTPUT\"\n"
+    "param 4 \"LEVEL 1\" 0.8\n"
+    "param 7 CUTOFF 400\n"
+    "param 7 RES 0.35\n"
+    "param 7 \"CV AMT\" 0.45\n"
+    "param 7 KEYTRK 0.5\n"
+    "param 5 ATTACK 0.002\n"
+    "param 5 DECAY 0.35\n"
+    "param 5 SUSTAIN 0.15\n"
+    "param 5 RELEASE 0.35\n"
+    "param 6 ATTACK 0.003\n"
+    "param 6 DECAY 0.5\n"
+    "param 6 SUSTAIN 0.7\n"
+    "param 6 RELEASE 0.3\n"
+    "cable 1 pitch 2 pitch\n"
+    "cable 1 pitch 7 pitch\n"
+    "cable 1 vel 8 vel\n"
+    "cable 1 mod 7 mod\n"
+    "cable 2 saw 4 in1\n"
+    "cable 2 pulse 4 in2\n"
+    "cable 2 tri 4 in3\n"
+    "cable 3 white 4 in4\n"
+    "cable 4 out 7 in\n"
+    "cable 1 gate 5 gate\n"
+    "cable 1 retrig 5 trig\n"
+    "cable 1 gate 6 gate\n"
+    "cable 1 retrig 6 trig\n"
+    "cable 5 env 7 cv\n"
+    "cable 7 lp 8 in\n"
+    "cable 6 env 8 cv\n"
+    "cable 8 out 12 synth\n"
+    "cable 9 clock 10 trig\n"
+    "cable 9 accent 10 accent\n"
+    "cable 10 trig 11 trig\n"
+    "cable 10 accent 11 accent\n"
+    "cable 11 out 12 kick\n"
+    "cable 12 out 13 l\n";
+
+// ---------------------------------------------------------------- parsing
+
+#define MAX_TOK 8
+
+// Split a line into tokens (quoted tokens keep their spaces; '#' outside
+// quotes ends the line). Modifies the line. Returns the token count, -1 if
+// a quote is not closed.
+static int tokenize(char* s, char** tok) {
+    int n = 0;
+    for (;;) {
+        while (*s == ' ' || *s == '\t' || *s == '\r') ++s;
+        if (!*s || *s == '#') return n;
+        if (n == MAX_TOK) return n; // extra tokens: ignored
+        if (*s == '"') {
+            char* end = strchr(s + 1, '"');
+            if (!end) return -1;
+            *end = '\0';
+            tok[n++] = s + 1;
+            s = end + 1;
+            continue;
+        }
+        tok[n++] = s;
+        while (*s && *s != ' ' && *s != '\t' && *s != '\r') ++s;
+        if (*s) *s++ = '\0';
+    }
+}
+
+static int parse_int(const char* s, long lo, long hi, int* out) {
+    char* end;
+    errno = 0;
+    const long v = strtol(s, &end, 0);
+    if (end == s || *end || errno || v < lo || v > hi) return -1;
+    *out = (int)v;
+    return 0;
+}
+
+static int parse_float(const char* s, float* out) {
+    char* end;
+    const float v = strtof(s, &end);
+    if (end == s || *end || !isfinite(v)) return -1;
+    *out = v;
+    return 0;
+}
+
+static void skip(FwPatchLoadInfo* info, int line, const char* fmt, ...) {
+    ++info->skipped;
+    if (info->first_bad) return;
+    info->first_bad = line;
+    va_list ap;
+    va_start(ap, fmt);
+    char msg[128];
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    snprintf(info->problem, sizeof info->problem, "line %d: %s", line, msg);
+}
+
+static int is_blank(const char* s) {
+    while (*s == ' ' || *s == '\t' || *s == '\r') ++s;
+    return !*s || *s == '#';
+}
+
+// Calls fn for every line: (line number, tokens). Returns 0, -1 (no memory).
+typedef void (*LineFn)(void* ctx, int line, char** tok, int n, int bad_quote);
+static int for_lines(const char* text, LineFn fn, void* ctx) {
+    const size_t len = strlen(text);
+    char* buf = fw_alloc(len + 1);
+    if (!buf) return -1;
+    memcpy(buf, text, len + 1);
+    int line = 0;
+    for (char* s = buf; s;) {
+        char* nl = strchr(s, '\n');
+        if (nl) *nl = '\0';
+        ++line;
+        if (!is_blank(s)) {
+            char* tok[MAX_TOK];
+            const int n = tokenize(s, tok);
+            fn(ctx, line, tok, n < 0 ? 0 : n, n < 0);
+        }
+        s = nl ? nl + 1 : NULL;
+    }
+    fw_free(buf);
+    return 0;
+}
+
+typedef struct {
+    FwEngine* e;
+    FwPatchLoadInfo* info;
+    int pass;
+    int recognised; // header or module lines seen
+} LoadCtx;
+
+static void line_pass1(void* vctx, int line, char** tok, int n, int bad_quote) {
+    LoadCtx* c = vctx;
+    (void)line;
+    if (bad_quote || n < 1) return;
+    if (strcmp(tok[0], "fernwire-patch") == 0 && n >= 2) {
+        int v;
+        if (parse_int(tok[1], 1, 1000000, &v) == 0) {
+            c->info->version = v;
+            ++c->recognised;
+        }
+    } else if (strcmp(tok[0], "module") == 0 && n >= 5) {
+        ++c->recognised;
+    }
+}
+
+static FwNode* node_or_skip(LoadCtx* c, int line, const char* id_tok) {
+    int id;
+    if (parse_int(id_tok, 1, 0x3FFFFFFF, &id) != 0) {
+        skip(c->info, line, "bad module id \"%s\"", id_tok);
+        return NULL;
+    }
+    FwNode* nd = fw_graph_node(&c->e->graph, id);
+    if (!nd) skip(c->info, line, "no module %d", id);
+    return nd;
+}
+
+static void do_module(LoadCtx* c, int line, char** tok, int n) {
+    int id;
+    float x, y;
+    if (n < 5 || parse_int(tok[1], 1, 0x3FFFFFFF, &id) != 0 || parse_float(tok[3], &x) != 0 ||
+        parse_float(tok[4], &y) != 0) {
+        skip(c->info, line, "malformed module line");
+        return;
+    }
+    if (!fw_registry_find(tok[2])) {
+        skip(c->info, line, "unknown module type \"%s\"", tok[2]);
+        return;
+    }
+    if (fw_graph_node(&c->e->graph, id)) {
+        skip(c->info, line, "module id %d used twice", id);
+        return;
+    }
+    const char* label = n >= 6 && strncmp(tok[5], "seed=", 5) != 0 ? tok[5] : NULL;
+    uint32_t seed = 0;
+    for (int k = 5; k < n; ++k)
+        if (strncmp(tok[k], "seed=", 5) == 0) seed = (uint32_t)strtoul(tok[k] + 5, NULL, 0);
+    if (fw_graph_add(&c->e->graph, tok[2], label, x, y, id, seed) < 0) {
+        skip(c->info, line, "could not create module %d", id);
+        return;
+    }
+    ++c->info->modules;
+}
+
+static void do_param(LoadCtx* c, int line, char** tok, int n) {
+    if (n < 4) {
+        skip(c->info, line, "malformed param line");
+        return;
+    }
+    FwNode* nd = node_or_skip(c, line, tok[1]);
+    if (!nd) return;
+    const int pi = fw_find_param(nd->m, tok[2]);
+    float v;
+    if (pi < 0) {
+        skip(c->info, line, "%s has no param \"%s\"", nd->label, tok[2]);
+        return;
+    }
+    if (parse_float(tok[3], &v) != 0) {
+        skip(c->info, line, "bad value \"%s\"", tok[3]);
+        return;
+    }
+    fw_param_set_value(&nd->m->params[pi], v); // clamps to the knob's range
+    fw_param_snap(&nd->m->params[pi]);         // a new module: no glide from the default
+    ++c->info->params;
+}
+
+static void do_cable(LoadCtx* c, int line, char** tok, int n) {
+    if (n < 5) {
+        skip(c->info, line, "malformed cable line");
+        return;
+    }
+    FwNode* s = node_or_skip(c, line, tok[1]);
+    if (!s) return;
+    FwNode* d = node_or_skip(c, line, tok[3]);
+    if (!d) return;
+    const int out = fw_find_output(s->m, tok[2]), in = fw_find_input(d->m, tok[4]);
+    if (out < 0 || in < 0) {
+        skip(c->info, line, out < 0 ? "%s has no output \"%s\"" : "%s has no input \"%s\"",
+             out < 0 ? s->label : d->label, out < 0 ? tok[2] : tok[4]);
+        return;
+    }
+    if (fw_graph_cable_into(&c->e->graph, d->id, in)) {
+        skip(c->info, line, "input %s/%s already has a cable", d->label, tok[4]);
+        return;
+    }
+    fw_graph_connect(&c->e->graph, s->id, out, d->id, in);
+    ++c->info->cables;
+}
+
+static void do_map(LoadCtx* c, int line, char** tok, int n) {
+    int ch, cc;
+    if (n < 5 || parse_int(tok[1], 1, 16, &ch) != 0 || parse_int(tok[2], 0, 127, &cc) != 0) {
+        skip(c->info, line, "malformed map line");
+        return;
+    }
+    FwNode* nd = node_or_skip(c, line, tok[3]);
+    if (!nd) return;
+    const int pi = fw_find_param(nd->m, tok[4]);
+    if (pi < 0 || fw_learn_set(&c->e->router.learn, nd->id, pi, ch, cc) != 0) {
+        skip(c->info, line, "can't map %s/%s", nd->label, tok[4]);
+        return;
+    }
+    ++c->info->maps;
+}
+
+static void line_pass2(void* vctx, int line, char** tok, int n, int bad_quote) {
+    LoadCtx* c = vctx;
+    if (bad_quote) {
+        if (c->pass == 2) skip(c->info, line, "unclosed quote");
+        return;
+    }
+    const char* k = tok[0];
+    if (c->pass == 2) { // modules first, so other lines may refer to any of them
+        if (strcmp(k, "module") == 0) do_module(c, line, tok, n);
+        else if (strcmp(k, "fernwire-patch") != 0 && strcmp(k, "param") != 0 && strcmp(k, "cable") != 0 &&
+                 strcmp(k, "map") != 0)
+            skip(c->info, line, "unknown line \"%s\"", k);
+        return;
+    }
+    if (strcmp(k, "param") == 0) do_param(c, line, tok, n);
+    else if (strcmp(k, "cable") == 0) do_cable(c, line, tok, n);
+    else if (strcmp(k, "map") == 0) do_map(c, line, tok, n);
+}
+
+int fw_patch_load_text(FwEngine* e, const char* text, FwPatchLoadInfo* info) {
+    FwPatchLoadInfo dummy;
+    if (!info) info = &dummy;
+    memset(info, 0, sizeof *info);
+    if (!text) return -1;
+    LoadCtx c = {e, info, 1, 0};
+    if (for_lines(text, line_pass1, &c) != 0 || c.recognised == 0) {
+        snprintf(info->problem, sizeof info->problem, "not a Fernwire patch");
+        return -1;
+    }
+    const int had_patch = e->graph.seq > 0;
+    fw_graph_clear(&e->graph);
+    fw_learn_cancel(&e->router.learn);
+    fw_learn_clear_all(&e->router.learn);
+    c.pass = 2;
+    for_lines(text, line_pass2, &c);
+    c.pass = 3;
+    for_lines(text, line_pass2, &c);
+    if (info->version > FW_PATCH_VERSION && !info->first_bad)
+        snprintf(info->problem, sizeof info->problem, "made by a newer Fernwire (version %d)", info->version);
+    fw_graph_commit(&e->graph, had_patch);
+    return 0;
+}
+
+int fw_patch_load_file(FwEngine* e, const char* path, FwPatchLoadInfo* info) {
+    FILE* f = fopen(path, "rb");
+    if (!f) {
+        if (info) {
+            memset(info, 0, sizeof *info);
+            snprintf(info->problem, sizeof info->problem, "can't open %s", path);
+        }
+        return -1;
+    }
+    size_t cap = 4096, len = 0;
+    char* buf = fw_alloc(cap);
+    while (buf) {
+        if (len + 1 >= cap) {
+            if (cap > (8u << 20)) break; // 8 MB: not a patch
+            char* bigger = fw_alloc(cap * 2);
+            if (bigger) memcpy(bigger, buf, len);
+            fw_free(buf);
+            buf = bigger;
+            cap *= 2;
+            continue;
+        }
+        const size_t got = fread(buf + len, 1, cap - 1 - len, f);
+        if (got == 0) break;
+        len += got;
+    }
+    fclose(f);
+    if (!buf) return -1;
+    buf[len] = '\0';
+    const int r = fw_patch_load_text(e, buf, info);
+    fw_free(buf);
+    return r;
+}
+
+int fw_patch_load_default(FwEngine* e) { return fw_patch_load_text(e, fw_default_patch_text, NULL); }
+
+// ---------------------------------------------------------------- saving
+
+typedef struct {
+    char* s;
+    size_t len, cap;
+    int failed;
+} Buf;
+
+static void put(Buf* b, const char* fmt, ...) {
+    if (b->failed) return;
+    for (;;) {
+        va_list ap;
+        va_start(ap, fmt);
+        const int n = vsnprintf(b->s ? b->s + b->len : NULL, b->s ? b->cap - b->len : 0, fmt, ap);
+        va_end(ap);
+        if (n < 0) {
+            b->failed = 1;
+            return;
+        }
+        if (b->s && b->len + (size_t)n < b->cap) {
+            b->len += (size_t)n;
+            return;
+        }
+        size_t cap = b->cap ? b->cap * 2 : 4096;
+        while (cap <= b->len + (size_t)n) cap *= 2;
+        char* p = fw_alloc(cap);
+        if (!p) {
+            b->failed = 1;
+            return;
+        }
+        if (b->s) memcpy(p, b->s, b->len + 1);
+        fw_free(b->s);
+        b->s = p;
+        b->cap = cap;
+    }
+}
+
+// A name for a quoted token: no quotes, no line breaks.
+static const char* clean(const char* s, char* buf, size_t n) {
+    size_t k = 0;
+    for (; *s && k + 1 < n; ++s) buf[k++] = *s == '"' ? '\'' : ((unsigned char)*s < 32 ? ' ' : *s);
+    buf[k] = '\0';
+    return buf;
+}
+
+char* fw_patch_save_text(const FwEngine* e) {
+    const FwGraph* g = &e->graph;
+    Buf b = {0};
+    char tmp[FW_LABEL_MAX + 8];
+    put(&b, "fernwire-patch %d\n", FW_PATCH_VERSION);
+    put(&b, "# Fernwire patch. Plain text: edit freely ('#' = comment).\n");
+    put(&b, "# module <id> <TYPE> <x> <y> \"<label>\" [seed=<hex>]\n");
+    put(&b, "# param <id> \"<PARAM>\" <value>\n# cable <from id> <output> <to id> <input>\n");
+    put(&b, "# map <channel> <cc> <id> \"<PARAM>\"   (MIDI learn)\n\n");
+    for (int i = 0; i < g->n_nodes; ++i) {
+        const FwNode* n = g->node[i];
+        if (n->state != FW_NODE_LIVE) continue;
+        put(&b, "module %d %s %g %g \"%s\"", n->id, n->type->name, n->x, n->y, clean(n->label, tmp, sizeof tmp));
+        if (n->seed) put(&b, " seed=0x%X", (unsigned)n->seed);
+        put(&b, "\n");
+    }
+    for (int i = 0; i < g->n_nodes; ++i) {
+        const FwNode* n = g->node[i];
+        if (n->state != FW_NODE_LIVE || n->m->cls->n_params == 0) continue;
+        put(&b, "\n# %s\n", clean(n->label, tmp, sizeof tmp));
+        for (int k = 0; k < n->m->cls->n_params; ++k) {
+            const FwParam* p = &n->m->params[k];
+            put(&b, "param %d \"%s\" %.6g\n", n->id, p->desc->name, fw_param_target_value(p));
+        }
+    }
+    put(&b, "\n");
+    for (int i = 0; i < g->n_nodes; ++i) { // grouped by destination, in module order
+        const FwNode* d = g->node[i];
+        for (int k = 0; k < d->m->cls->n_in; ++k) {
+            const FwCable* c = fw_graph_cable_into(g, d->id, k);
+            const FwNode* s = c ? fw_graph_node(g, c->src_id) : NULL;
+            if (s && d->state == FW_NODE_LIVE)
+                put(&b, "cable %d %s %d %s\n", s->id, s->m->cls->outputs[c->src_port].name, d->id,
+                    d->m->cls->inputs[k].name);
+        }
+    }
+    int header = 0;
+    for (int i = 0; i < FW_LEARN_MAX; ++i) {
+        FwLearnTarget t;
+        int ch, cc;
+        if (!fw_learn_entry(&e->router.learn, i, &t, &ch, &cc)) continue;
+        const FwNode* n = fw_graph_node(g, t.id);
+        if (!n || t.param >= n->m->cls->n_params) continue;
+        if (!header++) put(&b, "\n");
+        put(&b, "map %d %d %d \"%s\"\n", ch, cc, n->id, n->m->params[t.param].desc->name);
+    }
+    if (b.failed) {
+        fw_free(b.s);
+        return NULL;
+    }
+    return b.s;
+}
+
+int fw_patch_save_file(const FwEngine* e, const char* path) {
+    char* text = fw_patch_save_text(e);
+    if (!text) return -1;
+    char tmp[1024];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE* f = fopen(tmp, "wb");
+    int ok = f != NULL;
+    if (f) {
+        const size_t len = strlen(text);
+        ok = fwrite(text, 1, len, f) == len;
+        ok = (fclose(f) == 0) && ok;
+    }
+    fw_free(text);
+    if (!ok) {
+        remove(tmp);
+        return -1;
+    }
+    if (rename(tmp, path) != 0) { // Windows: rename does not replace
+        remove(path);
+        if (rename(tmp, path) != 0) {
+            remove(tmp);
+            return -1;
+        }
+    }
+    return 0;
+}

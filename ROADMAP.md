@@ -26,7 +26,7 @@ Each milestone ends with all tests passing and a commit.
 - Kick mixed with the synth on a MIX bus; pad, `1` key and a temporary
   four-on-the-floor test clock (replaced in milestone 5).
 
-## 3. MIDI input  ✅ (current)
+## 3. MIDI input  ✅
 - Notes, CC, and clock (24 PPQN) in.
 - MIDI learn for any knob.
 - WinMM input behind a platform-neutral port API (ALSA and MIDI out later);
@@ -37,9 +37,26 @@ Each milestone ends with all tests passing and a commit.
   settings saved as plain text. Built-in test player port for testing
   without hardware.
 
-## 4. Patching UI
+## 4a. Patch engine  ✅
+- A real patch graph replaces the hard-wired patch: modules added and
+  removed at runtime, cables from any output to any input (an output feeds
+  many inputs, an input takes one cable), normalled defaults on unpatched
+  inputs. Room left for polyphonic (up to 16-channel) cables in milestone 7.
+- Module registry (type name → create/destroy, ports, params, display info).
+- Execution order by topological sort; feedback loops allowed with a short,
+  fixed delay; processing in small sub-blocks.
+- Lock-free hand-off of ready graphs to the audio thread; allocation and
+  freeing only on the UI thread; cable changes crossfade (no clicks).
+- MIDI as modules: MIDI-CV, MIDI trigger, and a clock module that replaces
+  the temporary test clock. MIDI learn keyed by module id + param.
+- Versioned plain-text patch files (modules, positions, params, cables,
+  MIDI mappings); `patches/default.fwp` loaded at startup.
+- Temporary UI: the existing panels bound to the loaded patch, Load / Save /
+  Save As, and a debug list of modules and cables.
+
+## 4b. Rack UI  (current)
 - Jacks on every panel, cables dragged with the mouse.
-- Save/load patches as human-readable text files.
+- Add / remove / move modules in a rack view; patch browser.
 
 ## 5. Movement
 - LFO, step sequencer, clock/divider, sample & hold.

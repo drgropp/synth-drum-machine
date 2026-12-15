@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 // One complete message. len = total bytes (1..3); status >= 0x80.
-typedef struct {
+typedef struct FwMidiMsg {
     uint8_t status, d1, d2, len;
 } FwMidiMsg;
 

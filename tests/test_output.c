@@ -92,7 +92,7 @@ void test_oversampler(void) {
 
 static void make_out(FwOutput* o, TestSrc* l) {
     fw_output_init(o, NULL, (float)SR);
-    o->m.in[FW_OUT_IN_L] = l->buf;
+    fw_set_input(&o->m, FW_OUT_IN_L, l->buf); // R stays normalled to L
 }
 
 typedef struct {

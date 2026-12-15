@@ -8,12 +8,12 @@
 #define DC_HZ 5.0f
 
 static const FwPortDesc k_in[FW_OUT_NUM_IN] = {
-    {"l", FW_PORT_AUDIO},
-    {"r", FW_PORT_AUDIO},
+    {"l", FW_PORT_AUDIO, 0.0f, 0},
+    {"r", FW_PORT_AUDIO, 0.0f, 1 + FW_OUT_IN_L}, // unpatched R copies L
 };
 static const FwPortDesc k_out[FW_OUT_NUM_OUT] = {
-    {"l", FW_PORT_AUDIO},
-    {"r", FW_PORT_AUDIO},
+    {"l", FW_PORT_AUDIO, 0.0f, 0},
+    {"r", FW_PORT_AUDIO, 0.0f, 0},
 };
 static const FwParamDesc k_params[FW_OUT_NUM_PARAMS] = {
     {"LEVEL", "dB", 0.0f, 2.0f, 1.0f, FW_CURVE_SQUARE, 20.0f},
@@ -57,8 +57,7 @@ static void out_reset(FwModule* m) {
 
 static void out_process(FwModule* m, int n) {
     FwOutput* o = (FwOutput*)m;
-    const float* src[2] = {m->in[FW_OUT_IN_L],
-                           fw_input_connected(m, FW_OUT_IN_R) ? m->in[FW_OUT_IN_R] : m->in[FW_OUT_IN_L]};
+    const float* src[2] = {m->in[FW_OUT_IN_L], m->in[FW_OUT_IN_R]}; // R is normalled to L
     float peak[2] = {0.0f, 0.0f};
     float peak_pre = 0.0f;
 
@@ -92,7 +91,7 @@ static void out_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_output_class = {
-    "OUTPUT", FW_OUT_NUM_IN, FW_OUT_NUM_OUT, FW_OUT_NUM_PARAMS, k_in, k_out, k_params, out_reset, out_process,
+    "OUTPUT", FW_OUT_NUM_IN, FW_OUT_NUM_OUT, FW_OUT_NUM_PARAMS, k_in, k_out, k_params, out_reset, out_process, NULL, 0, NULL,
 };
 
 void fw_output_init(FwOutput* o, const char* label, float sample_rate) {

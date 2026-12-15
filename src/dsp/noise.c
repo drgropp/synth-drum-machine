@@ -8,8 +8,8 @@ static const FwParamDesc k_params[FW_NOISE_NUM_PARAMS] = {
     {"LEVEL", "dB", 0.0f, 1.0f, 1.0f, FW_CURVE_SQUARE, 15.0f},
 };
 static const FwPortDesc k_out[FW_NOISE_NUM_OUT] = {
-    {"white", FW_PORT_AUDIO},
-    {"pink", FW_PORT_AUDIO},
+    {"white", FW_PORT_AUDIO, 0.0f, 0},
+    {"pink", FW_PORT_AUDIO, 0.0f, 0},
 };
 
 static void noise_reset(FwModule* m) {
@@ -40,7 +40,7 @@ static void noise_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_noise_class = {
-    "NOISE", FW_NOISE_NUM_IN, FW_NOISE_NUM_OUT, FW_NOISE_NUM_PARAMS, NULL, k_out, k_params, noise_reset, noise_process,
+    "NOISE", FW_NOISE_NUM_IN, FW_NOISE_NUM_OUT, FW_NOISE_NUM_PARAMS, NULL, k_out, k_params, noise_reset, noise_process, NULL, 0, NULL,
 };
 
 void fw_noise_init(FwNoise* x, const char* label, float sample_rate, unsigned seed) {

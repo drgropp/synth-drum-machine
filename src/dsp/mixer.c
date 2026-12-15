@@ -1,13 +1,13 @@
 #include "dsp/mixer.h"
 
 static const FwPortDesc k_in[FW_MIX_NUM_IN] = {
-    {"in1", FW_PORT_AUDIO},
-    {"in2", FW_PORT_AUDIO},
-    {"in3", FW_PORT_AUDIO},
-    {"in4", FW_PORT_AUDIO},
+    {"in1", FW_PORT_AUDIO, 0.0f, 0},
+    {"in2", FW_PORT_AUDIO, 0.0f, 0},
+    {"in3", FW_PORT_AUDIO, 0.0f, 0},
+    {"in4", FW_PORT_AUDIO, 0.0f, 0},
 };
 static const FwPortDesc k_out[FW_MIX_NUM_OUT] = {
-    {"out", FW_PORT_AUDIO},
+    {"out", FW_PORT_AUDIO, 0.0f, 0},
 };
 // Levels are linear gains shown in dB; the square curve gives an audio taper.
 static const FwParamDesc k_params[FW_MIX_NUM_PARAMS] = {
@@ -28,7 +28,7 @@ static void mixer_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_mixer_class = {
-    "MIXER", FW_MIX_NUM_IN, FW_MIX_NUM_OUT, FW_MIX_NUM_PARAMS, k_in, k_out, k_params, NULL, mixer_process,
+    "MIXER", FW_MIX_NUM_IN, FW_MIX_NUM_OUT, FW_MIX_NUM_PARAMS, k_in, k_out, k_params, NULL, mixer_process, NULL, 0, NULL,
 };
 
 void fw_mixer_init(FwMixer* x, const char* label, float sample_rate) {

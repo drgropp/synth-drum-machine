@@ -8,11 +8,11 @@
 #define DECAY_RATIO 0.001f  // decay/release reach their goal (-60 dB) in the set time
 
 static const FwPortDesc k_in[FW_ADSR_NUM_IN] = {
-    {"gate", FW_PORT_GATE},
-    {"trig", FW_PORT_GATE},
+    {"gate", FW_PORT_GATE, 0.0f, 0},
+    {"trig", FW_PORT_GATE, 0.0f, 0},
 };
 static const FwPortDesc k_out[FW_ADSR_NUM_OUT] = {
-    {"env", FW_PORT_CV},
+    {"env", FW_PORT_CV, 0.0f, 0},
 };
 static const FwParamDesc k_params[FW_ADSR_NUM_PARAMS] = {
     {"ATTACK", "s", 0.0005f, 10.0f, 0.005f, FW_CURVE_EXP, 20.0f},
@@ -103,7 +103,7 @@ static void adsr_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_adsr_class = {
-    "ADSR", FW_ADSR_NUM_IN, FW_ADSR_NUM_OUT, FW_ADSR_NUM_PARAMS, k_in, k_out, k_params, adsr_reset, adsr_process,
+    "ADSR", FW_ADSR_NUM_IN, FW_ADSR_NUM_OUT, FW_ADSR_NUM_PARAMS, k_in, k_out, k_params, adsr_reset, adsr_process, NULL, 0, NULL,
 };
 
 void fw_adsr_init(FwAdsr* a, const char* label, float sample_rate) {

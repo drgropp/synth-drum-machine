@@ -7,12 +7,12 @@
 #define EXP_K 6.0f // exponential curve: ~52 dB of range across the CV
 
 static const FwPortDesc k_in[FW_VCA_NUM_IN] = {
-    {"in", FW_PORT_AUDIO},
-    {"cv", FW_PORT_CV},
-    {"vel", FW_PORT_CV},
+    {"in", FW_PORT_AUDIO, 0.0f, 0},
+    {"cv", FW_PORT_CV, 0.0f, 0},
+    {"vel", FW_PORT_CV, 10.0f, 0}, // unpatched: full velocity
 };
 static const FwPortDesc k_out[FW_VCA_NUM_OUT] = {
-    {"out", FW_PORT_AUDIO},
+    {"out", FW_PORT_AUDIO, 0.0f, 0},
 };
 static const FwParamDesc k_params[FW_VCA_NUM_PARAMS] = {
     {"GAIN", "%", 0.0f, 1.0f, 0.0f, FW_CURVE_LINEAR, 15.0f},
@@ -38,21 +38,20 @@ static void vca_process(FwModule* m, int n) {
     const float* in = m->in[FW_VCA_IN_AUDIO];
     const float* cv = m->in[FW_VCA_IN_CV];
     const float* vel = m->in[FW_VCA_IN_VEL];
-    const int vel_patched = fw_input_connected(m, FW_VCA_IN_VEL);
     FwVca* v = (FwVca*)m;
     float* out = m->out[FW_VCA_OUT_AUDIO];
     for (int s = 0; s < n; ++s) {
         const float gain = fw_param_next(&m->params[FW_VCA_P_GAIN]);
         const float resp = fw_param_next(&m->params[FW_VCA_P_RESPONSE]);
         const float amt = fw_param_next(&m->params[FW_VCA_P_VEL_AMT]);
-        const float target = vel_patched ? vel[s] * 0.1f : 1.0f;
+        const float target = vel[s] * 0.1f;
         v->vel_now += (target - v->vel_now) * v->vel_coeff;
         out[s] = in[s] * fw_vca_curve(gain + cv[s] * 0.1f, resp) * fw_vca_velocity(v->vel_now, amt);
     }
 }
 
 const FwModuleClass fw_vca_class = {
-    "VCA", FW_VCA_NUM_IN, FW_VCA_NUM_OUT, FW_VCA_NUM_PARAMS, k_in, k_out, k_params, vca_reset, vca_process,
+    "VCA", FW_VCA_NUM_IN, FW_VCA_NUM_OUT, FW_VCA_NUM_PARAMS, k_in, k_out, k_params, vca_reset, vca_process, NULL, 0, NULL,
 };
 
 void fw_vca_init(FwVca* v, const char* label, float sample_rate) {

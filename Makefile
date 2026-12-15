@@ -49,7 +49,7 @@ $(APP): $(CORE_OBJ) $(PLAT_OBJ) $(APP_OBJ)
 # Tests link only dsp + midi + io + engine: no raylib, no miniaudio. If core code
 # ever depends on either, this fails to build.
 $(TESTS): $(CORE_OBJ) $(TEST_OBJ)
-	$(CC) $^ -o $@ -lm $(STATIC)
+	$(CC) $^ -o $@ -lm -pthread $(STATIC)
 
 # dsp / midi / io / engine: plain C17, only src/ on the include path.
 $(BUILD)/src/dsp/%.o: src/dsp/%.c

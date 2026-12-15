@@ -9,6 +9,9 @@
 #include "io/wav_writer.h"
 #include "test.h"
 #include "test_util.h"
+#include "tu_engine.h"
+#include "dsp/output.h"
+#include "midi/midi_cv.h"
 
 #define SR 48000
 
@@ -134,8 +137,9 @@ void test_recorder(void) {
 static FwEngine g_engine;
 
 void test_patch_integration(void) {
-    fw_engine_init(&g_engine, SR);
-    FwPatch* p = &g_engine.patch;
+    tu_engine_default(&g_engine, SR);
+    FwMidiCv* kb = (FwMidiCv*)tu_mod(&g_engine, "KEYBOARD");
+    FwOutput* out = (FwOutput*)tu_mod(&g_engine, "OUTPUT");
     const int n = SR / 2;
     float* st = (float*)malloc(sizeof(float) * 2 * n);
 
@@ -144,29 +148,29 @@ void test_patch_integration(void) {
     CHECK(tu_peak(st, 2 * n) < 1e-6f);
 
     // Play C4: sound, bounded, finite, both channels.
-    fw_keyboard_note_on(&p->kb, 60, 1.0f);
+    fw_midi_cv_note_on(kb, 60, 1.0f);
     fw_engine_render(&g_engine, st, n);
     CHECK(tu_all_finite(st, 2 * n));
     CHECK(tu_peak(st, 2 * n) > 0.05f);
     CHECK(tu_peak(st, 2 * n) <= 1.0f);
     CHECK(st[2 * 1000] == st[2 * 1000 + 1]);
     float pl, pr, pre;
-    fw_output_take_peaks(&p->out, &pl, &pr, &pre);
+    fw_output_take_peaks(out, &pl, &pr, &pre);
     CHECK(pl > 0.05f && pl <= 1.0f);
 
     // Release: decays to silence after the release time (0.3 s).
-    fw_keyboard_note_off(&p->kb, 60);
+    fw_midi_cv_note_off(kb, 60);
     fw_engine_render(&g_engine, st, n);
     fw_engine_render(&g_engine, st, n);
     CHECK(tu_peak(st + n, n) < 1e-3f);
 
     // Record a phrase through the engine; the WAV gets every frame.
     CHECK(fw_recorder_start(&g_engine.rec, "build/test_patch.wav") == 0);
-    fw_keyboard_note_on(&p->kb, 55, 1.0f);
+    fw_midi_cv_note_on(kb, 55, 1.0f);
     fw_engine_render(&g_engine, st, 4800);
-    fw_keyboard_note_on(&p->kb, 67, 1.0f);
+    fw_midi_cv_note_on(kb, 67, 1.0f);
     fw_engine_render(&g_engine, st, 4800);
-    fw_keyboard_all_off(&p->kb);
+    fw_midi_cv_all_off(kb);
     fw_engine_render(&g_engine, st, 4800);
     CHECK(fw_recorder_stop(&g_engine.rec) == 0);
     unsigned char* d = NULL;

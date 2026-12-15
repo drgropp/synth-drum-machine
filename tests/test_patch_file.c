@@ -1,0 +1,261 @@
+// Milestone 4a: patch files - round trip, the shipped default, malformed
+// files, and loading a patch while audio runs.
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "dsp/clock.h"
+#include "dsp/output.h"
+#include "dsp/vco.h"
+#include "engine/alloc.h"
+#include "engine/patch_file.h"
+#include "midi/midi_cv.h"
+#include "test.h"
+#include "test_util.h"
+#include "tu_engine.h"
+
+static FwEngine g_pa, g_pb;
+
+static char* saved(FwEngine* e) {
+    char* t = fw_patch_save_text(e);
+    CHECK(t != NULL);
+    return t;
+}
+
+// Same patch: modules (ids, types, labels, positions, seeds, knob
+// positions), cables and mappings.
+static int same_patch(FwEngine* a, FwEngine* b) {
+    FwGraph *ga = &a->graph, *gb = &b->graph;
+    int live_a = 0, live_b = 0;
+    for (int i = 0; i < ga->n_nodes; ++i) live_a += ga->node[i]->state == FW_NODE_LIVE;
+    for (int i = 0; i < gb->n_nodes; ++i) live_b += gb->node[i]->state == FW_NODE_LIVE;
+    if (live_a != live_b || ga->n_cables != gb->n_cables) return 0;
+    for (int i = 0; i < ga->n_nodes; ++i) {
+        if (ga->node[i]->state != FW_NODE_LIVE) continue; // being removed
+        const FwNode *x = ga->node[i], *y = fw_graph_node(gb, ga->node[i]->id);
+        if (!y || x->type != y->type || strcmp(x->label, y->label) || x->x != y->x || x->y != y->y || x->seed != y->seed)
+            return 0;
+        for (int k = 0; k < x->m->cls->n_params; ++k)
+            if (fabsf(fw_param_get_norm(&x->m->params[k]) - fw_param_get_norm(&y->m->params[k])) > 2e-6f) return 0;
+        for (int k = 0; k < x->m->cls->n_in; ++k) {
+            const FwCable *c = fw_graph_cable_into(ga, x->id, k), *d = fw_graph_cable_into(gb, x->id, k);
+            if (!c != !d) return 0;
+            if (c && (c->src_id != d->src_id || c->src_port != d->src_port)) return 0;
+        }
+        for (int k = 0; k < x->m->cls->n_params; ++k) {
+            int c1 = 0, n1 = 0, c2 = 0, n2 = 0;
+            const int u = fw_learn_get(&a->router.learn, x->id, k, &c1, &n1);
+            const int v = fw_learn_get(&b->router.learn, x->id, k, &c2, &n2);
+            if (u != v || c1 != c2 || n1 != n2) return 0;
+        }
+    }
+    return 1;
+}
+
+void test_patch_default_file(void) {
+    // The shipped patches/default.fwp is the built-in default, saved.
+    tu_engine_default(&g_pa, 48000);
+    tu_engine_empty(&g_pb, 48000);
+    FwPatchLoadInfo info;
+    CHECK(fw_patch_load_file(&g_pb, FW_PATCH_DEFAULT_FILE, &info) == 0);
+    CHECK(info.version == 1 && info.skipped == 0 && info.modules == 13 && info.cables == 23);
+    char *a = saved(&g_pa), *b = saved(&g_pb);
+    CHECK(a && b && strcmp(a, b) == 0);
+    CHECK(same_patch(&g_pa, &g_pb));
+    fw_free(a);
+    fw_free(b);
+    // Every registered type appears in it except the spare ones.
+    CHECK(fw_graph_find_type(&g_pb.graph, "MIDI-CV") && fw_graph_find_type(&g_pb.graph, "MIDI-TRIG"));
+    CHECK(fw_graph_find_type(&g_pb.graph, "CLOCK") && fw_graph_find_type(&g_pb.graph, "OUTPUT"));
+}
+
+void test_patch_round_trip(void) {
+    // Change everything a patch holds, save, load into another engine:
+    // the same patch, the same text, the same sound.
+    tu_engine_default(&g_pa, 48000);
+    FwGraph* g = &g_pa.graph;
+    const int vco2 = fw_graph_add(g, "VCO", "VCO \"two\" # x", 300.5f, -12.0f, 0, 0);
+    CHECK(vco2 == 14);
+    tu_set(fw_graph_node(g, vco2)->m, "COARSE", -5.0f);
+    tu_set(fw_graph_node(g, vco2)->m, "FINE", 12.3f);
+    fw_graph_connect_named(g, 1, "pitch", vco2, "pitch");
+    fw_graph_connect_named(g, vco2, "sine", 4, "in4");     // replaces NOISE
+    fw_graph_connect_named(g, 8, "out", vco2, "fm");       // a feedback loop
+    tu_set(tu_mod(&g_pa, "MIXER"), "LEVEL 4", 0.5f);
+    tu_set(tu_mod(&g_pa, "VCF"), "CUTOFF", 1234.5f);
+    tu_set(tu_mod(&g_pa, "KEYBOARD"), "CHANNEL", 0.0f);
+    fw_graph_remove(g, 3); // NOISE
+    fw_learn_set(&g_pa.router.learn, 7, 0, 1, 74);
+    fw_learn_set(&g_pa.router.learn, vco2, 1, 16, 0);
+    fw_graph_commit(g, 0);
+    char* a = saved(&g_pa);
+    CHECK(strcmp(fw_graph_node(g, vco2)->label, "VCO 'two' # x") == 0); // no double quotes in labels
+    CHECK(strstr(a, "module 14 VCO 300.5 -12 \"VCO 'two' # x\" seed=0x") != NULL);
+    CHECK(strstr(a, "map 1 74 7 \"CUTOFF\"") && strstr(a, "map 16 0 14 \"FINE\""));
+    CHECK(strstr(a, "module 3 ") == NULL); // removed
+
+    tu_engine_empty(&g_pb, 48000);
+    FwPatchLoadInfo info;
+    CHECK(fw_patch_load_text(&g_pb, a, &info) == 0);
+    CHECK(info.skipped == 0 && info.modules == 13 && info.maps == 2);
+    char* b = saved(&g_pb);
+    CHECK(strcmp(a, b) == 0);
+    CHECK(same_patch(&g_pa, &g_pb));
+
+    // Save -> load -> save is stable (values are written to 6 digits).
+    tu_engine_empty(&g_pa, 48000);
+    fw_patch_load_text(&g_pa, b, NULL);
+    char* c = saved(&g_pa);
+    CHECK(strcmp(b, c) == 0);
+
+    // Same sound: both engines play the same notes, sample for sample.
+    tu_adopt(&g_pa);
+    tu_adopt(&g_pb);
+    float* sa = malloc(sizeof(float) * 2 * 4800);
+    float* sb = malloc(sizeof(float) * 2 * 4800);
+    tu_route(&g_pa, fw_midi_note_on(3, 50, 99));
+    tu_route(&g_pb, fw_midi_note_on(3, 50, 99));
+    double worst = 0.0;
+    for (int i = 0; i < 10; ++i) {
+        fw_engine_render(&g_pa, sa, 4800);
+        fw_engine_render(&g_pb, sb, 4800);
+        for (int s = 0; s < 2 * 4800; ++s) worst = fmax(worst, fabs((double)sa[s] - sb[s]));
+    }
+    CHECK(worst == 0.0);
+    CHECK(tu_peak(sa, 2 * 4800) > 0.01f);
+    free(sa);
+    free(sb);
+    fw_free(a);
+    fw_free(b);
+    fw_free(c);
+
+    // Files: save, load, and a failed save leaves nothing behind.
+    CHECK(fw_patch_save_file(&g_pa, "build/test_patch_rt.fwp") == 0);
+    CHECK(fw_patch_save_file(&g_pa, "build/test_patch_rt.fwp") == 0); // overwrite
+    CHECK(fw_patch_load_file(&g_pb, "build/test_patch_rt.fwp", &info) == 0 && info.skipped == 0);
+    CHECK(same_patch(&g_pa, &g_pb));
+    CHECK(fw_patch_save_file(&g_pa, "build/no-such-dir/x.fwp") == -1);
+}
+
+void test_patch_malformed(void) {
+    tu_engine_default(&g_pa, 48000);
+    FwPatchLoadInfo info;
+    char* before = saved(&g_pa);
+
+    // Not a patch at all: refused, the current patch stays.
+    const char* bad[] = {"", "\n\n  # only a comment\n", "hello world\nthis is not a patch\n",
+                         "\x01\x02\xff\xfe garbage \x7f", "fernwire-patch x\n"};
+    for (int i = 0; i < 5; ++i) CHECK(fw_patch_load_text(&g_pa, bad[i], &info) == -1);
+    CHECK(fw_patch_load_text(&g_pa, NULL, &info) == -1);
+    CHECK(fw_patch_load_file(&g_pa, "build/does-not-exist.fwp", &info) == -1);
+    CHECK(strstr(info.problem, "can't open") != NULL);
+    char* after = saved(&g_pa);
+    CHECK(strcmp(before, after) == 0);
+    fw_free(after);
+
+    // A damaged patch: everything sensible loads, the rest is skipped and
+    // counted. (CRLF line endings, odd spacing, a missing header.)
+    const char* text =
+        "  module 1 MIDI-CV 0 0 \"KEYS\"\r\n"
+        "module 2 VCO 10 0 \"OSC\" seed=0x1234   # comment\r\n"
+        "module 2 VCF 0 0 \"DUPLICATE ID\"\n"              // skipped
+        "module 3 WOBBLER 0 0 \"unknown type\"\n"          // skipped
+        "module 4 VCA zero 0\n"                            // skipped: bad number
+        "module -5 VCA 0 0\n"                              // skipped: bad id
+        "module 6 OUTPUT 0 0\n"                            // label optional
+        "module 7 MIXER 1e999 0\n"                         // skipped: not finite
+        "param 2 COARSE 99\n"                              // clamped to +24
+        "param 2 FINE nan\n"                               // skipped
+        "param 2 \"NO SUCH\" 1\n"                          // skipped
+        "param 99 COARSE 1\n"                              // skipped: no module
+        "param 2 PW\n"                                     // skipped: no value
+        "cable 1 pitch 2 pitch\n"
+        "cable 1 gate 2 pitch\n"                           // skipped: input taken
+        "cable 2 saw 6 l\n"
+        "cable 2 nope 6 r\n"                               // skipped
+        "cable 3 out 6 r\n"                                // skipped: no module 3
+        "cable 2 saw\n"                                    // skipped
+        "map 1 74 2 FINE\n"
+        "map 17 74 2 FINE\n"                               // skipped: channel
+        "map 1 200 2 FINE\n"                               // skipped: cc
+        "map 1 75 2 \"BOGUS\"\n"                           // skipped
+        "module 8 NOISE 0 0 \"unclosed\n"                  // skipped
+        "frobnicate 1 2 3\n"                               // skipped
+        "module 9 NOISE 0 0 \"last line, no newline\"";
+    CHECK(fw_patch_load_text(&g_pa, text, &info) == 0);
+    printf("    damaged patch: %d modules, %d params, %d cables, %d maps loaded; %d lines skipped (%s)\n",
+           info.modules, info.params, info.cables, info.maps, info.skipped, info.problem);
+    CHECK(info.version == 0);
+    CHECK(info.modules == 4 && info.params == 1 && info.cables == 2 && info.maps == 1);
+    CHECK(info.skipped == 18);
+    CHECK(info.first_bad == 3 && strstr(info.problem, "line 3") != NULL);
+    FwNode* osc = fw_graph_node(&g_pa.graph, 2);
+    CHECK(osc && strcmp(osc->label, "OSC") == 0 && osc->seed == 0x1234);
+    CHECK(fw_param_target_value(&osc->m->params[FW_VCO_P_COARSE]) == 24.0f);
+    CHECK(strcmp(fw_graph_node(&g_pa.graph, 6)->label, "OUTPUT") == 0);
+    CHECK(strcmp(fw_graph_node(&g_pa.graph, 9)->label, "last line, no newline") == 0);
+    // ...and it plays.
+    tu_adopt(&g_pa);
+    tu_route(&g_pa, fw_midi_note_on(1, 60, 100));
+    float st[2 * 4800];
+    fw_engine_render(&g_pa, st, 4800);
+    CHECK(tu_all_finite(st, 2 * 4800) && tu_peak(st, 2 * 4800) > 0.01f);
+
+    // A patch from a newer Fernwire: loads what it can, says so.
+    CHECK(fw_patch_load_text(&g_pa, "fernwire-patch 7\nmodule 1 VCO 0 0\nhologram 1 2\n", &info) == 0);
+    CHECK(info.version == 7 && info.modules == 1 && info.skipped == 1);
+    CHECK(fw_patch_load_text(&g_pa, "fernwire-patch 9\nmodule 1 VCO 0 0\n", &info) == 0);
+    CHECK(strstr(info.problem, "newer") != NULL);
+    // An empty but valid patch: silence.
+    CHECK(fw_patch_load_text(&g_pa, "fernwire-patch 1\n", &info) == 0 && g_pa.graph.n_nodes == 0);
+    fw_engine_render(&g_pa, st, 4800);
+    fw_engine_render(&g_pa, st, 4800);
+    CHECK(tu_peak(st, 2 * 4800) == 0.0f);
+    fw_free(before);
+}
+
+void test_patch_load_while_playing(void) {
+    // Loading a patch while a note plays: the engine renders both patches
+    // for FW_LOAD_FADE_MS and crossfades, then frees the old one.
+    tu_engine_default(&g_pa, 48000);
+    const long viol0 = fw_alloc_audio_violations();
+    tu_set(tu_mod(&g_pa, "VCF"), "CUTOFF", 150.0f);
+    tu_set(tu_mod(&g_pa, "VCF"), "CV AMT", 0.0f);
+    tu_route(&g_pa, fw_midi_note_on(1, 45, 110));
+    char* other = saved(&g_pa);
+    char* p = strstr(other, "param 2 \"COARSE\" 0");
+    CHECK(p != NULL);
+    if (!p) return;
+    memcpy(p, "param 2 \"COARSE\" 7", 18); // a fifth up
+    float st[2 * 256], y[256 * 60];
+    const long live0 = fw_alloc_live();
+    // MIDI clock running (a tick every 4 callbacks: 1024 samples, 117.19 BPM).
+    tu_route(&g_pa, fw_midi_system(0xFA));
+    for (int i = 0; i < 60; ++i) {
+        if (i % 4 == 0) tu_route(&g_pa, fw_midi_system(0xF8));
+        if (i == 40) {
+            FwPatchLoadInfo info;
+            CHECK(fw_patch_load_text(&g_pa, other, &info) == 0 && info.skipped == 0);
+        }
+        fw_engine_pump(&g_pa);
+        fw_engine_render(&g_pa, st, 256);
+        for (int s = 0; s < 256; ++s) y[i * 256 + s] = st[2 * s];
+    }
+    float curv = 0.0f;
+    for (int i = 30 * 256; i < 60 * 256; ++i) curv = fmaxf(curv, fabsf(y[i] - 2.0f * y[i - 1] + y[i - 2]));
+    printf("    patch load while playing: largest 2nd difference %.5f\n", curv);
+    CHECK(curv < 2e-3f);
+    CHECK(g_pa.old == NULL && g_pa.graph.n_dead == 0); // old patch faded out and freed
+    // The music carries on: the held note sounds in the new patch's MIDI-CV,
+    // and its CLOCK follows the running MIDI clock (no new Start needed).
+    CHECK(fw_midi_cv_sounding((FwMidiCv*)tu_mod(&g_pa, "KEYBOARD")) == 45);
+    FwClock* clock = (FwClock*)tu_mod(&g_pa, "CLOCK");
+    CHECK(fw_clock_ext_state(clock) == FW_CLOCK_EXT_RUNNING);
+    printf("    after the load: note 45 still held, MIDI clock followed at %.2f BPM\n", fw_clock_ext_bpm(clock));
+    CHECK_NEAR(fw_clock_ext_bpm(clock), 60.0 * 48000.0 / (1024.0 * 24.0), 0.5);
+    CHECK(fw_alloc_live() <= live0 + 1);
+    CHECK(fw_alloc_audio_violations() == viol0);
+    fw_free(other);
+}

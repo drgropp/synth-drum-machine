@@ -8,7 +8,10 @@
 #include "dsp/dsp_math.h"
 #include "dsp/kick.h"
 #include "dsp/mixbus.h"
-#include "dsp/tempclock.h"
+#include "dsp/clock.h"
+#include "dsp/output.h"
+#include "midi/midi_cv.h"
+#include "tu_engine.h"
 #include "engine/engine.h"
 #include "test.h"
 #include "test_util.h"
@@ -345,32 +348,36 @@ void test_kick_level_in_patch(void) {
     // Default kick (with transient and drive), through MIX and OUTPUT: the
     // limiter never engages. Hit by the clock's accented downbeat (full
     // velocity) and by a full-velocity manual hit.
-    fw_engine_init(&g_kick_engine, SR);
-    FwPatch* p = &g_kick_engine.patch;
+    FwEngine* e = &g_kick_engine;
+    tu_engine_default(e, SR);
+    FwKick* kick = (FwKick*)tu_mod(e, "KICK");
+    FwOutput* out = (FwOutput*)tu_mod(e, "OUTPUT");
+    FwModule* clock = tu_mod(e, "CLOCK");
+    FwMidiCv* kb = (FwMidiCv*)tu_mod(e, "KEYBOARD");
     const int n = SR * 45 / 100; // 0.45 s: less than one beat at 124 BPM
     float* st = (float*)malloc(sizeof(float) * 2 * n);
-    fw_kick_trigger(&p->kick, 1.0f);
-    fw_engine_render(&g_kick_engine, st, n);
+    fw_kick_trigger(kick, 1.0f);
+    fw_engine_render(e, st, n);
     float pl, pr, pre;
-    fw_output_take_peaks(&p->out, &pl, &pr, &pre);
+    fw_output_take_peaks(out, &pl, &pr, &pre);
     printf("    default kick peak: %.1f dBFS (limiter knee %.1f dBFS)\n", 20.0 * log10(pre),
            20.0 * log10(FW_OUT_KNEE));
     CHECK(pre > 0.25f);         // it is a real, loud kick...
     CHECK(pre < FW_OUT_KNEE);   // ...that stays clean of the limiter
-    CHECK(fw_kick_hits(&p->kick) == 1);
+    CHECK(fw_kick_hits(kick) == 1);
 
-    fw_param_set_value(&p->clock.m.params[FW_CLOCK_P_RUN], 1.0f);
-    fw_engine_render(&g_kick_engine, st, n);
-    fw_output_take_peaks(&p->out, &pl, &pr, &pre);
+    fw_param_set_value(&clock->params[FW_CLOCK_P_RUN], 1.0f);
+    fw_engine_render(e, st, n);
+    fw_output_take_peaks(out, &pl, &pr, &pre);
     CHECK(pre < FW_OUT_KNEE);
-    CHECK(fw_kick_hits(&p->kick) == 2); // 124 BPM: the downbeat only in 0.45 s
+    CHECK(fw_kick_hits(kick) == 2); // 124 BPM: the downbeat only in 0.45 s
 
     // Kick and a held synth note together, 4 s of beats: still under the knee.
-    fw_keyboard_note_on(&p->kb, 48, 1.0f);
+    fw_midi_cv_note_on(kb, 48, 1.0f);
     float worst = 0.0f;
     for (int i = 0; i < 9; ++i) {
-        fw_engine_render(&g_kick_engine, st, n);
-        fw_output_take_peaks(&p->out, &pl, &pr, &pre);
+        fw_engine_render(e, st, n);
+        fw_output_take_peaks(out, &pl, &pr, &pre);
         worst = fmaxf(worst, pre);
     }
     printf("    kick + synth note peak: %.1f dBFS\n", 20.0 * log10(worst));
@@ -439,28 +446,34 @@ void test_kick_model_interface(void) {
     CHECK(eb > 20.0 * ea);
 }
 
-void test_tempclock(void) {
-    FwTempClock c;
-    fw_tempclock_init(&c, NULL, (float)SR);
+void test_clock(void) {
+    FwClock c;
+    fw_clock_init(&c, NULL, (float)SR);
     const int n = SR * 2 - SR / 10; // 1.9 s: beats at 0, 0.5, 1.0, 1.5 s
     float* trig = (float*)malloc(sizeof(float) * n);
     float* acc = (float*)malloc(sizeof(float) * n);
     // Stopped: nothing.
-    tu_render(&c.m, FW_CLOCK_OUT_TRIG, trig, SR / 10, NULL, NULL);
+    tu_render(&c.m, FW_CLOCK_OUT_CLOCK, trig, SR / 10, NULL, NULL);
     CHECK(tu_peak(trig, SR / 10) == 0.0f);
+    CHECK(c.m.out[FW_CLOCK_OUT_RUN][0] == 0.0f);
 
     // 120 BPM: a trigger every 24000 samples, starting immediately.
     fw_param_set_value(&c.m.params[FW_CLOCK_P_BPM], 120.0f);
     fw_param_set_value(&c.m.params[FW_CLOCK_P_RUN], 1.0f);
-    int off = 0, edges[16], ne = 0, prev = 0;
+    int off = 0, edges[16], ne = 0, prev = 0, resets = 0, run_low = 0;
     while (off < n) {
         fw_module_process(&c.m, FW_BLOCK);
         for (int i = 0; i < FW_BLOCK; ++i) {
-            trig[off + i] = c.m.out[FW_CLOCK_OUT_TRIG][i];
+            trig[off + i] = c.m.out[FW_CLOCK_OUT_CLOCK][i];
             acc[off + i] = c.m.out[FW_CLOCK_OUT_ACCENT][i];
+            resets += c.m.out[FW_CLOCK_OUT_RESET][i] > 5.0f;
+            run_low += c.m.out[FW_CLOCK_OUT_RUN][i] < 5.0f;
         }
         off += FW_BLOCK;
     }
+    // reset: one 2 ms pulse with the first beat; run: high throughout.
+    CHECK(resets == 96);
+    CHECK(run_low == 0);
     for (int i = 0; i < n; ++i) {
         int high = trig[i] > 5.0f;
         if (high && !prev && ne < 16) edges[ne++] = i;
@@ -475,8 +488,9 @@ void test_tempclock(void) {
     CHECK(acc[edges[1] + 10] == FW_CLOCK_ACCENT_BEAT);
     // Stop.
     fw_param_set_value(&c.m.params[FW_CLOCK_P_RUN], 0.0f);
-    tu_render(&c.m, FW_CLOCK_OUT_TRIG, trig, SR, NULL, NULL);
+    tu_render(&c.m, FW_CLOCK_OUT_CLOCK, trig, SR, NULL, NULL);
     CHECK(tu_peak(trig + FW_BLOCK * 2, SR - FW_BLOCK * 2) == 0.0f);
+    CHECK(c.m.out[FW_CLOCK_OUT_RUN][0] == 0.0f);
     free(trig);
     free(acc);
 }

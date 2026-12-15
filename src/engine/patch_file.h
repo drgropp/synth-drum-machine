@@ -1,0 +1,51 @@
+#ifndef FW_PATCH_FILE_H
+#define FW_PATCH_FILE_H
+// Patch files (.fwp): plain text, one item per line, '#' starts a comment,
+// "double quotes" around names with spaces.
+//
+//   fernwire-patch 1
+//   module <id> <TYPE> <x> <y> "<label>" [seed=<hex>]
+//   param  <id> "<PARAM>" <value>
+//   cable  <from id> <output> <to id> <input>
+//   map    <channel> <cc> <id> "<PARAM>"          # MIDI learn
+//
+// Values are in the param's own units (Hz, s, ...), as shown on the knob.
+// Loading is forgiving: unknown or broken lines are skipped and counted,
+// params out of range are clamped, cables to unknown modules or ports are
+// dropped, and a missing header is tolerated. Only text with nothing
+// recognisable in it is refused (the current patch then stays).
+//
+// Loading replaces the whole patch (modules, cables, MIDI mappings) and the
+// engine crossfades from the old sound to the new one. UI thread only.
+
+#include "engine/engine.h"
+
+#define FW_PATCH_VERSION 1
+#define FW_PATCH_DIR "patches"
+#define FW_PATCH_DEFAULT_FILE "patches/default.fwp"
+
+typedef struct {
+    int version;   // from the header, 0 if it was missing
+    int modules, params, cables, maps; // applied
+    int skipped;   // lines not understood or not applicable
+    int first_bad; // line number of the first skipped line, 0 = none
+    char problem[160]; // what was wrong with it
+} FwPatchLoadInfo;
+
+// 0 on success, -1 if the text is not a patch at all (nothing changes).
+int fw_patch_load_text(FwEngine* e, const char* text, FwPatchLoadInfo* info);
+// -1 also if the file can't be read.
+int fw_patch_load_file(FwEngine* e, const char* path, FwPatchLoadInfo* info);
+
+// The current patch as text (fw_alloc'd: release with fw_free). NULL if out of memory.
+char* fw_patch_save_text(const FwEngine* e);
+// Writes path (through a temporary file, so a failed save never leaves a
+// half-written patch). 0, or -1.
+int fw_patch_save_file(const FwEngine* e, const char* path);
+
+// The built-in default patch (the milestone 1-3 sound), used when
+// patches/default.fwp is missing or unreadable.
+extern const char* const fw_default_patch_text;
+int fw_patch_load_default(FwEngine* e);
+
+#endif

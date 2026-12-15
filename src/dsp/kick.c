@@ -11,12 +11,12 @@
 #define VOLTS_TO_UNIT 0.2f // +/-5 V <-> +/-1 for the drive curve
 
 static const FwPortDesc k_in[FW_KICK_NUM_IN] = {
-    {"trig", FW_PORT_GATE},
-    {"accent", FW_PORT_CV},
-    {"pitch", FW_PORT_PITCH},
+    {"trig", FW_PORT_GATE, 0.0f, 0},
+    {"accent", FW_PORT_CV, 10.0f, 0}, // unpatched: full level
+    {"pitch", FW_PORT_PITCH, 0.0f, 0},
 };
 static const FwPortDesc k_out[FW_KICK_NUM_OUT] = {
-    {"out", FW_PORT_AUDIO},
+    {"out", FW_PORT_AUDIO, 0.0f, 0},
 };
 static const FwParamDesc k_params[FW_KICK_NUM_PARAMS] = {
     {"PITCH", "Hz", 25.0f, 200.0f, 48.0f, FW_CURVE_EXP, 20.0f},
@@ -133,7 +133,6 @@ static void kick_process(FwModule* m, int n) {
     FwKick* k = (FwKick*)m;
     const float* trig = m->in[FW_KICK_IN_TRIG];
     const float* accent = m->in[FW_KICK_IN_ACCENT];
-    const int accent_patched = fw_input_connected(m, FW_KICK_IN_ACCENT);
     float* out = m->out[FW_KICK_OUT];
     float sum[FW_BLOCK];
     memset(sum, 0, sizeof(float) * (size_t)n);
@@ -153,8 +152,7 @@ static void kick_process(FwModule* m, int n) {
         if (high && !k->trig_high) {
             render_voices(k, sum, seg, s);
             seg = s;
-            float v = 1.0f;
-            if (accent_patched) v = (1.0f - acc_amt) + acc_amt * fw_clampf(accent[s] * 0.1f, 0.0f, 1.0f);
+            const float v = (1.0f - acc_amt) + acc_amt * fw_clampf(accent[s] * 0.1f, 0.0f, 1.0f);
             start_hit(k, v);
         }
         k->trig_high = high;
@@ -199,7 +197,7 @@ static void kick_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_kick_class = {
-    "KICK", FW_KICK_NUM_IN, FW_KICK_NUM_OUT, FW_KICK_NUM_PARAMS, k_in, k_out, k_params, kick_reset, kick_process,
+    "KICK", FW_KICK_NUM_IN, FW_KICK_NUM_OUT, FW_KICK_NUM_PARAMS, k_in, k_out, k_params, kick_reset, kick_process, NULL, 0, NULL,
 };
 
 void fw_kick_init(FwKick* k, const char* label, float sample_rate, const FwKickModel* model, uint32_t seed) {

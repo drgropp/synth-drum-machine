@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "dsp/clock.h"
 #include "io/midi_settings.h"
 #include "platform/midi_in.h"
 
@@ -19,17 +20,27 @@ static void on_midi(void* user, double t, FwMidiMsg msg) {
     fw_engine_send_at((FwEngine*)user, FW_MIDI_SRC_DEVICE, t, msg);
 }
 
-static FwMidiConfig* cfg(const MidiUi* m) { return &m->engine->router.cfg; }
+// A param of the first module of a type in the patch, NULL if none.
+static FwParam* first_param(const MidiUi* m, const char* type, const char* param) {
+    FwNode* n = fw_graph_find_type(&m->engine->graph, type);
+    const int i = n ? fw_find_param(n->m, param) : -1;
+    return i >= 0 ? &n->m->params[i] : NULL;
+}
+
+static int param_int(const MidiUi* m, const char* type, const char* param, int fallback) {
+    FwParam* p = first_param(m, type, param);
+    return p ? (int)lroundf(fw_param_target_value(p)) : fallback;
+}
 
 int midi_ui_synth_channel(const MidiUi* m) {
-    const int c = atomic_load(&cfg(m)->synth_channel);
-    return c == FW_MIDI_OMNI ? 1 : c;
+    const int c = param_int(m, "MIDI-CV", "CHANNEL", 1);
+    return c == 0 ? 1 : c;
 }
 int midi_ui_kick_channel(const MidiUi* m) {
-    const int c = atomic_load(&cfg(m)->kick_channel);
-    return c == FW_MIDI_OMNI ? 10 : c;
+    const int c = param_int(m, "MIDI-TRIG", "CHANNEL", 10);
+    return c == 0 ? 10 : c;
 }
-int midi_ui_kick_note(const MidiUi* m) { return atomic_load(&cfg(m)->kick_note); }
+int midi_ui_kick_note(const MidiUi* m) { return param_int(m, "MIDI-TRIG", "NOTE", 36); }
 
 void midi_ui_rescan(MidiUi* m) {
     m->n_ports = fw_midi_port_count(FW_MIDI_DIR_IN);
@@ -62,19 +73,16 @@ void midi_ui_disconnect(MidiUi* m) {
 }
 
 static void save(MidiUi* m) {
-    m->saved_version = fw_learn_version(&m->engine->router.learn);
     m->dirty = false;
-    if (m->persist) fw_midi_settings_save(m->path, &m->engine->router, &m->engine->patch.rack, m->device);
+    if (m->persist) fw_midi_settings_save(m->path, m->device);
 }
 
 void midi_ui_init(MidiUi* m, FwEngine* e, bool persist, const char* app_dir) {
     memset(m, 0, sizeof *m);
     m->engine = e;
     m->persist = persist;
-    m->menu_slot = FW_LEARN_NONE;
     snprintf(m->path, sizeof m->path, "%s%s", app_dir ? app_dir : "", FW_MIDI_SETTINGS_FILE);
-    if (persist) fw_midi_settings_load(m->path, &e->router, &e->patch.rack, m->device, sizeof m->device);
-    m->saved_version = fw_learn_version(&e->router.learn);
+    if (persist) fw_midi_settings_load(m->path, m->device, sizeof m->device);
     midi_ui_rescan(m);
     if (m->device[0]) {
         char want[128];
@@ -88,7 +96,7 @@ void midi_ui_init(MidiUi* m, FwEngine* e, bool persist, const char* app_dir) {
 }
 
 void midi_ui_shutdown(MidiUi* m) {
-    if (m->dirty || fw_learn_version(&m->engine->router.learn) != m->saved_version) save(m);
+    if (m->dirty) save(m);
     fw_midi_in_close();
 }
 
@@ -113,9 +121,9 @@ void midi_ui_update(MidiUi* m) {
         m->last_received = rx;
         m->activity_until = GetTime() + 0.08;
     }
-    if (fw_learn_armed(&m->engine->router.learn) == FW_LEARN_NONE) m->learn_title[0] = '\0';
+    if (!fw_learn_armed(&m->engine->router.learn, NULL)) m->learn_title[0] = '\0';
     if (IsKeyPressed(KEY_ESCAPE)) fw_learn_cancel(&m->engine->router.learn);
-    if (m->dirty || fw_learn_version(&m->engine->router.learn) != m->saved_version) save(m);
+    if (m->dirty) save(m);
 }
 
 // [<] value [>] stepper. Returns -1, 0 or +1.
@@ -136,11 +144,16 @@ static int stepper(Rectangle r, const char* label, const char* value) {
     return d;
 }
 
-static void step_channel(MidiUi* m, atomic_int* a, int d) {
-    if (!d) return;
-    const int v = atomic_load(a) + d;
-    atomic_store(a, v < 0 ? 0 : (v > 16 ? 16 : v));
-    m->dirty = true;
+// Step a whole-number param (channel, note, on/off) of the patch.
+static void step_param(FwParam* p, int d) {
+    if (!p || !d) return;
+    fw_param_set_value(p, fw_param_target_value(p) + (float)d);
+}
+
+static const char* channel_text(FwParam* p) {
+    if (!p) return "no module";
+    const int c = (int)lroundf(fw_param_target_value(p));
+    return c ? TextFormat("ch %d", c) : "OMNI";
 }
 
 void midi_ui_draw_panel(MidiUi* m, Rectangle r) {
@@ -199,37 +212,35 @@ void midi_ui_draw_panel(MidiUi* m, Rectangle r) {
                             : (m->device[0] ? TextFormat("waiting for: %.24s", m->device) : "no keyboard? try the test player");
     DrawText(info, (int)lx, (int)(by + 30), 10, UI_TEXT_DIM);
 
-    // --- settings
+    // --- the patch's MIDI modules (their params: saved with the patch)
     const float sx = r.x + 222, sw = 116;
-    char v[32];
-    const int sc = atomic_load(&cfg(m)->synth_channel);
-    snprintf(v, sizeof v, sc ? "ch %d" : "OMNI", sc);
-    step_channel(m, &cfg(m)->synth_channel, stepper((Rectangle){sx, r.y + 30, sw, 36}, "SYNTH CHANNEL", v));
-    const int kc = atomic_load(&cfg(m)->kick_channel);
-    snprintf(v, sizeof v, kc ? "ch %d" : "OMNI", kc);
-    step_channel(m, &cfg(m)->kick_channel, stepper((Rectangle){sx, r.y + 70, sw, 36}, "KICK CHANNEL", v));
-    const int kn = atomic_load(&cfg(m)->kick_note);
-    char nn[8];
-    fw_midi_note_name(kn, nn, sizeof nn);
-    snprintf(v, sizeof v, "%d  %s", kn, nn);
-    const int dn = stepper((Rectangle){sx, r.y + 110, sw, 36}, "KICK NOTE", v);
-    if (dn) {
-        const int nv = kn + dn;
-        atomic_store(&cfg(m)->kick_note, nv < 0 ? 0 : (nv > 127 ? 127 : nv));
-        m->dirty = true;
+    FwParam* synth_ch = first_param(m, "MIDI-CV", "CHANNEL");
+    step_param(synth_ch, stepper((Rectangle){sx, r.y + 30, sw, 36}, "SYNTH CHANNEL", channel_text(synth_ch)));
+    FwParam* kick_ch = first_param(m, "MIDI-TRIG", "CHANNEL");
+    step_param(kick_ch, stepper((Rectangle){sx, r.y + 70, sw, 36}, "KICK CHANNEL", channel_text(kick_ch)));
+    FwParam* kick_note = first_param(m, "MIDI-TRIG", "NOTE");
+    const char* note_text = "no module";
+    if (kick_note) {
+        char nn[8];
+        const int kn = (int)lroundf(fw_param_target_value(kick_note));
+        fw_midi_note_name(kn, nn, sizeof nn);
+        note_text = TextFormat("%d  %s", kn, nn);
     }
-    const int cs = atomic_load(&cfg(m)->clock_source);
-    if (stepper((Rectangle){sx, r.y + 150, sw, 36}, "CLOCK SOURCE", cs == FW_CLOCK_SRC_MIDI ? "MIDI" : "INTERNAL")) {
-        atomic_store(&cfg(m)->clock_source, cs == FW_CLOCK_SRC_MIDI ? FW_CLOCK_SRC_INTERNAL : FW_CLOCK_SRC_MIDI);
-        m->dirty = true;
-    }
+    step_param(kick_note, stepper((Rectangle){sx, r.y + 110, sw, 36}, "KICK NOTE", note_text));
+    FwParam* sync = first_param(m, "CLOCK", "MIDI SYNC");
+    const int cs = sync && fw_param_target_value(sync) > 0.5f;
+    if (stepper((Rectangle){sx, r.y + 150, sw, 36}, "CLOCK SOURCE", !sync ? "no clock" : (cs ? "MIDI" : "INTERNAL")) &&
+        sync)
+        fw_param_set_value(sync, cs ? 0.0f : 1.0f);
 
     // --- monitor
     const float mx = r.x + 352, mw = r.x + r.width - 10 - mx;
     DrawText("MONITOR", (int)mx, (int)r.y + 32, 10, UI_TEXT_DIM);
-    const int st = fw_tempclock_ext_state(&e->patch.clock);
-    const char* clk = st == FW_CLOCK_EXT_OFF ? (cs == FW_CLOCK_SRC_MIDI ? "clock: none (internal)" : "clock: internal")
-                                             : TextFormat("clock: %.1f bpm %s", fw_tempclock_ext_bpm(&e->patch.clock),
+    FwNode* cn = fw_graph_find_type(&e->graph, "CLOCK");
+    FwClock* clock = cn ? (FwClock*)cn->m : NULL;
+    const int st = clock ? fw_clock_ext_state(clock) : FW_CLOCK_EXT_OFF;
+    const char* clk = st == FW_CLOCK_EXT_OFF ? (cs ? "clock: none (internal)" : "clock: internal")
+                                             : TextFormat("clock: %.1f bpm %s", fw_clock_ext_bpm(clock),
                                                           st == FW_CLOCK_EXT_RUNNING ? "playing" : "stopped");
     DrawText(clk, (int)mx, (int)r.y + 46, 10, st == FW_CLOCK_EXT_OFF ? UI_TEXT_DIM : UI_WARN);
     const Rectangle box = {mx, r.y + 62, mw, MIDI_UI_MONITOR_LINES * 13 + 8};
@@ -243,12 +254,17 @@ void midi_ui_draw_panel(MidiUi* m, Rectangle r) {
 
 typedef enum { ITEM_LEARN, ITEM_CLEAR, ITEM_DEFAULT } ItemKind;
 
+static bool armed_here(const MidiUi* m, int id, int index) {
+    FwLearnTarget t;
+    return fw_learn_armed(&m->engine->router.learn, &t) && t.id == id && t.param == index;
+}
+
 static int menu_items(MidiUi* m, ItemKind* kinds, char labels[][48]) {
     FwMidiLearn* l = &m->engine->router.learn;
     int n = 0, ch, cc;
     kinds[n] = ITEM_LEARN;
-    snprintf(labels[n++], 48, fw_learn_armed(l) == m->menu_slot ? "Cancel MIDI learn" : "MIDI learn");
-    if (fw_learn_get(l, m->menu_slot, &ch, &cc)) {
+    snprintf(labels[n++], 48, armed_here(m, m->menu_id, m->menu_index) ? "Cancel MIDI learn" : "MIDI learn");
+    if (fw_learn_get(l, m->menu_id, m->menu_index, &ch, &cc)) {
         kinds[n] = ITEM_CLEAR;
         snprintf(labels[n++], 48, "Clear CC%d (ch %d)", cc, ch);
     }
@@ -264,9 +280,10 @@ static Rectangle menu_rect(MidiUi* m, int n) {
     return r;
 }
 
-void midi_ui_open_menu(MidiUi* m, int slot, FwParam* p, const char* title, Vector2 pos) {
+void midi_ui_open_menu(MidiUi* m, int id, int index, FwParam* p, const char* title, Vector2 pos) {
     m->menu_open = true;
-    m->menu_slot = slot;
+    m->menu_id = id;
+    m->menu_index = index;
     m->menu_param = p;
     m->menu_pos = pos;
     snprintf(m->menu_title, sizeof m->menu_title, "%s", title);
@@ -290,14 +307,14 @@ bool midi_ui_menu_input(MidiUi* m) {
         const Rectangle it = {r.x, r.y + 22 + i * MENU_ITEM_H, r.width, MENU_ITEM_H};
         if (!CheckCollisionPointRec(mouse, it)) continue;
         if (kinds[i] == ITEM_LEARN) {
-            if (fw_learn_armed(l) == m->menu_slot) {
+            if (armed_here(m, m->menu_id, m->menu_index)) {
                 fw_learn_cancel(l);
             } else {
-                fw_learn_arm(l, m->menu_slot);
+                fw_learn_arm(l, m->menu_id, m->menu_index);
                 snprintf(m->learn_title, sizeof m->learn_title, "%s", m->menu_title);
             }
         } else if (kinds[i] == ITEM_CLEAR) {
-            fw_learn_clear(l, m->menu_slot);
+            fw_learn_clear(l, m->menu_id, m->menu_index);
         } else {
             fw_param_set_value(m->menu_param, m->menu_param->desc->def);
         }
@@ -324,20 +341,20 @@ void midi_ui_menu_draw(MidiUi* m) {
     }
 }
 
-void midi_ui_knob_overlay(MidiUi* m, int slot, Vector2 c, float radius) {
+void midi_ui_knob_overlay(MidiUi* m, int id, int index, Vector2 c, float radius) {
     FwMidiLearn* l = &m->engine->router.learn;
-    if (fw_learn_armed(l) == slot) {
+    if (armed_here(m, id, index)) {
         const float a = 0.5f + 0.5f * sinf((float)GetTime() * 10.0f);
         DrawRing(c, radius + 9, radius + 11, 0, 360, 32, Fade(UI_WARN, 0.35f + 0.65f * a));
         DrawText("LEARN", (int)(c.x + radius - 4), (int)(c.y - radius - 12), 10, UI_WARN);
         return;
     }
     int ch, cc;
-    if (fw_learn_get(l, slot, &ch, &cc))
+    if (fw_learn_get(l, id, index, &ch, &cc))
         DrawText(TextFormat("CC%d", cc), (int)(c.x + radius - 2), (int)(c.y - radius - 10), 10, k_accent);
 }
 
 const char* midi_ui_learn_status(MidiUi* m) {
-    if (fw_learn_armed(&m->engine->router.learn) == FW_LEARN_NONE) return NULL;
+    if (!fw_learn_armed(&m->engine->router.learn, NULL)) return NULL;
     return TextFormat("MIDI learn: move a controller for %s   (Esc or right-click > Cancel to stop)", m->learn_title);
 }

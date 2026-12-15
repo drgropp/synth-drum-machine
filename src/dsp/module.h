@@ -6,10 +6,24 @@
 //   - a struct whose FIRST member is an FwModule, followed by its own state.
 //
 // Signals flow in blocks of up to FW_BLOCK samples. Each output port owns a
-// buffer of FW_BLOCK floats; each input port is a pointer to some module's
-// output buffer, or to a shared all-zero buffer when unpatched (never NULL).
-// So a module's process() reads m->in[i][s] and writes m->out[j][s] with no
-// checks, no allocation and no locks.
+// buffer of FW_BLOCK floats; each input port is a pointer to a buffer that
+// is never NULL: some module's output, or - when unpatched - the input's
+// normal (see below). So a module's process() reads m->in[i][s] and writes
+// m->out[j][s] with no checks, no allocation and no locks.
+//
+// Normalling: an unpatched input reads its port's `normal` value (0 V unless
+// the port says otherwise, e.g. a velocity input normalled to 10 V = full),
+// or, if `normal_from` names another input, whatever that input reads (the
+// way a right-channel jack copies the left one). Modules never need to ask
+// whether an input is patched.
+//
+// MIDI: a module may take MIDI messages through cls->midi (the MIDI-CV and
+// MIDI-TRIG modules, the clock). The engine calls it on the audio thread
+// between blocks, at the sample the message is due.
+//
+// Polyphony (milestone 7): ports and cables are mono now. A port will gain a
+// channel count (up to FW_MAX_CHANNELS) with one buffer per channel; cables
+// already carry a channel count in the patch engine.
 //
 // All signals are volts (see dsp_math.h for the conventions).
 
@@ -21,6 +35,7 @@
 #define FW_MAX_IN 8
 #define FW_MAX_OUT 8
 #define FW_MAX_PARAMS 16
+#define FW_MAX_CHANNELS 16 // polyphonic cables, milestone 7 (mono for now)
 
 typedef enum {
     FW_PORT_AUDIO, // ~ +/-5 V
@@ -32,9 +47,15 @@ typedef enum {
 typedef struct {
     const char* name;
     FwPortKind kind;
+    float normal;    // inputs: value read when unpatched (volts)
+    int normal_from; // inputs: 1 + index of the input copied when unpatched, 0 = none
 } FwPortDesc;
 
 typedef struct FwModule FwModule;
+struct FwMidiMsg; // midi/midi.h
+
+// Module flags.
+#define FW_MODF_MIDI_CLAIMS_NOTES 1u // its midi() may claim notes (others then don't get them)
 
 typedef struct FwModuleClass {
     const char* name; // type name, e.g. "VCO"
@@ -47,6 +68,15 @@ typedef struct FwModuleClass {
     void (*reset)(FwModule* m);
     // Render n (1..FW_BLOCK) samples. Audio thread: no allocation, no locks.
     void (*process)(FwModule* m, int n);
+    // Optional: a MIDI message, due before the next process() call. Return
+    // 1 if a note was claimed (FW_MODF_MIDI_CLAIMS_NOTES), else 0.
+    int (*midi)(FwModule* m, const struct FwMidiMsg* msg);
+    unsigned flags; // FW_MODF_*
+    // Optional, audio thread: when a patch is loaded while playing, take
+    // over the running state (transport, held notes) of the module of the
+    // same type that this one replaces, so the music carries on. Params
+    // are not copied: they belong to the new patch.
+    void (*carry)(FwModule* to, const FwModule* from);
 } FwModuleClass;
 
 struct FwModule {
@@ -56,19 +86,29 @@ struct FwModule {
     const float* in[FW_MAX_IN];
     float out[FW_MAX_OUT][FW_BLOCK];
     FwParam params[FW_MAX_PARAMS];
+    unsigned patched;                      // bit i: input i has a cable
+    float normals[FW_MAX_IN][FW_BLOCK];    // constant buffers for non-zero normals
 };
 
 // Shared read-only zeros for unpatched inputs.
 const float* fw_zero_buffer(void);
 
+// What unpatched input `in` reads (its normal buffer, or the zero buffer).
+// Ignores normal_from: see fw_module_renormal().
+const float* fw_normal_buffer(const FwModule* m, int in);
+// Point every unpatched input at its normal, following normal_from.
+void fw_module_renormal(FwModule* m);
+
 // Set up the base part of a module: params at defaults, inputs unpatched,
 // outputs zeroed, then cls->reset().
 void fw_module_init(FwModule* m, const FwModuleClass* cls, const char* label, float sample_rate);
 
-// Patch: dst.in[dst_in] <- src.out[src_out]. Returns 0 on success, -1 on a
-// bad port index. Do this before the audio thread starts (milestone 1 is
-// hard-wired; live repatching comes with the patching UI).
+// Direct patching of standalone modules (tests, tools): dst.in[dst_in] <-
+// src.out[src_out]. Returns 0 on success, -1 on a bad port index. Not for
+// modules in a running patch: the patch engine (engine/graph.h) owns those.
 int fw_connect(FwModule* src, int src_out, FwModule* dst, int dst_in);
+// The same with any buffer of FW_BLOCK floats as the source (tests).
+void fw_set_input(FwModule* dst, int dst_in, const float* buf);
 void fw_disconnect(FwModule* dst, int dst_in);
 int fw_input_connected(const FwModule* m, int in);
 

@@ -6,7 +6,7 @@
 //
 // vel input (0..10 V, e.g. keyboard velocity) scales the level:
 //   level = 1 - VEL AMT + VEL AMT * (vel / 10 V)^2
-// (square law: velocity feels even in loudness). Unpatched = full level.
+// (square law: velocity feels even in loudness). Unpatched = 10 V = full level.
 // The vel CV is smoothed (0.5 ms) so a legato velocity change never clicks,
 // yet a new note's attack already has its own velocity.
 

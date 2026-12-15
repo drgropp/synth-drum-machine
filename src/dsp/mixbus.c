@@ -1,11 +1,11 @@
 #include "dsp/mixbus.h"
 
 static const FwPortDesc k_in[FW_BUS_NUM_IN] = {
-    {"synth", FW_PORT_AUDIO},
-    {"kick", FW_PORT_AUDIO},
+    {"synth", FW_PORT_AUDIO, 0.0f, 0},
+    {"kick", FW_PORT_AUDIO, 0.0f, 0},
 };
 static const FwPortDesc k_out[FW_BUS_NUM_OUT] = {
-    {"out", FW_PORT_AUDIO},
+    {"out", FW_PORT_AUDIO, 0.0f, 0},
 };
 static const FwParamDesc k_params[FW_BUS_NUM_PARAMS] = {
     // Synth sits ~3 dB under the kick so a full-velocity kick plus a synth
@@ -26,7 +26,7 @@ static void bus_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_mixbus_class = {
-    "MIX", FW_BUS_NUM_IN, FW_BUS_NUM_OUT, FW_BUS_NUM_PARAMS, k_in, k_out, k_params, NULL, bus_process,
+    "MIX", FW_BUS_NUM_IN, FW_BUS_NUM_OUT, FW_BUS_NUM_PARAMS, k_in, k_out, k_params, NULL, bus_process, NULL, 0, NULL,
 };
 
 void fw_mixbus_init(FwMixBus* b, const char* label, float sample_rate) {

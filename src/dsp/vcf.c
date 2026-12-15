@@ -8,15 +8,15 @@
 #define K_MIN 0.02f  // res 1: Q = 50, rings for a long time but never blows up
 
 static const FwPortDesc k_in[FW_VCF_NUM_IN] = {
-    {"in", FW_PORT_AUDIO},
-    {"cv", FW_PORT_CV},
-    {"pitch", FW_PORT_PITCH},
-    {"mod", FW_PORT_CV},
+    {"in", FW_PORT_AUDIO, 0.0f, 0},
+    {"cv", FW_PORT_CV, 0.0f, 0},
+    {"pitch", FW_PORT_PITCH, 0.0f, 0},
+    {"mod", FW_PORT_CV, 0.0f, 0},
 };
 static const FwPortDesc k_out[FW_VCF_NUM_OUT] = {
-    {"lp", FW_PORT_AUDIO},
-    {"bp", FW_PORT_AUDIO},
-    {"hp", FW_PORT_AUDIO},
+    {"lp", FW_PORT_AUDIO, 0.0f, 0},
+    {"bp", FW_PORT_AUDIO, 0.0f, 0},
+    {"hp", FW_PORT_AUDIO, 0.0f, 0},
 };
 static const FwParamDesc k_params[FW_VCF_NUM_PARAMS] = {
     {"CUTOFF", "Hz", 20.0f, 20000.0f, 1000.0f, FW_CURVE_EXP, 15.0f},
@@ -89,7 +89,7 @@ static void vcf_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_vcf_class = {
-    "VCF", FW_VCF_NUM_IN, FW_VCF_NUM_OUT, FW_VCF_NUM_PARAMS, k_in, k_out, k_params, vcf_reset, vcf_process,
+    "VCF", FW_VCF_NUM_IN, FW_VCF_NUM_OUT, FW_VCF_NUM_PARAMS, k_in, k_out, k_params, vcf_reset, vcf_process, NULL, 0, NULL,
 };
 
 void fw_vcf_init(FwVcf* f, const char* label, float sample_rate) {

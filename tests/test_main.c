@@ -46,26 +46,42 @@ int g_failures = 0;
     X(test_kick_level_in_patch)           \
     X(test_kick_cpu)                      \
     X(test_kick_model_interface)          \
-    X(test_tempclock)                     \
+    X(test_clock)                     \
     X(test_mixbus)                        \
     X(test_midi_parser)                   \
     X(test_midi_inbox_placement)          \
     X(test_keyboard_midi_cvs)             \
     X(test_vca_velocity_vcf_mod)          \
     X(test_tempo_tracker)                 \
-    X(test_tempclock_external)            \
+    X(test_clock_external)            \
     X(test_midi_router)                   \
     X(test_midi_learn_settings)           \
     X(test_engine_event_placement)        \
     X(test_midi_full_patch)               \
     X(test_wav_writer)                    \
     X(test_recorder)                      \
-    X(test_patch_integration)
+    X(test_patch_integration)            \
+    X(test_null_m3)                      \
+    X(test_registry)                     \
+    X(test_graph_order)                  \
+    X(test_graph_feedback)               \
+    X(test_graph_normalling)             \
+    X(test_graph_crossfade)              \
+    X(test_graph_live_edits_no_clicks)   \
+    X(test_graph_two_phase_remove)       \
+    X(test_midi_trig)                    \
+    X(test_patch_default_file)           \
+    X(test_patch_round_trip)             \
+    X(test_patch_malformed)              \
+    X(test_patch_load_while_playing)     \
+    X(test_graph_live_threads)           \
+    X(test_graph_cpu)
 
 #define DECLARE(name) void name(void);
 TESTS(DECLARE)
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0); // a crash still shows which test it was in
     int failed_tests = 0, total = 0;
 #define RUN(name)                                                     \
     do {                                                              \

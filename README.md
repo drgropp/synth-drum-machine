@@ -3,8 +3,9 @@
 A virtual modular synthesizer and drum machine, written in C17. See
 [VISION.md](VISION.md) for what it is meant to become and
 [ROADMAP.md](ROADMAP.md) for the plan. **Milestones 1** (engine, core
-modules, WAV recording), **2** (kick module v1) **and 3** (MIDI input) are
-complete.
+modules, WAV recording), **2** (kick module v1), **3** (MIDI input) **and
+4a** (the patch engine: patches as graphs, saved as text files) are
+complete. 4b, the rack UI with cables, is next.
 
 ## Build and run (Windows, MinGW gcc)
 
@@ -21,12 +22,17 @@ make RAYLIB_PATH=D:/path/to/raylib/src   # if raylib lives elsewhere
 ```
 
 The exe is statically linked and can be run from anywhere. Recordings go to
-`./recordings/` relative to the current directory.
+`./recordings/` relative to the current directory. Patches are read from and
+saved to `./patches/` (or `patches/` next to the exe's folder, which is what
+`make run` finds); at start Fernwire loads `patches/default.fwp`, or its
+built-in copy of it if that file is missing.
 
 Smoke test of the live app (opens the window and audio device, plays two
 notes and a kick through the MIDI path, connects the built-in MIDI test
-player, records it all, saves a screenshot, exits; it never touches the
-MIDI settings file):
+player, saves the patch to `build/smoke-patch.fwp` and loads it back while
+it plays, removes a module live, records it all, saves a screenshot and one
+with the graph list (`build/smoke-graph.png`), exits; it never touches the
+MIDI settings file or `patches/`):
 
 ```sh
 FERNWIRE_SMOKE=build/smoke.png ./build/fernwire.exe
@@ -41,11 +47,13 @@ FERNWIRE_SMOKE=build/smoke.png ./build/fernwire.exe
 | Mouse on the on-screen piano | play notes |
 | Up / Down | octave shift |
 | `1` or the KICK pad | hit the kick (higher on the pad = harder) |
-| TEST CLOCK `RUN` | temporary four-on-the-floor clock for the kick, `BPM` knob |
+| CLOCK `RUN` | internal four-on-the-floor clock for the kick, `BPM` knob (`MIDI SYNC` on: MIDI clock takes over when it arrives) |
 | Space or the REC button | start/stop recording (24-bit 48 kHz stereo WAV) |
 | Knobs | drag vertically (Shift = fine), mouse wheel, double-click = default |
 | Right-click a knob | menu: MIDI learn / clear mapping / reset to default |
-| Esc | cancel MIDI learn |
+| Esc | cancel MIDI learn, close a dialog |
+| LOAD / SAVE / SAVE AS | patch files in `patches/` (the top bar shows the patch name and `(modified)`) |
+| GRAPH | debug list: modules in processing order, every cable, feedback cables marked |
 | Any MIDI input | see [MIDI](#midi) |
 
 The keyboard is mono with last-note priority. RETRIG on means every new
@@ -76,25 +84,35 @@ milestone 6 adds more models.
 Pick an input in the MIDI panel (click a port, then CONNECT, or click it
 twice). RESCAN lists newly plugged devices.
 
-| MIDI | Goes to |
-|---|---|
-| Notes on the SYNTH CHANNEL (default 1, or OMNI) | the keyboard: pitch, gate, velocity |
-| Velocity | VCA level, scaled by its `VEL AMT` knob (square law; 0% = no effect) |
-| Pitch bend | ± `BEND` semitones (KEYBOARD panel, default 2) |
-| Mod wheel (CC 1) | VCF cutoff through the VCF's `MOD AMT` (default: full wheel = +3 octaves), unless a knob has MIDI-learned CC 1 |
-| CC 120 / 123 | all notes off |
-| KICK NOTE (default 36) on the KICK CHANNEL (default 10) | kick hit; velocity acts like the accent CV (through `ACCENT`) |
-| Clock, Start, Stop, Continue (CLOCK SOURCE = MIDI) | the TEST CLOCK follows: tempo from the clock, beats locked to every 24th tick; with no clock for 0.5 s it returns to its own RUN / BPM |
-| Any CC | knobs that learned it |
+MIDI enters the patch through **MIDI modules**; what each note or CC does
+is then a matter of cables, like any other signal:
+
+| Module | Outputs | MIDI it uses |
+|---|---|---|
+| **MIDI-CV** (the KEYBOARD panel) | `pitch` (1 V/oct + bend), `gate`, `retrig` (pulse on each new note), `vel` (0–10 V), `mod` (wheel, 0–10 V), `bend` (±5 V) | notes, pitch bend (± `BEND` semitones), CC 1, CC 120/123 on its `CHANNEL` (0 = omni; default 1) |
+| **MIDI-TRIG** (KICK NOTE) | `trig` (2 ms pulse), `accent` (velocity, 0–10 V) | its `NOTE` (default 36) on its `CHANNEL` (default 10). It *claims* that note: other MIDI modules don't see it. Its `trig` / `accent` inputs are passed through, so the clock and the note can share one kick |
+| **CLOCK** | `clock` (quarter notes), `reset` (pulse on start), `run` (10 V while running), `accent` (downbeat CV) | with `MIDI SYNC` on: Clock, Start, Stop, Continue. Tempo from the clock, beats locked to every 24th tick; with no clock for 0.5 s it returns to its own `RUN` / `BPM` |
+
+In the default patch MIDI-CV drives the VCO, the envelopes, the VCF's
+keytracking and mod input (full wheel = +3 octaves through `MOD AMT`) and
+the VCA's velocity input (`VEL AMT`, square law); MIDI-TRIG and the CLOCK
+both drive the kick. Any CC also moves the knobs that learned it (a learned
+CC goes only to its knobs).
+
+The MIDI panel's SYNTH CHANNEL, KICK CHANNEL / KICK NOTE and CLOCK SOURCE
+are shortcuts to those params of the first MIDI-CV, MIDI-TRIG and CLOCK in
+the patch; the computer keys, piano and pad send on those channels.
 
 **MIDI learn:** right-click a knob → *MIDI learn* → move a controller. The
 knob shows `CC74` (or whichever) from then on. Right-click it again →
-*Clear CC…* to forget it. One controller can drive several knobs.
+*Clear CC…* to forget it. One controller can drive several knobs. Mappings
+are keyed by module id + param, so they belong to the patch and are saved
+in it (`map 1 74 7 "CUTOFF"`).
 
-**Settings file:** the device, channels, kick note, clock source and all
-mappings are saved as plain text to `fernwire-midi.txt` next to the exe
-(`build/` when run with `make run`), on every change and on exit, and
-loaded at start. You can edit it by hand: `map 1 74 VCF / CUTOFF`.
+**Settings file:** the MIDI device is saved as plain text to
+`fernwire-midi.txt` next to the exe (`build/` when run with `make run`) and
+reconnected at start. Everything else (channels, kick note, clock source,
+mappings) is part of the patch.
 
 **Timing:** the computer keys, the on-screen piano and the pad send MIDI
 messages into the same timestamped queue as the MIDI device. Every event is
@@ -121,26 +139,59 @@ block, so the timing between events is kept, whatever the block size.
 4. **The unit tests** (`make test`) include a fake MIDI device that feeds
    the test player's bytes, with timing jitter, through the full patch.
 
-## The patch (hard-wired until milestone 4)
+## The patch
+
+A patch is a graph: modules with stable ids, and cables from any output to
+any input. The default patch (`patches/default.fwp`, and built into the exe):
 
 ```
-MIDI / keys / piano / pad ──► inbox ──► router ──► KEYBOARD, KICK, TEST CLOCK, learned knobs
+MIDI / keys / piano / pad ──► inbox ──► router ──► MIDI modules, learned knobs
 KEYBOARD.pitch ──► VCO.pitch            KEYBOARD.pitch ──► VCF.pitch (keytrack)
 KEYBOARD.vel ──► VCA.vel               KEYBOARD.mod (mod wheel) ──► VCF.mod
 VCO.saw / pulse / tri + NOISE.white ──► MIXER ──► VCF ──► VCA ──► MIX.synth
-KEYBOARD.gate/trig ──► FILTER ENV ──► VCF.cv
-KEYBOARD.gate/trig ──► AMP ENV ───► VCA.cv
-TEST CLOCK.trig/accent ──► KICK ──► MIX.kick       (+ kick-note hits)
+KEYBOARD.gate/retrig ──► FILTER ENV ──► VCF.cv
+KEYBOARD.gate/retrig ──► AMP ENV ───► VCA.cv
+CLOCK.clock/accent ──► KICK NOTE.trig/accent ──► KICK ──► MIX.kick
 MIX ──► OUTPUT (L, normalled to R)
 ```
+
+**Normalling.** An input without a cable reads its port's default: 0 V for
+most, 10 V for VCA `vel` and KICK `accent` (full level), and OUTPUT `R`
+follows `L`.
+
+### Patch files (`.fwp`)
+
+Plain text, one item per line, `#` starts a comment:
+
+```
+fernwire-patch 1
+module 7 VCF 896 72 "VCF"                  # id, type, x, y (rack position, for 4b), label [seed=0x..]
+param 7 "CUTOFF" 400                       # value in the param's units
+cable 1 pitch 7 pitch                      # from id, output -> to id, input
+map 1 74 7 "CUTOFF"                        # MIDI channel, CC -> id, param (MIDI learn)
+```
+
+Loading is forgiving: modules are read first, so lines may come in any
+order; an unknown type, a bad number, a cable to a missing module or port,
+an unknown param, a duplicate id or a second cable into one input skips
+that line only (the status bar says how many and why). Values are clamped
+to the param's range, and missing params keep their defaults. A file with
+nothing recognisable (or a newer major version) is refused and the current
+patch keeps playing. Saving writes a temporary file and renames it, so a
+crash can't leave half a patch.
+
+Loading while playing crossfades from the old patch to the new one over
+5 ms; held notes and a running clock carry over to the new patch's MIDI-CV
+and CLOCK.
 
 ## Architecture
 
 ```
 src/dsp       all sound code: plain C17, no raylib, no allocation, no locks
-src/midi      MIDI parser, timestamped inbox, router, learn table: same rules as dsp
+src/midi      MIDI parser, timestamped inbox, router, learn table, MIDI modules: same rules as dsp
 src/io        WAV writer + recorder, MIDI settings text file
-src/engine    patch + recorder + MIDI path behind one render callback
+src/engine    module registry, patch graph, plan hand-off, patch files, render callback; the only
+              code (besides the UI) that allocates
 src/platform  miniaudio audio device, WinMM MIDI input, monotonic clock
 src/app       raylib window, knobs, meters, piano: the only code that sees raylib
 tests         unit tests for every module, linked without raylib or miniaudio
@@ -148,9 +199,9 @@ tests         unit tests for every module, linked without raylib or miniaudio
 
 - **Module interface** (`dsp/module.h`): every module is a static
   `FwModuleClass` (name, input/output port descriptors, param descriptors,
-  `reset`, `process`) plus a struct that begins with an `FwModule`. Inputs
-  point at another module's output buffer, or at a shared zero buffer when
-  unpatched. Signals are volts: 1 V/oct pitch (0 V = C4), 0/10 V gates, ±5 V
+  `reset`, `process`, optional `midi` and `carry`) plus a struct that
+  begins with an `FwModule`. Inputs point at another module's output buffer,
+  or at the port's normal value when unpatched. Signals are volts: 1 V/oct pitch (0 V = C4), 0/10 V gates, ±5 V
   audio, 0–10 V envelopes. Processing runs in blocks of up to 64 samples.
 - **UI → audio**: each param's target is a single atomic word. The audio
   thread smooths the knob *position* with a one-pole filter and maps it
@@ -164,6 +215,7 @@ tests         unit tests for every module, linked without raylib or miniaudio
   period, splits its block at each event's sample and lets the router apply
   them there. MIDI clock goes through a least-squares tempo tracker and a
   gentle phase lock, so the kick is steadier than the incoming ticks.
+- **Patch engine** (`src/engine`): see [below](#the-patch-engine).
 - **Sound quality**: PolyBLEP saw/pulse, PolyBLAMP triangle, a TPT
   (zero-delay-feedback) state-variable filter recomputed every sample, RC-style
   exponential envelopes, slow analog drift on the VCO, a 2x oversampled
@@ -174,6 +226,80 @@ tests         unit tests for every module, linked without raylib or miniaudio
 - `make test` also runs `check-dsp`, which fails the build if `src/dsp` or
   `src/midi` references raylib/miniaudio/windows.h or calls
   malloc/free/mutex functions.
+
+## The patch engine
+
+**Registry** (`engine/registry.c`): one table of module types: name,
+create/destroy, a category, a colour, a default label and a one-line
+description (for 4b's module browser); ports and params come from the
+module's class. All 12 modules are registered: MIDI-CV, MIDI-TRIG, CLOCK,
+VCO, NOISE, MIXER, ADSR, VCF, VCA, KICK, MIX, OUTPUT.
+
+**Graph** (`engine/graph.c`): the UI thread's model of the patch: nodes
+(id, type, label, x/y, seed, the module) and cables. An output can feed any
+number of inputs; an input takes one cable (connecting a new one replaces
+it). Cables carry a channel count, always 1 for now: polyphonic cables (up
+to 16 channels, `FW_MAX_CHANNELS`) are milestone 7.
+
+**Execution order.** Each edit compiles a *plan*: the modules in
+topological order (Kahn's algorithm, ties broken by insertion order, so the
+order is stable). A feedback loop has no topological order; then the
+compiler picks, from a loop that nothing else feeds, the module with the
+fewest inputs still unplaced, and the cables that point backwards in the
+final order become *feedback cables*. Modules downstream of a loop are
+still placed after it (no extra delay for them).
+
+**Sub-blocks and feedback: the trade-off.** Each audio callback runs in
+sub-blocks of 32 samples (`FW_SUB_BLOCK_DEFAULT`). A feedback cable reads
+what its source wrote one sub-block earlier, so every loop has exactly 32
+samples of delay (0.67 ms at 48 kHz); all other cables have none. Smaller
+sub-blocks make loops tighter (FM feedback, filter self-patching, Karplus-
+style delays need short loops) but cost more per-call overhead; larger ones
+are cheaper but turn loops into audible echoes and comb filters. 32 is the
+middle: under a millisecond, and the measured overhead against 64 is
+1–2% of one core with 30 modules (table below). Sub-block size is an
+atomic (`engine.sub_block`, 1..64), so it can become a setting later.
+
+CPU, 30 modules (the default patch plus four more voices of VCO, VCF,
+ADSR and VCA, and a mixer for them; a held note, the clock running the
+kick), share of one core's real time at 48 kHz on this laptop (`make test`,
+`test_graph_cpu`):
+
+| Buffer | sub-block 16 | **32** | 64 |
+|---|---|---|---|
+| 64 | 18.2% | **14.0%** | 12.3% |
+| 128 | 14.5% | **12.9%** | 12.8% |
+| 256 | 14.6% | **13.6%** | 12.1% |
+| 512 | 13.6% | **12.5%** | 11.7% |
+| 1024 | 15.2% | **16.4%** | 12.1% |
+
+(Run-to-run noise is about ±2%.)
+
+**Thread safety.** The UI thread owns the graph: it adds, removes, connects
+and loads, and after each edit publishes a fully built plan (buffers,
+bindings, MIDI targets, all allocated on the UI thread) with one atomic
+exchange. The audio thread takes it at the start of a callback and
+publishes which plan it is using; it never allocates, frees or locks. Old
+plans and removed modules go back to the UI thread, which frees them in
+`fw_engine_pump()` once the audio thread has moved past them. Removing a
+module is two-phase: its cables are faded out first, and only after the
+audio thread has run the fade is the module taken out of the plan. Every
+allocation goes through `fw_alloc` / `fw_free`, which count calls made on
+the audio thread: the tests check that the count stays 0 while a second
+thread renders through hundreds of random live edits and patch loads.
+
+**No clicks.** Connecting or disconnecting a cable crossfades that input
+between the old and new source (raised cosine, 5 ms). Loading a patch
+crossfades the whole output from the old plan to the new one over 5 ms.
+
+**Null test.** The default patch through the graph is compared with the
+milestone-3 hard-wired patch (reference: `tests/data/null_ref_m3.f32`, 1.25 s
+of notes, bend, mod wheel, kick hits). With 64-sample sub-blocks it is
+**bit-identical**. With the default 32 the largest difference is 3.5e-5
+(-113 dB below the signal), and 2.1e-5 at 16. That comes only from the VCO's
+analog drift being evaluated once per (sub-)block: with drift at 0 all three
+sizes are bit-identical. The test allows 1e-4. The reference was made by
+`tools/make_null_ref_m3.c`, built against commit 5e88ca3 (see its header).
 
 ## Files
 
@@ -187,8 +313,8 @@ tests         unit tests for every module, linked without raylib or miniaudio
 | `src/dsp/dsp_math.h` | Voltage conventions, clamps, fast inline exp2/sin/tan/tanh, gate Schmitt trigger |
 | `src/dsp/rng.h` | Deterministic xorshift32 random generator and seed mixing |
 | `src/dsp/param.h/.c` | Param descriptors, curves (lin/exp/square/step), atomic UI hand-off, smoothing, value formatting |
-| `src/dsp/module.h/.c` | The module interface: ports, params, process(); connect/disconnect, lookup by name |
-| `src/dsp/rack.h/.c` | Ordered list of modules processed each block |
+| `src/dsp/module.h/.c` | The module interface: ports (with normal values), params, process(), MIDI and carry hooks; connect/disconnect, normalling, lookup by name |
+| `src/dsp/rack.h/.c` | Ordered list of modules processed each block (used by tests) |
 | `src/dsp/spsc_ring.h/.c` | Lock-free single-producer/single-consumer ring (ported from instrument-lab) |
 | `src/dsp/polyblep.h` | PolyBLEP and PolyBLAMP band-limiting residuals |
 | `src/dsp/drift.h/.c` | Smooth random wander for analog drift (ported from instrument-lab) |
@@ -198,31 +324,38 @@ tests         unit tests for every module, linked without raylib or miniaudio
 | `src/dsp/vca.h/.c` | VCA: gain knob + CV, linear-to-exponential response blend |
 | `src/dsp/mixer.h/.c` | 4-input mixer with per-channel and master levels |
 | `src/dsp/noise.h/.c` | White and pink noise source |
-| `src/dsp/keyboard.h/.c` | Keyboard module: note events → 1 V/oct + gate + trigger, last-note priority, glide |
 | `src/dsp/oversample.h/.c` | 2x polyphase half-band up/down sampler for nonlinear stages |
 | `src/dsp/output.h/.c` | Output stage: volts → full scale, DC blocker, oversampled soft limiter, peak meters |
 | `src/dsp/kick_model.h` | Kick model interface (param snapshot + voice init/trigger/render table) |
 | `src/dsp/kick_model_classic.c` | CLASSIC kick model: phase-reset sine body, curved pitch sweep, attack/hold/decay, click + noise transient |
 | `src/dsp/kick.h/.c` | KICK module: trig/accent/pitch inputs, voice pool with raised-cosine retrigger fade, oversampled DRIVE, DC blocker, lock-free manual hits |
-| `src/dsp/tempclock.h/.c` | TEMPORARY four-on-the-floor test clock with accent CV (replaced in milestone 5) |
+| `src/dsp/clock.h/.c` | CLOCK module: internal BPM or MIDI clock → clock, reset, run and accent outputs |
+| `src/dsp/tempo_tracker.h/.c` | Least-squares MIDI clock tempo tracker |
 | `src/dsp/mixbus.h/.c` | MIX bus: synth + kick with separate levels |
-| `src/dsp/patch.h/.c` | The hard-wired patch and the interleaved stereo render loop |
 | `src/io/wav_writer.h/.c` | 24-bit PCM WAV writer with TPDF dither |
 | `src/io/recorder.h/.c` | Real-time-safe recorder: audio thread → ring → WAV file on the UI thread |
-| `src/io/midi_settings.h/.c` | MIDI settings + learn mappings as a plain text file (save/load, tolerant parser) |
+| `src/io/midi_settings.h/.c` | The MIDI device as a plain text settings file |
 | `src/midi/midi.h/.c` | MIDI message types, decoding (vel-0 note-on = off, 14-bit bend), constructors, monitor text |
 | `src/midi/midi_parser.h/.c` | Byte-stream parser: running status, realtime anywhere, sysex skipped, Windows packed messages |
 | `src/midi/midi_inbox.h/.c` | Timestamped per-source SPSC queues; places events on their sample in the block (smoothed block clock) |
-| `src/midi/midi_learn.h/.c` | Lock-free CC → knob table, learn capture |
-| `src/midi/midi_router.h/.c` | Applies MIDI to the patch: synth channel, kick note, bend, mod wheel, clock, learned CCs; monitor ring |
+| `src/midi/midi_learn.h/.c` | Lock-free CC → (module id, param) table, learn capture |
+| `src/midi/midi_router.h/.c` | Sends MIDI to the patch's MIDI modules (note claiming, clock), learned CCs to knobs; monitor ring |
+| `src/midi/midi_cv.h/.c` | MIDI-CV module: pitch, gate, retrig, velocity, mod wheel, bend; channel, last-note priority, glide |
+| `src/midi/midi_trig.h/.c` | MIDI-TRIG module: one note + channel → trigger and accent, with trig/accent thru |
 | `src/midi/midi_demo.h/.c` | The built-in test player's 4-bar MIDI loop as raw bytes |
-| `src/engine/engine.h/.c` | Patch + recorder + MIDI inbox/router behind one render callback (block split at event samples) |
+| `src/engine/alloc.h/.c` | Counting allocator: flags any allocation made on the audio thread |
+| `src/engine/registry.h/.c` | Module type registry: create/destroy, category, colour, default label, description |
+| `src/engine/graph.h/.c` | Patch graph (modules, cables), topological sort with feedback, plan compile and lock-free hand-off, two-phase removal, garbage return |
+| `src/engine/engine.h/.c` | Render callback: plan adoption with load crossfade, sub-blocks, cable crossfades, feedback history, MIDI events at their sample, recorder |
+| `src/engine/patch_file.h/.c` | `.fwp` patch text format: save (atomic rename), tolerant load, the built-in default patch |
+| `patches/default.fwp` | The default patch, loaded at start |
 | `src/platform/audio_out.h/.c` | miniaudio playback device (private static copy), FTZ/DAZ on the audio thread |
 | `src/platform/clock.h/.c` | One monotonic clock (QueryPerformanceCounter) for all timestamps |
 | `src/platform/midi_in.h/.c` | MIDI ports: platform-neutral API (in/out listing), WinMM input backend, built-in test player port |
 | `src/app/ui.h/.c` | raylib widgets: knob, on/off toggle, buttons, segmented dB meter, palette, input blocking for popups |
-| `src/app/midi_ui.h/.c` | MIDI panel (ports, channels, kick note, clock source), monitor, learn menu and knob badges, settings autosave |
-| `src/app/main.c` | App: window, panel layout, piano / keys / pad as MIDI messages, record toggle, meters, smoke mode |
+| `src/app/midi_ui.h/.c` | MIDI panel (ports; channel, kick note, clock source steppers bound to the patch's MIDI modules), monitor, learn menu and knob badges, device autosave |
+| `src/app/main.c` | App: panels built from the patch's modules, Load / Save / Save As, graph debug list, piano / keys / pad as MIDI messages, record toggle, meters, smoke mode |
+| `tools/make_null_ref_m3.c` | Generates the null-test reference from the milestone-3 sources (not built by default) |
 | `tests/test.h` | Minimal CHECK / CHECK_NEAR test macros |
 | `tests/test_util.h/.c` | Test helpers: render a module, RMS/peak/DFT, sine-gain measurement |
 | `tests/test_main.c` | Test runner listing every test |
@@ -230,8 +363,13 @@ tests         unit tests for every module, linked without raylib or miniaudio
 | `tests/test_vco.c` | VCO pitch accuracy, 1 V/oct, levels, PW/PWM, measured anti-aliasing, extremes, drift |
 | `tests/test_vcf.c` | VCF frequency response, resonance peak, cutoff CV + keytracking, stability torture |
 | `tests/test_env.c` | ADSR stage timing, retrigger, smoothed sustain; VCA; mixer; noise spectrum |
-| `tests/test_keyboard.c` | Last-note priority, voltages, octave, trigger/retrig, glide |
+| `tests/test_midi_cv.c` | MIDI-CV: last-note priority, voltages, octave, retrig, glide, bend output |
+| `tests/tu_engine.h/.c` | Test helpers for engines with patches: default/empty patch, module by label, route MIDI |
+| `tests/null_scenario.h` | The fixed MIDI scenario shared by the null test and its reference generator |
+| `tests/data/null_ref_m3.f32` | Milestone-3 output for that scenario (raw float32) |
+| `tests/test_graph.c` | Null test vs milestone 3, registry, topological order, feedback delay, normalling, cable crossfades, live edits without clicks, two-phase removal, live edits from a second thread (no audio-thread allocation), CPU with 30 modules |
+| `tests/test_patch_file.c` | Default patch file, save/load round trip, malformed files, loading while playing (crossfade, held notes and clock carried over) |
 | `tests/test_output.c` | Limiter curve, oversampler passband/stopband, DC blocker, metering, limiter aliasing |
-| `tests/test_io.c` | WAV format/bytes, dither bounds, recorder, full patch + engine integration |
-| `tests/test_kick.c` | Kick pitch sweep/timing/curve, amp shape, accent, DC, clicks at trigger/retrigger, drive aliasing, level vs limiter, CPU; test clock; MIX bus |
-| `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, router, learn + settings round trip, fake MIDI device through the full patch |
+| `tests/test_io.c` | WAV format/bytes, dither bounds, recorder, default patch + engine integration |
+| `tests/test_kick.c` | Kick pitch sweep/timing/curve, amp shape, accent, DC, clicks at trigger/retrigger, drive aliasing, level vs limiter, CPU; CLOCK; MIX bus |
+| `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, MIDI-TRIG, router, learn by module id, settings round trip, fake MIDI device through the default patch |

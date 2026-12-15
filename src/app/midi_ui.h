@@ -1,12 +1,14 @@
 #ifndef FW_MIDI_UI_H
 #define FW_MIDI_UI_H
-// The MIDI side of the app: device list and connection, MIDI settings
-// (synth channel, kick note/channel, clock source), the MIDI monitor, the
-// MIDI-learn context menu for knobs, and saving all of it to a text file in
-// the app folder.
+// The MIDI side of the app: device list and connection, quick controls for
+// the patch's MIDI modules (the first MIDI-CV's channel, the first
+// MIDI-TRIG's note and channel, the first CLOCK's MIDI sync), the MIDI
+// monitor, and the MIDI-learn context menu for knobs. The device to
+// reconnect is saved to a small text file in the app folder; everything
+// else is part of the patch.
 //
 // Everything here runs on the UI thread and reaches the audio thread only
-// through the engine's lock-free paths (inbox, router atomics, learn table).
+// through the engine's lock-free paths (inbox, param atomics, learn table).
 
 #include <stdbool.h>
 
@@ -30,16 +32,15 @@ typedef struct {
     char lines[MIDI_UI_MONITOR_LINES][64];
     int n_lines;
 
-    // Settings file.
+    // Settings file (the device only).
     bool persist; // false in smoke mode: never touch the user's file
     char path[512];
     char device[128]; // device to reconnect at start
-    unsigned saved_version;
     bool dirty;
 
-    // Learn context menu.
+    // Learn context menu: a knob = (module id, param).
     bool menu_open;
-    int menu_slot;
+    int menu_id, menu_index;
     FwParam* menu_param;
     Vector2 menu_pos;
     char menu_title[64];
@@ -54,22 +55,23 @@ void midi_ui_rescan(MidiUi* m);
 int midi_ui_connect(MidiUi* m, int port); // 0 on success
 void midi_ui_disconnect(MidiUi* m);
 
-// Per frame, before drawing: drain the monitor, autosave changes.
+// Per frame, before drawing: drain the monitor, save a changed device.
 void midi_ui_update(MidiUi* m);
 void midi_ui_draw_panel(MidiUi* m, Rectangle r);
 
 // Learn menu. Open it for a knob that was right-clicked.
-void midi_ui_open_menu(MidiUi* m, int slot, FwParam* p, const char* title, Vector2 pos);
+void midi_ui_open_menu(MidiUi* m, int id, int index, FwParam* p, const char* title, Vector2 pos);
 // Call at the start of a frame: true if the menu took the mouse this frame
 // (then block the other widgets).
 bool midi_ui_menu_input(MidiUi* m);
 void midi_ui_menu_draw(MidiUi* m);
 // Learn state on a knob: "CC74" badge when mapped, pulsing ring while learning.
-void midi_ui_knob_overlay(MidiUi* m, int slot, Vector2 c, float radius);
+void midi_ui_knob_overlay(MidiUi* m, int id, int index, Vector2 c, float radius);
 // "MIDI learn: move a controller..." while armed, else NULL.
 const char* midi_ui_learn_status(MidiUi* m);
 
-// Channels / note for messages the UI itself sends (omni -> a default).
+// Channels / note for messages the UI itself sends, from the patch's first
+// MIDI-CV and MIDI-TRIG (omni or missing -> 1 / 10, note 36).
 int midi_ui_synth_channel(const MidiUi* m);
 int midi_ui_kick_channel(const MidiUi* m);
 int midi_ui_kick_note(const MidiUi* m);

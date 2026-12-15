@@ -20,9 +20,16 @@ Requirements:
 ```sh
 make test      # build and run all unit tests (no window, no audio device)
 make           # build build/fernwire.exe
-make run       # build and start it
+make run       # build and start build/fernwire.exe
+make verify    # clean-room check: rebuild everything in build/verify, run the tests, link the app
 make RAYLIB_PATH=D:/path/to/raylib/src   # if raylib lives elsewhere
 ```
+
+**The app is always `build/fernwire.exe`.** Plain `make` and `make run`
+build and run that one (`make run` does even if `BUILD=` is given). Builds
+anywhere else (`make verify`, `make BUILD=build/x ...`) link the app as
+`fernwire.linkcheck`: proof that it links, but no stale exe there to start
+by mistake. Their `fernwire_tests.exe` only runs the unit tests.
 
 The exe is statically linked and can be run from anywhere. Recordings go to
 `./recordings/` relative to the current directory. Patches are read from and
@@ -626,6 +633,7 @@ re-renders the visible panels once.
 | `src/rack/steps.h/.c` | Step grids: cell geometry, what a cell shows, the playhead, click / drag painting and the step menus as undoable data edits |
 | `patches/default.fwp` | The default patch, loaded at start |
 | `patches/keys-and-drums.fwp` | The second built-in patch: MIDI keyboard on the bass voice, drums from the sequencer |
+| `patches/keys-and-drums-original.fwp` | The same patch as first patched by hand, kept for its sound (MIDI-CV gate also into a MIXER, right channel only) |
 | `src/rack/jack_info.h/.c` | The jack tooltip's text: where a jack's cables go (module + jack) |
 | `src/platform/audio_out.h/.c` | miniaudio playback device (private static copy), FTZ/DAZ on the audio thread |
 | `src/platform/clock.h/.c` | One monotonic clock (QueryPerformanceCounter) for all timestamps |

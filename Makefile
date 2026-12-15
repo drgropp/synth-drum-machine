@@ -1,8 +1,14 @@
 # Fernwire
-#   make          build the app           -> build/fernwire.exe
-#   make run      build and run the app
+#   make          build the app           -> build/fernwire.exe (the only app exe)
+#   make run      build and run build/fernwire.exe (always, whatever BUILD says)
 #   make test     build and run all unit tests (no raylib, no audio device)
+#   make verify   clean-room check: rebuild everything from scratch in
+#                 build/verify (make -B), run the tests, link the app
 #   make clean
+#
+# Only the main build (build/) makes an app exe. A build anywhere else
+# (make BUILD=build/x ..., make verify) links the app as fernwire.linkcheck:
+# proof that it links, but not a stale exe to launch by mistake.
 #
 # Override the raylib location with: make RAYLIB_PATH=D:/somewhere/raylib/src
 
@@ -12,7 +18,9 @@ CC      ?= gcc
 CFLAGS  ?= -std=c17 -O2 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes
 DEPFLAGS = -MMD -MP
 
-BUILD := build
+MAIN_BUILD := build
+BUILD := $(MAIN_BUILD)
+VERIFY_BUILD := $(MAIN_BUILD)/verify
 
 DSP_SRC    := $(wildcard src/dsp/*.c)
 MIDI_SRC   := $(wildcard src/midi/*.c)
@@ -34,14 +42,18 @@ TEST_OBJ   := $(TEST_SRC:%.c=$(BUILD)/%.o)
 
 CORE_OBJ := $(DSP_OBJ) $(MIDI_OBJ) $(IO_OBJ) $(ENGINE_OBJ) $(RACK_OBJ)
 
+ifeq ($(BUILD),$(MAIN_BUILD))
 APP   := $(BUILD)/fernwire.exe
+else
+APP   := $(BUILD)/fernwire.linkcheck
+endif
 TESTS := $(BUILD)/fernwire_tests.exe
 
 APP_LIBS := -L$(RAYLIB_PATH) -lraylib -lopengl32 -lgdi32 -lwinmm -lole32 -lm
 # Static runtime so the exe runs outside the w64devkit shell.
 STATIC   := -static
 
-.PHONY: all run test check-dsp clean
+.PHONY: all run test verify check-dsp clean
 
 all: $(APP)
 
@@ -90,8 +102,16 @@ $(BUILD)/tests/%.o: tests/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(DEPFLAGS) -Isrc -Itests -c $< -o $@
 
-run: $(APP)
-	./$(APP)
+# Always the main build, so `make run` never starts a scratch build's app.
+run:
+	@"$(MAKE)" --no-print-directory BUILD=$(MAIN_BUILD) $(MAIN_BUILD)/fernwire.exe
+	./$(MAIN_BUILD)/fernwire.exe
+
+# Everything rebuilt from scratch (-B: no stale objects trusted, nothing
+# deleted), tests run, app linked as build/verify/fernwire.linkcheck.
+verify:
+	@"$(MAKE)" --no-print-directory -B BUILD=$(VERIFY_BUILD) test all
+	@echo "verify: clean rebuild in $(VERIFY_BUILD) passed (app linked as fernwire.linkcheck; the app to run is $(MAIN_BUILD)/fernwire.exe)"
 
 test: check-dsp $(TESTS)
 	./$(TESTS)

@@ -108,6 +108,21 @@ Each milestone ends with all tests passing and a commit.
 - Per-band gate, dynamics, distortion, and feedback.
 - Modulation of all of the above.
 
+## Instruments
+Playable instrument modules, each a module like any other (patchable,
+MIDI-played, saved in the patch).
+- **PADS**: finger drum pads: a grid of pads that trigger the drum voices
+  (or send gates and notes), velocity from where and how hard they are hit.
+- **EPIANO**: electric piano, physically modeled (no samples), with two
+  models: **REED** (struck reed) and **TINE** (struck tine and tone bar).
+- **SAMPLER**: sample player (load, pitch, loop, envelope). Needed by TAPE KEYS.
+- **TAPE KEYS**: tape-replay keys on top of SAMPLER, using my own recorded
+  samples: one tape per key, wow / flutter / wear, and a note time limit
+  (a key plays until its tape runs out).
+- **Future recreations**: modules that recreate the sound and behavior of
+  instruments I like, with an original design and original names: never
+  copied branding, code or samples.
+
 ## Future
 - Plugin build (CLAP / VST3).
 - More drum voices (toms, clap, rim, cymbal) and more models for SNARE and

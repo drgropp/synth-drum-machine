@@ -22,7 +22,12 @@
 #define RK_STEP_TOGGLE_H 18.0f // height of the gate / accent / slide rows
 #define RK_MENU_MAX 20
 
+// PADS grid (FW_GRID_PADS): 4 x 4 pads, row 0 on top (rack/pads.h maps
+// cells to pads). A click hits a pad (the rack UI handles it, not
+// rk_grid_press); right-click: MIDI learn, the DRUM SEQ track it records
+// into, default note.
 int rk_grid_rows(int kind);
+int rk_grid_cols(int kind);
 // Panel-local point -> cell. 1 if inside the grid.
 int rk_grid_cell(const FwPanelWidget* w, float lx, float ly, int* row, int* col);
 // Panel-local rect of a cell.
@@ -62,6 +67,9 @@ typedef enum {
     RK_ACT_LENGTH,     // track length, value 1..16
     RK_ACT_TRACK_PROB, // value %
     RK_ACT_CLEAR,      // the whole row (track) or, for STEP SEQ, the pattern back to defaults
+    RK_ACT_PAD_LEARN,  // PADS: arm MIDI learn for the pad
+    RK_ACT_PAD_TRACK,  // PADS: record into DRUM SEQ track value (0 = none)
+    RK_ACT_PAD_NOTE,   // PADS: back to the default note
 } RkStepAction;
 
 typedef struct {

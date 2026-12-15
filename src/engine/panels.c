@@ -16,6 +16,7 @@
 #include "dsp/step_seq.h"
 #include "midi/midi_cv.h"
 #include "midi/midi_trig.h"
+#include "midi/pads.h"
 
 #define KNOB(px, py, i) {.kind = FW_W_KNOB, .x = (px), .y = (py), .index = (i)}
 #define SKNOB(px, py, i) {.kind = FW_W_KNOB_SMALL, .x = (px), .y = (py), .index = (i)}
@@ -251,6 +252,21 @@ static const FwPanelWidget fw_panel_hat_w[] = {
     OUT(75, 345, 0),
 };
 LAYOUT(fw_panel_hat, 10, hat_tag);
+
+// ---------------------------------------------------------------- pads
+
+static const FwPanelWidget fw_panel_pads_w[] = {
+    {.kind = FW_W_GRID, .x = 12, .y = 40, .w = 216, .h = 216, .index = FW_GRID_PADS},
+    SKNOB(270, 66, FW_PADS_P_CHANNEL), SKNOB(346, 66, FW_PADS_P_KEY_VEL),
+    KNOB(270, 132, FW_PADS_P_REPEAT),
+    SWITCH(346, 124, FW_PADS_P_RECORD), SWITCH(346, 180, FW_PADS_P_QUANTIZE),
+    IN(260, 238, FW_PADS_IN_CLOCK), IN(310, 238, FW_PADS_IN_RESET),
+    OUT(28, 300, 0),  OUT(76, 300, 2),  OUT(124, 300, 4),  OUT(172, 300, 6),
+    OUT(220, 300, 8), OUT(268, 300, 10), OUT(316, 300, 12), OUT(364, 300, 14),
+    OUT(28, 356, 1),  OUT(76, 356, 3),  OUT(124, 356, 5),  OUT(172, 356, 7),
+    OUT(220, 356, 9), OUT(268, 356, 11), OUT(316, 356, 13), OUT(364, 356, 15),
+};
+LAYOUT(fw_panel_pads, 26, NULL);
 
 // ---------------------------------------------------------------- output
 

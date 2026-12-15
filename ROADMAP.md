@@ -111,8 +111,10 @@ Each milestone ends with all tests passing and a commit.
 ## Instruments
 Playable instrument modules, each a module like any other (patchable,
 MIDI-played, saved in the patch).
-- **PADS**: finger drum pads: a grid of pads that trigger the drum voices
+- **PADS** ✅: finger drum pads: a grid of pads that trigger the drum voices
   (or send gates and notes), velocity from where and how hard they are hit.
+  Done: 4 x 4 pads (mouse, numpad, MIDI with learn), trig + accent jacks for
+  pads 1-8, note repeat synced to a clock, live record into DRUM SEQ.
 - **EPIANO**: electric piano, physically modeled (no samples), with two
   models: **REED** (struck reed) and **TINE** (struck tine and tone bar).
 - **SAMPLER**: sample player (load, pitch, loop, envelope). Needed by TAPE KEYS.

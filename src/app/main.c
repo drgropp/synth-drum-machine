@@ -22,11 +22,13 @@
 #include "engine/engine.h"
 #include "engine/patch_file.h"
 #include "midi/midi_cv.h"
+#include "midi/pads.h"
 #include "platform/audio_out.h"
 #include "platform/clock.h"
 #include "platform/midi_in.h"
 #include "platform/paths.h"
 #include "rack/layout.h"
+#include "rack/pads.h"
 #include "raylib.h"
 
 #define WIN_W 1560
@@ -157,6 +159,31 @@ static void handle_note_keys(App* a, bool typing) {
     }
     if (IsKeyPressed(KEY_ONE) && !ctrl) kick_press(a, 127);
     if (IsKeyReleased(KEY_ONE)) kick_release(a);
+}
+
+// ---------------------------------------------------------------- numpad pads
+
+// The numeric keypad plays the first PADS module, laid out like the pads
+// (rack/pads.h). GLFW reports these by scancode, so they work with NumLock on
+// or off, and none of them is a note key or a rack shortcut. Ctrl = accent:
+// Shift isn't reliable with the numpad on Windows (with NumLock on it reads as
+// the navigation key and Windows sends a false Shift release).
+static const int k_numpad_keys[RK_NUM_KEYS] = {
+    KEY_KP_7, KEY_KP_8, KEY_KP_9, KEY_KP_SUBTRACT, KEY_KP_4, KEY_KP_5,       KEY_KP_6,      KEY_KP_ADD,
+    KEY_KP_1, KEY_KP_2, KEY_KP_3, KEY_KP_ENTER,    KEY_KP_0, KEY_KP_DECIMAL, KEY_KP_DIVIDE, KEY_KP_MULTIPLY,
+};
+
+static void handle_numpad(App* a, bool off) {
+    if (off || !IsWindowFocused()) {
+        rack_ui_pads_keys_release(&a->rack);
+        return;
+    }
+    const bool accent = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+    for (int k = 0; k < RK_NUM_KEYS; ++k) {
+        const int pad = rk_pads_key_pad((RkNumKey)k);
+        if (IsKeyPressed(k_numpad_keys[k])) rack_ui_pads_key(&a->rack, pad, true, accent);
+        if (IsKeyReleased(k_numpad_keys[k])) rack_ui_pads_key(&a->rack, pad, false, false);
+    }
 }
 
 // ---------------------------------------------------------------- record
@@ -439,7 +466,7 @@ static void draw_piano_strip(App* a, bool blocked) {
     draw_piano(a, 16, y + 7, blocked);
     const int tx = 16 + 15 * 40 + 24, ty = (int)y + 10;
     DrawText("PLAY", tx, ty, 10, UI_TEXT);
-    DrawText("Z..M = C3..B3   Q..I = C4..C5   UP/DOWN octave   1 = kick   or any MIDI input", tx, ty + 15, 10, UI_TEXT_DIM);
+    DrawText("Z..M = C3..B3   Q..I = C4..C5   UP/DOWN octave   1 = kick   numpad = PADS (Ctrl accent)   or any MIDI input", tx, ty + 15, 10, UI_TEXT_DIM);
     DrawText("RACK", tx, ty + 36, 10, UI_TEXT);
     DrawText("drag jacks to patch (Ctrl = another cable)   drag panels to move   right-click / double-click empty "
              "rack = add module",
@@ -698,6 +725,7 @@ int main(void) {
         ui_set_blocked(blocked);
         const bool typing = modal || rack_ui_typing(&a->rack);
         handle_note_keys(a, typing);
+        handle_numpad(a, typing || picker || menu);
         int reset_id, reset_index;
         if (midi_ui_take_reset(&a->midi, &reset_id, &reset_index)) {
             FwNode* n = fw_graph_node(&g_engine.graph, reset_id);
@@ -760,6 +788,28 @@ int main(void) {
                             rk_grid_menu_apply(&r->edit, ss->id, FW_GRID_STEP_SEQ, 1, 7, &items[i]);
                 }
                 printf("smoke: drum grid painted, bass step 8 ratcheted (%d undo steps)\n", r->edit.undo.n_undo);
+            }
+            if (frame == 150) { // PADS: add, clock it, record on, learn armed on pad 10
+                const int pid = rk_edit_add(&r->edit, "PADS", 20, 2);
+                FwNode* clk = fw_graph_find_type(g, "CLOCK");
+                if (clk && pid > 0) {
+                    fw_graph_connect_named(g, clk->id, "16th", pid, "clock");
+                    fw_graph_connect_named(g, clk->id, "reset", pid, "reset");
+                }
+                FwNode* pn = fw_graph_node(g, pid);
+                if (pn) {
+                    fw_param_set_value(&pn->m->params[FW_PADS_P_RECORD], 1.0f);
+                    fw_pads_learn_arm((FwPads*)pn->m, 9);
+                }
+            }
+            if (frame == 155) { // numpad: 0 (pad 1), Ctrl+. (pad 2, accent), 7 held (pad 13)
+                rack_ui_pads_key(r, rk_pads_key_pad(RK_NUM_0), true, false);
+                rack_ui_pads_key(r, rk_pads_key_pad(RK_NUM_DOT), true, true);
+                rack_ui_pads_key(r, rk_pads_key_pad(RK_NUM_7), true, false);
+                rack_ui_pads_key(r, rk_pads_key_pad(RK_NUM_0), false, false);
+                rack_ui_pads_key(r, rk_pads_key_pad(RK_NUM_DOT), false, false);
+                FwNode* pn = fw_graph_find_type(g, "PADS");
+                if (pn) rk_view_fit(&r->view, rk_node_rect(pn), 1.6f);
             }
             if (frame == 80) { // drag a new cable from the VCF's lp output (scripted pointer)
                 FwNode* vcf = fw_graph_find_type(g, "VCF");
@@ -868,6 +918,15 @@ int main(void) {
             if (frame == 142) TakeScreenshot(TextFormat("%s-steps.png", shot_base));
             if (frame == 148) TakeScreenshot(TextFormat("%s-midi.png", shot_base));
             if (frame == 154) TakeScreenshot(TextFormat("%s-tip.png", shot_base));
+            if (frame == 157) {
+                TakeScreenshot(TextFormat("%s-pads.png", shot_base));
+                FwNode* pn = fw_graph_find_type(&g_engine.graph, "PADS");
+                if (pn)
+                    printf("smoke: PADS hits pad1 %u (vel %d), pad2 %u (vel %d), pad13 %u, learning pad %d\n",
+                           fw_pads_hits((FwPads*)pn->m, 0), fw_pads_last_velocity((FwPads*)pn->m, 0),
+                           fw_pads_hits((FwPads*)pn->m, 1), fw_pads_last_velocity((FwPads*)pn->m, 1),
+                           fw_pads_hits((FwPads*)pn->m, 12), fw_pads_learning((FwPads*)pn->m) + 1);
+            }
             if (frame == 158) {
                 toggle_record(a);
                 FwNode* cn = fw_graph_find_type(&g_engine.graph, "CLOCK");

@@ -46,7 +46,7 @@
 
 #define FW_BLOCK 64
 #define FW_MAX_IN 8
-#define FW_MAX_OUT 12
+#define FW_MAX_OUT 16
 #define FW_MAX_PARAMS 16
 #define FW_MAX_CHANNELS 16 // polyphonic cables, milestone 7 (mono for now)
 

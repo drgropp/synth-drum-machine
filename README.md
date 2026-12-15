@@ -68,6 +68,7 @@ FERNWIRE_SMOKE_MODULES=30 ./build/fernwire.exe   # frame times with a 30-module 
 | Up / Down | octave shift |
 | `1` or the KICK pad | hit the kick (higher on the pad = harder) |
 | SNARE `HIT`, HAT `CH` / `OH` pads | hit the snare, the closed or the open hat |
+| Numeric keypad | the 16 pads of the first PADS module, in the keypad's shape (NumLock on or off); `KEY VEL` sets the velocity, Ctrl = accent (127). See [PADS](#pads) |
 | CLOCK `RUN` | start / stop the beat (the default patch starts running), `BPM` knob (`MIDI SYNC` on: MIDI clock takes over when it arrives) |
 | Step grids | click a step, drag to paint, right-click for its menu (see [Sequencers](#sequencers-and-the-drum-machine)) |
 | QUANTIZER scale box | click for the next scale, right-click for the previous |
@@ -240,6 +241,53 @@ of `TUNE` plus a little noise, band-passed at `TONE` and high-passed,
 decaying over `CLOSED` or `OPEN` depending on the input that fired. A
 closed hit chokes a ringing open hat with the same 4 ms fade: no click.
 
+## PADS
+
+**PADS** is a 4 x 4 grid of finger drum pads (`midi/pads.h`, UI logic in
+`rack/pads.h`). Pads are numbered 1-16 from the bottom-left, left to right
+then up, and the numeric keypad plays them in its own shape:
+
+| keypad | pads |
+|---|---|
+| `7 8 9 -` | 13 14 15 16 |
+| `4 5 6 +` | 9 10 11 12 |
+| `1 2 3 Enter` | 5 6 7 8 |
+| `0 . / *` | 1 2 3 4 |
+
+- **Hitting.** Click a pad: higher on the pad = harder (127 at the top, 38
+  at the bottom). Keypad keys hit at the `KEY VEL` knob's velocity; hold
+  Ctrl for an accent (127). Ctrl, not Shift: with NumLock on, Windows turns
+  Shift + keypad into the navigation keys and sends a false Shift release.
+  The keypad works with NumLock on or off, and plays the first PADS module in
+  the patch. The keypad's + and - no longer zoom (Ctrl+= / Ctrl+- still do).
+- **MIDI.** Each pad has a note (General MIDI drums by default: 36 kick,
+  38 snare, 42 / 46 hats, 39 clap ...) on `CHANNEL` (default 10; 0 = any).
+  A pad's note is claimed: the synth's MIDI-CV doesn't also play it. Right-
+  click a pad, **MIDI learn**, then play a note on any channel: the pad
+  takes it, and `CHANNEL` moves to that channel unless it is 0 (undoable;
+  Esc or the menu item again cancels). **Default note** puts it back.
+- **Outputs.** Pads 1-8 each have a `trig` (2 ms, 10 V) and an `acc`
+  output (velocity / 127 x 10 V, held until the next hit) that patch
+  straight into KICK / SNARE / HAT `trig` and `accent`.
+- **Note repeat.** Patch `clock` (the CLOCK's 16th) and `reset`, and turn
+  `REPEAT` to 1/8, 1/16, 1/32 or a triplet: a held pad (mouse, key or MIDI
+  note) hits again on every point of that grid, counted from the reset, so
+  it stays on the beat. No clock running: no repeats.
+- **Live record.** With `RECORD` on, every hit is written into the current
+  pattern of the first DRUM SEQ (the one its `PATTERN` knob shows), on the
+  track the pad records into: pads 1-6 into tracks 1-6 by default; right-
+  click any pad (all 16) for **Record into: DRUM SEQ track 1-6** or none.
+  `QUANTIZE` on: the nearest step (swing-aware, the way DRUM SEQ plays it);
+  off: the step that is playing. A hit at velocity 110 or more is an accent.
+  A hit just before its step is already heard, so DRUM SEQ skips that step
+  once rather than playing it twice. Each frame's hits are one undo step
+  (Ctrl+Z). PADS needs its clock patched from the same CLOCK as the DRUM SEQ.
+- **Faces.** Each pad shows its key, what it is patched to (`KICK`,
+  `HAT open +1` = and one more cable, or for a pad without a cable the DRUM
+  SEQ track and what that plays: `T3 HAT closed`), its note, and its track.
+  Pads light on a hit (brighter = harder, accents in amber); a pad waiting
+  for MIDI learn glows blue.
+
 ## MIDI
 
 Pick an input with the MIDI button in the top bar (click a port, then
@@ -252,6 +300,7 @@ is then a matter of cables, like any other signal:
 |---|---|---|
 | **MIDI-CV** (the KEYBOARD panel) | `pitch` (1 V/oct + bend), `gate`, `retrig` (pulse on each new note), `vel` (0–10 V), `mod` (wheel, 0–10 V), `bend` (±5 V) | notes, pitch bend (± `BEND` semitones), CC 1, CC 120/123 on its `CHANNEL` (0 = omni; default 1) |
 | **MIDI-TRIG** (KICK NOTE) | `trig` (2 ms pulse), `accent` (velocity, 0–10 V) | its `NOTE` (default 36) on its `CHANNEL` (default 10). It *claims* that note: other MIDI modules don't see it. Its `trig` / `accent` inputs are passed through, so the clock and the note can share one kick |
+| **PADS** | `trig1-8` (2 ms pulse), `acc1-8` (velocity, 0–10 V) | each of its 16 pads has a note (GM drums by default) on its `CHANNEL` (default 10, 0 = any), claimed like MIDI-TRIG's; right-click a pad to MIDI learn it. See [PADS](#pads) |
 | **CLOCK** | `clock` (quarter notes), `16th` (16th notes, for the sequencers), `reset` (pulse on start), `run` (10 V while running), `accent` (downbeat CV) | with `MIDI SYNC` on: Clock, Start, Stop, Continue. Tempo from the clock, beats locked to every 24th tick; with no clock for 0.5 s it returns to its own `RUN` / `BPM` |
 
 The default patch is driven by its sequencers and has no MIDI-CV; add one
@@ -618,6 +667,7 @@ re-renders the visible panels once.
 | `src/midi/midi_router.h/.c` | Sends MIDI to the patch's MIDI modules (note claiming, clock), learned CCs to knobs; monitor ring |
 | `src/midi/midi_cv.h/.c` | MIDI-CV module: pitch, gate, retrig, velocity, mod wheel, bend; channel, last-note priority, glide |
 | `src/midi/midi_trig.h/.c` | MIDI-TRIG module: one note + channel → trigger and accent, with trig/accent thru |
+| `src/midi/pads.h/.c` | PADS module: 16 pads hit from the UI (atomics) or MIDI notes, trig + accent jacks for pads 1-8, note repeat on the clock, MIDI learn, a hit log for live record |
 | `src/midi/midi_demo.h/.c` | The built-in test player's 4-bar MIDI loop as raw bytes |
 | `src/engine/alloc.h/.c` | Counting allocator: flags any allocation made on the audio thread |
 | `src/engine/registry.h/.c` | Module type registry: create/destroy, category, colour, default label, description |
@@ -635,6 +685,7 @@ re-renders the visible panels once.
 | `patches/keys-and-drums.fwp` | The second built-in patch: MIDI keyboard on the bass voice, drums from the sequencer |
 | `patches/keys-and-drums-original.fwp` | The same patch as first patched by hand, kept for its sound (MIDI-CV gate also into a MIXER, right channel only) |
 | `src/rack/jack_info.h/.c` | The jack tooltip's text: where a jack's cables go (module + jack) |
+| `src/rack/pads.h/.c` | PADS UI logic: pad / grid / keypad mapping, click and key velocity, live record into DRUM SEQ (quantize, swing, skip-once, undo), applying MIDI learn, pad labels |
 | `src/platform/audio_out.h/.c` | miniaudio playback device (private static copy), FTZ/DAZ on the audio thread |
 | `src/platform/clock.h/.c` | One monotonic clock (QueryPerformanceCounter) for all timestamps |
 | `src/platform/midi_in.h/.c` | MIDI ports: platform-neutral API (in/out listing), WinMM input backend, built-in test player port, open errors (busy / missing) and unplug notices |
@@ -665,5 +716,6 @@ re-renders the visible panels once.
 | `tests/test_movement.c` | LFO frequency and shapes, clock sync, divider ratios, S&H, quantizer with built-in and file scales |
 | `tests/test_seq.c` | Sequencers against CLOCK: sample-accurate steps, swing, ratchets, slide, seeded probability, pattern switch at the bar, lengths and directions, MIDI clock Start / Stop / Continue |
 | `tests/test_drums.c` | SNARE and HAT: levels, accent, timing, no DC, click-free choke, manual hits |
+| `tests/test_pads.c` | PADS: click / key velocity, keypad layout, MIDI note mapping, channel, claiming, learn + undo, the pad menu, note repeat timing against the clock (every rate, two tempos, to the sample), live record quantize (swing, skip-once, take undo), pad labels |
 | `tests/test_steps.c` | Step grid hit-testing, click / drag / menu edits and their undo, playhead, sequencer data through `.fwp` |
 | `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, MIDI-TRIG, router, learn by module id, settings round trip, fake MIDI device through the default patch |

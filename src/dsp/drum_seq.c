@@ -30,20 +30,39 @@ unsigned fw_drum_seq_hits(const FwDrumSeq* d, int track) {
     return atomic_load_explicit(&((FwDrumSeq*)d)->ui_hits[track], memory_order_relaxed);
 }
 
+int fw_drum_seq_position(const FwDrumSeq* d, int64_t* steps, int64_t* bar_step, int64_t* fired) {
+    FwDrumSeq* x = (FwDrumSeq*)d;
+    const int64_t st = atomic_load_explicit(&x->ui_steps, memory_order_acquire);
+    if (st < 0) return 0;
+    if (steps) *steps = st;
+    if (bar_step) *bar_step = atomic_load_explicit(&x->ui_bar_step, memory_order_acquire);
+    if (fired) *fired = atomic_load_explicit(&x->ui_fired, memory_order_acquire);
+    return 1;
+}
+
+void fw_drum_seq_skip_once(FwDrumSeq* d, int track, int64_t steps) {
+    if (track >= 0 && track < FW_DSEQ_TRACKS) atomic_store_explicit(&d->skip_at[track], steps, memory_order_release);
+}
+
 static void dseq_reset(FwModule* m) {
     FwDrumSeq* d = (FwDrumSeq*)m;
     fw_seq_transport_reset(&d->tr);
     fw_rng_seed(&d->rng, d->seed);
     d->steps = -1;
     d->due = -1;
+    d->fire_steps = -1;
     d->pending_pattern = 0;
     for (int k = 0; k < FW_DSEQ_TRACKS; ++k) {
         d->pending_pos[k] = 0;
         d->trig_left[k] = 0;
         d->acc_v[k] = 0.0f;
         atomic_store_explicit(&d->ui_pos[k], -1, memory_order_relaxed);
+        atomic_store_explicit(&d->skip_at[k], -1, memory_order_relaxed);
     }
     atomic_store_explicit(&d->ui_pattern, 0, memory_order_relaxed);
+    atomic_store_explicit(&d->ui_steps, -1, memory_order_relaxed);
+    atomic_store_explicit(&d->ui_bar_step, -1, memory_order_relaxed);
+    atomic_store_explicit(&d->ui_fired, -1, memory_order_relaxed);
 }
 
 static void fire(FwDrumSeq* d) {
@@ -54,12 +73,19 @@ static void fire(FwDrumSeq* d) {
         const int i = d->pending_pos[k];
         atomic_store_explicit(&d->ui_pos[k], i, memory_order_relaxed);
         const int roll = (int)(fw_rng_next(&d->rng) % 100u); // rolled every step: edits don't shift other tracks' rolls
+        const int64_t skip = atomic_load_explicit(&d->skip_at[k], memory_order_acquire);
+        if (skip >= 0 && skip <= d->fire_steps) { // reached (or passed): use it up
+            long long expected = skip;
+            atomic_compare_exchange_strong(&d->skip_at[k], &expected, -1LL);
+            if (skip == d->fire_steps) continue; // recorded just now and already heard live
+        }
         if (!((w >> i) & 1u) || fw_dseq_muted(set) || roll >= fw_dseq_prob(set)) continue;
         d->trig_left[k] = trig;
         d->acc_v[k] = (w >> (16 + i)) & 1u ? FW_GATE_HIGH_V : FW_DSEQ_ACC_NORMAL_V;
         atomic_fetch_add_explicit(&d->ui_hits[k], 1u, memory_order_relaxed);
     }
     atomic_store_explicit(&d->ui_pattern, d->pending_pattern, memory_order_relaxed);
+    atomic_store_explicit(&d->ui_fired, d->fire_steps, memory_order_release);
     d->due = -1;
 }
 
@@ -75,6 +101,11 @@ static void dseq_process(FwModule* m, int n) {
         if (ev.step) {
             if (d->due >= 0) fire(d); // a swung step still waiting: play it now, before the next
             d->steps = ev.restart ? 0 : d->steps + 1;
+            if (ev.restart)
+                for (int k = 0; k < FW_DSEQ_TRACKS; ++k) atomic_store_explicit(&d->skip_at[k], -1, memory_order_relaxed);
+            d->fire_steps = d->steps;
+            atomic_store_explicit(&d->ui_bar_step, d->tr.bar_step, memory_order_relaxed);
+            atomic_store_explicit(&d->ui_steps, d->steps, memory_order_release);
             for (int k = 0; k < FW_DSEQ_TRACKS; ++k)
                 d->pending_pos[k] = (int)(d->steps % fw_dseq_len(fw_data_get(m, FW_DSEQ_SETTINGS + k)));
             d->pending_pattern = d->tr.pattern;
@@ -112,7 +143,11 @@ void fw_drum_seq_init(FwDrumSeq* d, const char* label, float sample_rate, uint32
         atomic_init(&d->data[FW_DSEQ_SETTINGS + k], fw_dseq_settings(16, 0, 100));
         atomic_init(&d->ui_pos[k], -1);
         atomic_init(&d->ui_hits[k], 0u);
+        atomic_init(&d->skip_at[k], -1);
     }
+    atomic_init(&d->ui_steps, -1);
+    atomic_init(&d->ui_bar_step, -1);
+    atomic_init(&d->ui_fired, -1);
     atomic_init(&d->ui_pattern, 0);
     d->seed = fw_seed_mix(seed, 19);
     fw_module_init(&d->m, &fw_drum_seq_class, label, sample_rate);

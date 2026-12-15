@@ -23,6 +23,7 @@
 #include "engine/alloc.h"
 #include "midi/midi_cv.h"
 #include "midi/midi_trig.h"
+#include "midi/pads.h"
 
 static void i_midi_cv(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_midi_cv_init((FwMidiCv*)m, l, sr); }
 static void i_midi_trig(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_midi_trig_init((FwMidiTrig*)m, l, sr); }
@@ -44,6 +45,7 @@ static void i_sseq(FwModule* m, const char* l, float sr, uint32_t s) { fw_step_s
 static void i_dseq(FwModule* m, const char* l, float sr, uint32_t s) { fw_drum_seq_init((FwDrumSeq*)m, l, sr, s); }
 static void i_snare(FwModule* m, const char* l, float sr, uint32_t s) { fw_snare_init((FwSnare*)m, l, sr, s); }
 static void i_hat(FwModule* m, const char* l, float sr, uint32_t s) { fw_hat_init((FwHat*)m, l, sr, s); }
+static void i_pads(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_pads_init((FwPads*)m, l, sr); }
 static void i_mix(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_mixbus_init((FwMixBus*)m, l, sr); }
 static void i_output(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_output_init((FwOutput*)m, l, sr); }
 
@@ -77,6 +79,8 @@ static const FwModuleType k_types[] = {
     {"SNARE", &fw_snare_class, sizeof(FwSnare), i_snare, 0x5A7Eu, FW_CAT_DRUM, 0xD65A8C, "SNARE", "Snare drum", &fw_panel_snare},
     {"HAT", &fw_hat_class, sizeof(FwHat), i_hat, 0x4A7u, FW_CAT_DRUM, 0xD65A8C, "HAT", "Closed and open hi-hat with choke",
      &fw_panel_hat},
+    {"PADS", &fw_pads_class, sizeof(FwPads), i_pads, 0, FW_CAT_DRUM, 0xE39B4F, "PADS",
+     "16 finger drum pads: mouse, numpad and MIDI, note repeat, live record into DRUM SEQ", &fw_panel_pads},
     {"MIX", &fw_mixbus_class, sizeof(FwMixBus), i_mix, 0, FW_CAT_OUT, 0xB8B8C8, "MIX", "Synth + kick mix bus", &fw_panel_mix},
     {"OUTPUT", &fw_output_class, sizeof(FwOutput), i_output, 0, FW_CAT_OUT, 0xB8B8C8, "OUTPUT",
      "To the speakers and the recorder", &fw_panel_output},

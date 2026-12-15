@@ -5,16 +5,24 @@
 
 #include "dsp/drum_seq.h"
 #include "dsp/step_seq.h"
+#include "midi/midi.h"
+#include "midi/pads.h"
+#include "rack/pads.h"
 
 int rk_grid_rows(int kind) { return kind == FW_GRID_DRUM_SEQ ? FW_DSEQ_TRACKS : 4; }
+int rk_grid_cols(int kind) { return kind == FW_GRID_PADS ? RK_PADS_COLS : RK_GRID_COLS; }
 
 static float pitch_h(const FwPanelWidget* w) { return w->h - 3.0f * RK_STEP_TOGGLE_H; }
 
 void rk_grid_cell_rect(const FwPanelWidget* w, int row, int col, float* x, float* y, float* wd, float* ht) {
-    const float cw = w->w / RK_GRID_COLS;
+    const float cw = w->w / rk_grid_cols(w->index);
     *x = w->x + col * cw;
     *wd = cw;
-    if (w->index == FW_GRID_DRUM_SEQ) {
+    if (w->index == FW_GRID_PADS) {
+        const float rh = w->h / RK_PADS_ROWS;
+        *y = w->y + row * rh;
+        *ht = rh;
+    } else if (w->index == FW_GRID_DRUM_SEQ) {
         const float rh = w->h / FW_DSEQ_TRACKS;
         *y = w->y + row * rh;
         *ht = rh;
@@ -29,10 +37,14 @@ void rk_grid_cell_rect(const FwPanelWidget* w, int row, int col, float* x, float
 
 int rk_grid_cell(const FwPanelWidget* w, float lx, float ly, int* row, int* col) {
     if (lx < w->x || ly < w->y || lx >= w->x + w->w || ly >= w->y + w->h) return 0;
-    int c = (int)((lx - w->x) / (w->w / RK_GRID_COLS));
-    if (c > RK_GRID_COLS - 1) c = RK_GRID_COLS - 1;
+    const int cols = rk_grid_cols(w->index);
+    int c = (int)((lx - w->x) / (w->w / cols));
+    if (c > cols - 1) c = cols - 1;
     int r;
-    if (w->index == FW_GRID_DRUM_SEQ) {
+    if (w->index == FW_GRID_PADS) {
+        r = (int)((ly - w->y) / (w->h / RK_PADS_ROWS));
+        if (r > RK_PADS_ROWS - 1) r = RK_PADS_ROWS - 1;
+    } else if (w->index == FW_GRID_DRUM_SEQ) {
         r = (int)((ly - w->y) / (w->h / FW_DSEQ_TRACKS));
         if (r > FW_DSEQ_TRACKS - 1) r = FW_DSEQ_TRACKS - 1;
     } else {
@@ -63,6 +75,7 @@ static int track_index(const FwModule* m, int row) { return rk_seq_pattern(m) * 
 
 RkCellView rk_grid_cell_view(const FwModule* m, int kind, int row, int col) {
     RkCellView v = {0, 0, 0, 1, 100, 0, 0, 1};
+    if (kind == FW_GRID_PADS) return v;
     if (kind == FW_GRID_STEP_SEQ) {
         const uint32_t w = fw_data_get(m, step_index(m, col));
         v.on = fw_step_gate(w);
@@ -85,6 +98,7 @@ RkCellView rk_grid_cell_view(const FwModule* m, int kind, int row, int col) {
 }
 
 int rk_grid_playhead(const FwModule* m, int kind, int row) {
+    if (kind == FW_GRID_PADS) return -1;
     if (kind == FW_GRID_STEP_SEQ) {
         int pat;
         const int s = fw_step_seq_current((const FwStepSeq*)m, &pat);
@@ -98,7 +112,7 @@ int rk_grid_playhead(const FwModule* m, int kind, int row) {
 
 static void set_cell(RkEdit* e, int id, const FwPanelWidget* w, int row, int col, float ly, int paint) {
     FwNode* n = fw_graph_node(e->g, id);
-    if (!n || col < 0 || col >= RK_GRID_COLS) return;
+    if (!n || col < 0 || col >= RK_GRID_COLS || w->index == FW_GRID_PADS) return;
     const FwModule* m = n->m;
     if (w->index == FW_GRID_STEP_SEQ) {
         const int i = step_index(m, col);
@@ -149,7 +163,28 @@ static int add(RkMenuItem* out, int n, int max, RkStepAction a, int value, int c
     return n + 1;
 }
 
+static int pads_menu(const FwModule* m, int row, int col, RkMenuItem* out, int max) {
+    const int pad = rk_pads_pad_at(row, col);
+    const uint32_t w = fw_data_get(m, pad);
+    char buf[40], name[8];
+    int n = 0;
+    fw_midi_note_name(fw_pads_note(w), name, sizeof name);
+    snprintf(buf, sizeof buf, "MIDI learn  (now %d %s)", fw_pads_note(w), name);
+    n = add(out, n, max, RK_ACT_PAD_LEARN, 0, fw_pads_learning((const FwPads*)m) == pad, buf);
+    const int def = fw_pads_note(fw_pads_default_word(pad));
+    fw_midi_note_name(def, name, sizeof name);
+    snprintf(buf, sizeof buf, "Default note  (%d %s)", def, name);
+    n = add(out, n, max, RK_ACT_PAD_NOTE, def, fw_pads_note(w) == def, buf);
+    n = add(out, n, max, RK_ACT_PAD_TRACK, 0, fw_pads_track(w) == 0, "Record into: no track");
+    for (int t = 1; t <= FW_DSEQ_TRACKS; ++t) {
+        snprintf(buf, sizeof buf, "Record into: DRUM SEQ track %d", t);
+        n = add(out, n, max, RK_ACT_PAD_TRACK, t, fw_pads_track(w) == t, buf);
+    }
+    return n;
+}
+
 int rk_grid_menu(const FwModule* m, int kind, int row, int col, RkMenuItem* out, int max) {
+    if (kind == FW_GRID_PADS) return pads_menu(m, row, col, out, max);
     const RkCellView v = rk_grid_cell_view(m, kind, row, col);
     static const int probs[4] = {100, 75, 50, 25};
     char buf[40];
@@ -185,6 +220,23 @@ void rk_grid_menu_apply(RkEdit* e, int id, int kind, int row, int col, const RkM
     FwNode* n = fw_graph_node(e->g, id);
     if (!n) return;
     const FwModule* m = n->m;
+    if (kind == FW_GRID_PADS) {
+        const int pad = rk_pads_pad_at(row, col);
+        const uint32_t w = fw_data_get(m, pad);
+        if (it->action == RK_ACT_PAD_LEARN) {
+            FwPads* p = (FwPads*)n->m;
+            fw_pads_learn_arm(p, fw_pads_learning(p) == pad ? -1 : pad); // again: cancel
+        } else if (it->action == RK_ACT_PAD_TRACK) {
+            rk_edit_data_begin(e, it->label);
+            rk_edit_data_put(e, id, pad, fw_pads_word(fw_pads_note(w), it->value));
+            rk_edit_data_end(e);
+        } else if (it->action == RK_ACT_PAD_NOTE) {
+            rk_edit_data_begin(e, "pad note to default");
+            rk_edit_data_put(e, id, pad, fw_pads_word(it->value, fw_pads_track(w)));
+            rk_edit_data_end(e);
+        }
+        return;
+    }
     rk_edit_data_begin(e, it->label);
     if (kind == FW_GRID_STEP_SEQ) {
         const int i = step_index(m, col);

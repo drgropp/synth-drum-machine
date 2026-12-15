@@ -56,6 +56,7 @@ typedef struct {
     uint32_t seed;
     int64_t steps;                  // steps since restart (per-track positions = steps mod length)
     int64_t due;                    // sample at which the pending (swung) step fires, -1 = none
+    int64_t fire_steps;             // `steps` of the pending step
     int pending_pos[FW_DSEQ_TRACKS]; // its per-track steps
     int pending_pattern;
     int trig_left[FW_DSEQ_TRACKS];
@@ -63,6 +64,12 @@ typedef struct {
     atomic_int ui_pos[FW_DSEQ_TRACKS]; // for the panel: each track's step, -1 = none yet
     atomic_int ui_pattern;
     atomic_uint ui_hits[FW_DSEQ_TRACKS];
+    // Live record (midi/pads.h, rack/pads.h): where the sequence is, and
+    // steps recorded just before they play, to skip once (no double hit).
+    atomic_llong ui_steps;    // `steps` of the last step event (-1 = none)
+    atomic_llong ui_bar_step; // the transport's bar_step at that event
+    atomic_llong ui_fired;    // `steps` of the last step that fired
+    atomic_llong skip_at[FW_DSEQ_TRACKS]; // track k doesn't fire when `steps` equals this, once (-1 = none)
 } FwDrumSeq;
 
 extern const FwModuleClass fw_drum_seq_class;
@@ -73,5 +80,15 @@ void fw_drum_seq_init(FwDrumSeq* d, const char* label, float sample_rate, uint32
 int fw_drum_seq_pos(const FwDrumSeq* d, int track);
 int fw_drum_seq_pattern(const FwDrumSeq* d);
 unsigned fw_drum_seq_hits(const FwDrumSeq* d, int track); // hits fired so far (panel lights)
+
+// Live record. Any thread: the sequence's step count (`steps`, which per-track
+// positions are taken from: steps mod length) and the transport's bar step
+// (clock edges since reset) at the last step, and the last step that fired.
+// A recorder clocked from the same CLOCK maps its bar steps to sequence steps
+// with steps - bar_step. 0 before the first step.
+int fw_drum_seq_position(const FwDrumSeq* d, int64_t* steps, int64_t* bar_step, int64_t* fired);
+// UI thread: track k skips the step whose count is `steps`, once (a hit just
+// recorded there was already heard live). Ignored once that step is past.
+void fw_drum_seq_skip_once(FwDrumSeq* d, int track, int64_t steps);
 
 #endif

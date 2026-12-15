@@ -83,6 +83,11 @@ int g_failures = 0;
     X(test_rack_zoom_step)            \
     X(test_rack_scroll_bars)          \
     X(test_rack_jack_tooltip)         \
+    X(test_pads_velocity_and_keys)    \
+    X(test_pads_midi_map_and_learn)   \
+    X(test_pads_note_repeat)          \
+    X(test_pads_live_record)          \
+    X(test_pads_labels)               \
     X(test_rack_layout_no_overlap)    \
     X(test_rack_cable_drag)           \
     X(test_rack_undo_sequences)       \

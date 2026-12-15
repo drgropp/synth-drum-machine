@@ -24,7 +24,16 @@
 #include "rack/steps.h"
 #include "rack/view.h"
 
-typedef enum { RACK_IDLE, RACK_PAN, RACK_MOVE, RACK_KNOB, RACK_CABLE, RACK_PAD, RACK_GRID, RACK_SCROLL } RackMode;
+typedef enum { RACK_IDLE, RACK_PAN, RACK_MOVE, RACK_KNOB, RACK_CABLE, RACK_PAD, RACK_GRID, RACK_SCROLL, RACK_PADS } RackMode;
+
+// PADS modules on screen: the hit counts last seen and the light flashes.
+#define RACK_PADS_MAX 8
+typedef struct {
+    int id; // 0 = free
+    unsigned last[16];
+    double until[16];
+    int vel[16];
+} RackPadsLights;
 
 typedef struct {
     int id;
@@ -72,6 +81,10 @@ typedef struct {
     int wheel_id, wheel_param; // wheel changes grouped into one undo step
     double wheel_time;
     int pad_note, pad_channel; // PAD: note held
+    int pads_id, pads_pad;     // PADS: the pad held with the mouse
+    int key_pads_id;           // the PADS module the numpad plays (0 = none)
+    unsigned key_pads_down;    // its pads held on the numpad (bit per pad)
+    RackPadsLights pads_lights[RACK_PADS_MAX];
     double last_click_time;
     Vector2 last_click_pos;
     char hover_text[128];
@@ -136,6 +149,12 @@ bool rack_ui_popup_open(const RackUi* r);
 bool rack_ui_typing(const RackUi* r);
 
 // Shortcuts the top bar offers too.
+// The numeric keypad: pad `pad` (0-15) of the first PADS module, pressed
+// (velocity 1-127, 0 = the KEY VEL knob; accent = 127) or released.
+// Returns 0 if there is no PADS module.
+int rack_ui_pads_key(RackUi* r, int pad, bool down, bool accent);
+void rack_ui_pads_keys_release(RackUi* r); // window lost focus, typing: let go of all
+
 void rack_ui_undo(RackUi* r);
 void rack_ui_redo(RackUi* r);
 void rack_ui_open_browser(RackUi* r, Vector2 screen_pt);

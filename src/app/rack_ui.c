@@ -14,9 +14,12 @@
 #include "dsp/snare.h"
 #include "dsp/step_seq.h"
 #include "io/scale_file.h"
+#include "midi/midi.h"
+#include "midi/pads.h"
 #include "rack/browser.h"
 #include "rack/jack_info.h"
 #include "rack/layout.h"
+#include "rack/pads.h"
 #include "rlgl.h"
 #define CABLE_SS 2 // cable layer supersampling
 
@@ -215,6 +218,9 @@ static void draw_art(const FwNode* n, float s, int w_px, int h_px) {
             if (w->index == FW_GRID_STEP_SEQ) {
                 art_text(&a, "pitch / gate / accent / slide   (right-click a step: ratchet, probability)", w->x + w->w / 2,
                          w->y + w->h + 6, 7, UI_TEXT_DIM);
+            } else if (w->index == FW_GRID_PADS) {
+                art_text(&a, "click: hit (higher = harder)   numpad: play, Ctrl = accent   right-click: MIDI learn, track",
+                         w->x + w->w / 2 + 70, w->y + w->h + 6, 7, UI_TEXT_DIM);
             } else {
                 art_text(&a, "click: hit, drag: paint   right-click: accent, track length / mute / probability",
                          w->x + w->w / 2, w->y + w->h + 6, 7, UI_TEXT_DIM);
@@ -455,6 +461,144 @@ static void draw_grid(RackUi* r, const FwNode* n, const FwPanelWidget* w) {
             if (col == play) DrawRectangleLinesEx(c, fmaxf(1.0f, 2.0f * z), WHITE);
         }
     }
+}
+
+// ---------------------------------------------------------------- PADS
+
+static RackPadsLights* pads_lights(RackUi* r, int id) {
+    RackPadsLights* free_slot = NULL;
+    for (int i = 0; i < RACK_PADS_MAX; ++i) {
+        if (r->pads_lights[i].id == id) return &r->pads_lights[i];
+        if (!free_slot && (!r->pads_lights[i].id || !fw_graph_node(&r->engine->graph, r->pads_lights[i].id)))
+            free_slot = &r->pads_lights[i];
+    }
+    if (!free_slot) free_slot = &r->pads_lights[0];
+    memset(free_slot, 0, sizeof *free_slot);
+    free_slot->id = id;
+    for (int k = 0; k < 16; ++k) free_slot->last[k] = ~0u; // first look: no flash
+    return free_slot;
+}
+
+static void draw_pads(RackUi* r, const FwNode* n, const FwPanelWidget* w, double now) {
+    const FwPads* p = (const FwPads*)n->m;
+    RackPadsLights* l = pads_lights(r, n->id);
+    const RkRect pr = rk_node_rect(n);
+    const float z = r->view.zoom;
+    const int learning = fw_pads_learning(p);
+    const bool keys = r->key_pads_id == n->id;
+    for (int pad = 0; pad < FW_PADS_N; ++pad) {
+        const unsigned hits = fw_pads_hits(p, pad);
+        if (l->last[pad] != ~0u && hits != l->last[pad]) {
+            l->until[pad] = now + 0.18;
+            l->vel[pad] = fw_pads_last_velocity(p, pad);
+        }
+        l->last[pad] = hits;
+        int row, col;
+        rk_pads_cell(pad, &row, &col);
+        float x, y, wd, ht;
+        rk_grid_cell_rect(w, row, col, &x, &y, &wd, &ht);
+        const RkVec tl = rk_to_screen(&r->view, (RkVec){pr.x + x, pr.y + y});
+        const Rectangle c = {tl.x + 2.5f * z, tl.y + 2.5f * z, (wd - 5.0f) * z, (ht - 5.0f) * z};
+        const bool jack = pad < FW_PADS_JACKS;
+        DrawRectangleRounded(c, 0.12f, 6, jack ? (Color){52, 50, 46, 255} : (Color){42, 42, 40, 255});
+        if (l->until[pad] > now) { // lit: brighter for a harder hit
+            const float a = (float)((l->until[pad] - now) / 0.18) * (0.35f + 0.65f * l->vel[pad] / 127.0f);
+            DrawRectangleRounded(c, 0.12f, 6, Fade(l->vel[pad] >= RK_PADS_ACCENT_VEL ? UI_WARN : (Color){227, 155, 79, 255}, a));
+        }
+        const bool held = (r->mode == RACK_PADS && r->pads_id == n->id && r->pads_pad == pad) ||
+                          (keys && (r->key_pads_down >> pad) & 1u);
+        if (learning == pad) {
+            const float pulse = 0.5f + 0.5f * sinf((float)now * 9.0f);
+            DrawRectangleRoundedLinesEx(c, 0.12f, 6, 2.0f * z, Fade((Color){127, 184, 224, 255}, 0.4f + 0.6f * pulse));
+        } else {
+            DrawRectangleRoundedLinesEx(c, 0.12f, 6, fmaxf(1.0f, z), held ? WHITE : (Color){78, 76, 70, 255});
+        }
+        if (z < 0.55f) continue;
+        // Key label (big, top-left), what it plays (middle), note (bottom-right).
+        const int fk = (int)(12 * z), fs = (int)fmaxf(6.0f, 7.5f * z);
+        DrawText(rk_pads_key_label(pad), (int)(c.x + 4 * z), (int)(c.y + 3 * z), fk, keys ? UI_TEXT : UI_TEXT_DIM);
+        char lab[40];
+        rk_pads_label(&r->engine->graph, n->id, pad, lab, sizeof lab);
+        if (learning == pad) snprintf(lab, sizeof lab, "play a note");
+        if (lab[0]) {
+            int tw = MeasureText(lab, fs);
+            while (tw > c.width - 4 * z && strlen(lab) > 3) { // too long: cut, with ..
+                lab[strlen(lab) - 3] = '\0';
+                strcat(lab, "..");
+                tw = MeasureText(lab, fs);
+            }
+            DrawText(lab, (int)(c.x + c.width / 2 - tw / 2.0f), (int)(c.y + c.height / 2 - fs / 2.0f + 2 * z), fs, UI_TEXT);
+        }
+        char note[12];
+        const uint32_t word = fw_data_get(&p->m, pad);
+        fw_midi_note_name(fw_pads_note(word), note, sizeof note);
+        const int nw = MeasureText(note, fs);
+        DrawText(note, (int)(c.x + c.width - nw - 4 * z), (int)(c.y + c.height - fs - 3 * z), fs, UI_TEXT_DIM);
+        if (fw_pads_track(word)) DrawText(TextFormat("T%d", fw_pads_track(word)), (int)(c.x + 4 * z),
+                                          (int)(c.y + c.height - fs - 3 * z), fs, Fade(UI_FERN, 0.8f));
+    }
+}
+
+// Every frame: what the pads played goes into the DRUM SEQ when RECORD is
+// on, MIDI learn results are stored, Esc stops learning.
+static void pads_service(RackUi* r, bool keys_free) {
+    FwGraph* g = &r->engine->graph;
+    for (int i = 0; i < g->n_nodes; ++i) {
+        FwNode* n = g->node[i];
+        if (n->state != FW_NODE_LIVE || n->m->cls != &fw_pads_class) continue;
+        FwPads* p = (FwPads*)n->m;
+        const bool rec = fw_param_target_value(&n->m->params[FW_PADS_P_RECORD]) > 0.5f;
+        FwPadsEvent ev;
+        int wrote = 0;
+        bool opened = false; // this frame's hits: one undo step (or part of a grid drag already open)
+        RkPadsRecorded last = {0};
+        while (fw_pads_next_event(p, &ev)) {
+            if (!rec || !ev.has_pos) continue;
+            if (!r->edit.data_open) rk_edit_data_begin(&r->edit, "record pads"), opened = true;
+            RkPadsRecorded one;
+            if (rk_pads_record(&r->edit, n->id, &ev, &one)) last = one, ++wrote;
+        }
+        if (opened) rk_edit_data_end(&r->edit);
+        if (wrote)
+            set_status(r, TextFormat("Recorded track %d step %d%s, pattern %c  (Ctrl+Z to undo)", last.track + 1, last.step + 1,
+                                     last.accent ? " accent" : "", 'A' + last.pattern));
+        int pad, note;
+        if (rk_pads_apply_learned(&r->edit, n->id, &pad, &note)) {
+            char name[8];
+            fw_midi_note_name(note, name, sizeof name);
+            set_status(r, TextFormat("%s pad %d now plays on note %d (%s)  (Ctrl+Z to undo)", n->label, pad + 1, note, name));
+        }
+        if (keys_free && fw_pads_learning(p) >= 0 && IsKeyPressed(KEY_ESCAPE)) {
+            fw_pads_learn_arm(p, -1);
+            set_status(r, "MIDI learn cancelled");
+        }
+    }
+}
+
+int rack_ui_pads_key(RackUi* r, int pad, bool down, bool accent) {
+    FwNode* n = fw_graph_find_type(&r->engine->graph, "PADS");
+    if (!n || pad < 0 || pad >= FW_PADS_N) {
+        r->key_pads_id = 0, r->key_pads_down = 0;
+        return 0;
+    }
+    if (n->id != r->key_pads_id) r->key_pads_id = n->id, r->key_pads_down = 0;
+    FwPads* p = (FwPads*)n->m;
+    if (down) {
+        fw_pads_press(p, pad, rk_pads_key_velocity(fw_param_target_value(&n->m->params[FW_PADS_P_KEY_VEL]), accent));
+        r->key_pads_down |= 1u << pad;
+    } else {
+        fw_pads_release(p, pad);
+        r->key_pads_down &= ~(1u << pad);
+    }
+    return 1;
+}
+
+void rack_ui_pads_keys_release(RackUi* r) {
+    FwNode* n = r->key_pads_id ? fw_graph_node(&r->engine->graph, r->key_pads_id) : NULL;
+    if (n && n->m->cls == &fw_pads_class)
+        for (int k = 0; k < FW_PADS_N; ++k)
+            if ((r->key_pads_down >> k) & 1u) fw_pads_release((FwPads*)n->m, k);
+    r->key_pads_down = 0;
 }
 
 static void list_scales(RackUi* r) {
@@ -758,7 +902,10 @@ void rack_ui_draw(RackUi* r) {
             case FW_W_LIGHT: draw_light(r, n, w, k, ctr, now); break;
             case FW_W_METER: draw_meter(r, n, w, now); break;
             case FW_W_PAD: draw_pad(r, n, w, k, now); break;
-            case FW_W_GRID: draw_grid(r, n, w); break;
+            case FW_W_GRID:
+                if (w->index == FW_GRID_PADS) draw_pads(r, n, w, now);
+                else draw_grid(r, n, w);
+                break;
             case FW_W_SCALE: draw_scale(r, n, w, k); break;
             case FW_W_IN:
             case FW_W_OUT:
@@ -950,7 +1097,9 @@ void rack_ui_draw_popups(RackUi* r) {
         DrawRectangleRec((Rectangle){m.x + 3, m.y + 3, m.width, m.height}, Fade(BLACK, 0.4f));
         DrawRectangleRec(m, (Color){40, 44, 42, 255});
         DrawRectangleLinesEx(m, 1.0f, UI_PANEL_EDGE);
-        const char* title = r->step_menu_kind == FW_GRID_DRUM_SEQ
+        const int menu_pad = rk_pads_pad_at(r->step_menu_row, r->step_menu_col);
+        const char* title = r->step_menu_kind == FW_GRID_PADS ? TextFormat("PAD %d  (key %s)", menu_pad + 1, rk_pads_key_label(menu_pad))
+                            : r->step_menu_kind == FW_GRID_DRUM_SEQ
                                 ? TextFormat("TRACK %d, STEP %d", r->step_menu_row + 1, r->step_menu_col + 1)
                                 : TextFormat("STEP %d", r->step_menu_col + 1);
         DrawText(title, (int)m.x + 8, (int)m.y + 6, 10, UI_TEXT_DIM);
@@ -1061,7 +1210,16 @@ static void hover_info(RackUi* r) {
     } else if (n && r->hover.kind == RK_HIT_GRID) {
         const RkCellView v = rk_grid_cell_view(n->m, rk_panel(n->type)->w[r->hover.widget].index, r->hover.row, r->hover.col);
         const int pat = rk_seq_pattern(n->m);
-        if (rk_panel(n->type)->w[r->hover.widget].index == FW_GRID_DRUM_SEQ)
+        const int kind = rk_panel(n->type)->w[r->hover.widget].index;
+        if (kind == FW_GRID_PADS) {
+            const int pad = rk_pads_pad_at(r->hover.row, r->hover.col);
+            const uint32_t word = fw_data_get(n->m, pad);
+            char note[8];
+            fw_midi_note_name(fw_pads_note(word), note, sizeof note);
+            snprintf(r->hover_text, sizeof r->hover_text, "%s pad %d (key %s, note %d %s%s): click to hit, higher = harder; right-click: learn, track",
+                     n->label, pad + 1, rk_pads_key_label(pad), fw_pads_note(word), note,
+                     pad < FW_PADS_JACKS ? ", jacks trig/acc" : "");
+        } else if (kind == FW_GRID_DRUM_SEQ)
             snprintf(r->hover_text, sizeof r->hover_text, "%s pattern %c, track %d step %d: %s%s, track %d%%%s   (click, drag, right-click)",
                      n->label, 'A' + pat, r->hover.row + 1, r->hover.col + 1, v.on ? "on" : "off", v.accent ? " accent" : "",
                      v.prob, v.muted ? " muted" : "");
@@ -1218,6 +1376,7 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
     r->hover_cable = in_rack && r->mode == RACK_IDLE && r->hover.kind == RK_HIT_NONE ? find_hover_cable(r) : -1;
     if (r->selected && !fw_graph_node(g, r->selected)) r->selected = 0;
     if (r->wheel_id && now - r->wheel_time > WHEEL_GROUP_S) end_wheel_group(r);
+    pads_service(r, !typing && !blocked && !rack_ui_popup_open(r));
 
     // Popups own the input while open.
     if (r->browser_open) {
@@ -1311,6 +1470,13 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
             r->mode = RACK_IDLE;
         }
         return;
+    case RACK_PADS:
+        if (!left_down) {
+            FwNode* n = fw_graph_node(g, r->pads_id);
+            if (n && n->m->cls == &fw_pads_class) fw_pads_release((FwPads*)n->m, r->pads_pad);
+            r->mode = RACK_IDLE;
+        }
+        return;
     case RACK_GRID: {
         const FwNode* n = fw_graph_node(g, r->grid_id);
         if (n) {
@@ -1342,8 +1508,9 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
         if (ctrl && IsKeyPressed(KEY_D) && r->selected) duplicate_module(r, r->selected);
         if ((IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE)) && r->selected) delete_module(r, r->selected);
         if (ctrl && IsKeyPressed(KEY_ZERO)) rack_ui_fit(r);
-        if (ctrl && (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD))) rack_ui_zoom_step(r, +1);
-        if (ctrl && (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT))) rack_ui_zoom_step(r, -1);
+        // (Not the numpad + and -: the numpad plays PADS.)
+        if (ctrl && IsKeyPressed(KEY_EQUAL)) rack_ui_zoom_step(r, +1);
+        if (ctrl && IsKeyPressed(KEY_MINUS)) rack_ui_zoom_step(r, -1);
         if (IsKeyPressed(KEY_ESCAPE)) r->selected = 0;
     }
     if (blocked || !in_rack) {
@@ -1425,6 +1592,15 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
         case RK_HIT_GRID: {
             const FwPanelWidget* w = &rk_panel(n->type)->w[r->hover.widget];
             const float ly = rk_to_world(&r->view, rk(r->mouse)).y - rk_node_rect(n).y;
+            if (w->index == FW_GRID_PADS) { // hit: velocity from the height in the pad
+                float cx, cy, cw, ch;
+                rk_grid_cell_rect(w, r->hover.row, r->hover.col, &cx, &cy, &cw, &ch);
+                const int pad = rk_pads_pad_at(r->hover.row, r->hover.col);
+                fw_pads_press((FwPads*)n->m, pad, rk_pads_click_velocity((ly - cy) / ch));
+                r->pads_id = n->id, r->pads_pad = pad;
+                r->mode = RACK_PADS;
+                break;
+            }
             r->grid_paint = rk_grid_press(&r->edit, n->id, w, r->hover.row, r->hover.col, ly);
             r->grid_id = n->id, r->grid_widget = r->hover.widget;
             r->grid_row = r->hover.row, r->grid_col = r->hover.col;

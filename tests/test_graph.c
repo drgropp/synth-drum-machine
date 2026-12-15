@@ -94,7 +94,7 @@ void test_null_m3(void) {
 void test_registry(void) {
     const char* expect[] = {"MIDI-CV", "MIDI-TRIG", "CLOCK", "VCO", "NOISE", "MIXER",
                             "ADSR", "VCF", "VCA", "KICK", "MIX", "OUTPUT"};
-    CHECK(fw_registry_count() == 20);
+    CHECK(fw_registry_count() == 21);
     for (int i = 0; i < 12; ++i) CHECK(fw_registry_find(expect[i]) != NULL);
     CHECK(fw_registry_find("NOPE") == NULL && fw_registry_find(NULL) == NULL);
     const long live0 = fw_alloc_live();

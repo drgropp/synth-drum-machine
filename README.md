@@ -85,9 +85,11 @@ and pushes the rest of the row to the right.
 
 | Input | Action |
 |---|---|
-| Ctrl+wheel, Ctrl + / Ctrl − | zoom (25%–300%) around the mouse |
+| Ctrl+wheel | zoom (25%–300%) around the mouse |
+| Ctrl + / Ctrl −, top bar ZOOM − / + | zoom in 10% steps around the rack's centre (they stop at 100% on the way) |
 | Middle-drag, Space+drag, wheel / Shift+wheel | pan |
-| Ctrl+0 | fit the whole patch |
+| Scroll bars (bottom and right of the rack) | drag the thumb, or click the track to move a page; the wheel over a bar scrolls that way |
+| Ctrl+0, top bar FIT | fit the whole patch |
 | Drag a panel (not a control) | move it; click selects it |
 | Drag from a jack to a jack | patch a cable (an input takes one cable: plugging a second one replaces it) |
 | Drag from a patched input | pick that cable up (re-plug it, or drop it on empty space to remove it) |
@@ -114,7 +116,16 @@ own style; no panel art, names or code are taken from any product (see
 audio callback's render time as a share of its period, average bar and
 peak tick), latency (the device buffer; MIDI plays one period later), the
 MIDI device picker (ports, RESCAN, CONNECT / DISCONNECT, clock status, the
-monitor), KEYS, cable opacity and the patch name.
+monitor), KEYS, cable opacity, zoom (− / % / + and FIT) and the patch name.
+
+**MIDI device:** click a port in the picker to connect it. The button
+always shows the real state: the device's name when it is open,
+`AKM320: not plugged in` when it is remembered but absent, `AKM320: in use
+elsewhere` when another program holds it (Windows MIDI inputs are
+exclusive: close the other program, e.g. another synth or DAW, or replug
+the keyboard if its driver is stuck), or `no MIDI input`. Fernwire checks
+once a second and reconnects the remembered device as soon as it can,
+after plugging it back in too. DISCONNECT forgets it.
 
 The keyboard is mono with last-note priority. RETRIG on means every new
 key restarts the envelopes; with it off, legato playing doesn't.
@@ -255,8 +266,11 @@ are keyed by module id + param, so they belong to the patch and are saved
 in it (`map 1 74 7 "CUTOFF"`).
 
 **Settings file:** the MIDI device is saved as plain text to
-`fernwire-midi.txt` next to the exe (`build/` when run with `make run`) and
-reconnected at start. Everything else (channels, kick note, clock source,
+`%APPDATA%\Fernwire\fernwire-midi.txt` (`~/.config/fernwire/` elsewhere),
+the same for every copy of the exe, and reconnected at start. (Until this
+fix it lived next to the exe, so each build folder remembered its own
+device; on the first start the old file is read, from the exe's folder
+or the one above it, and moved over.) Everything else (channels, kick note, clock source,
 mappings) is part of the patch.
 
 **Timing:** the computer keys, the on-screen piano and the pad send MIDI
@@ -283,6 +297,9 @@ block, so the timing between events is kept, whatever the block size.
    loopback port. Set the DAW to send MIDI clock to test external sync.
 4. **The unit tests** (`make test`) include a fake MIDI device that feeds
    the test player's bytes, with timing jitter, through the full patch.
+   Another fake device (`tests/test_midi_conn.c`) is plugged, unplugged,
+   renumbered and held "by another program" to test connecting,
+   reconnecting and that the label always tells the real state.
 
 ## The patch
 
@@ -568,6 +585,7 @@ re-renders the visible panels once.
 | `src/io/wav_writer.h/.c` | 24-bit PCM WAV writer with TPDF dither |
 | `src/io/recorder.h/.c` | Real-time-safe recorder: audio thread → ring → WAV file on the UI thread |
 | `src/io/midi_settings.h/.c` | The MIDI device as a plain text settings file |
+| `src/io/midi_conn.h/.c` | The MIDI input connection: wanted device by name, real state and label, reconnect polling (ports through a function table; a fake in the tests) |
 | `src/midi/midi.h/.c` | MIDI message types, decoding (vel-0 note-on = off, 14-bit bend), constructors, monitor text |
 | `src/midi/midi_parser.h/.c` | Byte-stream parser: running status, realtime anywhere, sysex skipped, Windows packed messages |
 | `src/midi/midi_inbox.h/.c` | Timestamped per-source SPSC queues; places events on their sample in the block (smoothed block clock) |
@@ -591,7 +609,8 @@ re-renders the visible panels once.
 | `patches/default.fwp` | The default patch, loaded at start |
 | `src/platform/audio_out.h/.c` | miniaudio playback device (private static copy), FTZ/DAZ on the audio thread |
 | `src/platform/clock.h/.c` | One monotonic clock (QueryPerformanceCounter) for all timestamps |
-| `src/platform/midi_in.h/.c` | MIDI ports: platform-neutral API (in/out listing), WinMM input backend, built-in test player port |
+| `src/platform/midi_in.h/.c` | MIDI ports: platform-neutral API (in/out listing), WinMM input backend, built-in test player port, open errors (busy / missing) and unplug notices |
+| `src/platform/paths.h/.c` | The per-user settings folder (`%APPDATA%\Fernwire\`) |
 | `src/app/ui.h/.c` | raylib widgets: knob, on/off toggle, buttons, segmented dB meter, palette, input blocking for popups |
 | `src/app/midi_ui.h/.c` | MIDI device picker (ports, monitor, clock status), learn menu and knob badges, device autosave |
 | `src/app/rack_ui.h/.c` | The rack: cached panel textures, moving parts, cable layer, drag / pan / zoom / knob / pad input, module browser and menu |

@@ -14,6 +14,7 @@
 
 #include "app/ui.h"
 #include "engine/engine.h"
+#include "io/midi_conn.h"
 
 #define MIDI_UI_MAX_PORTS 32
 #define MIDI_UI_MONITOR_LINES 8
@@ -21,9 +22,8 @@
 typedef struct {
     FwEngine* engine;
 
-    // Ports (rescanned on demand).
-    int n_ports;
-    char ports[MIDI_UI_MAX_PORTS][128];
+    // The connection: ports, the wanted device, the real state (io/midi_conn.h).
+    FwMidiConn conn;
     int selected, scroll;
     unsigned last_received;
     double activity_until;
@@ -35,8 +35,7 @@ typedef struct {
     // Settings file (the device only).
     bool persist; // false in smoke mode: never touch the user's file
     char path[512];
-    char device[128]; // device to reconnect at start
-    bool dirty;
+    unsigned saved_changes; // conn.changes when the file was last written
 
     // Learn context menu: a knob = (module id, param).
     bool menu_open;
@@ -53,13 +52,23 @@ typedef struct {
     Rectangle picker_anchor;
 } MidiUi;
 
-// Load settings (if persist), list ports, reconnect the saved device.
-void midi_ui_init(MidiUi* m, FwEngine* e, bool persist, const char* app_dir);
+// Load settings (if persist), list ports, reconnect the saved device. Every
+// frame midi_ui_update keeps it connected (plugged back in, released by
+// another program) and notices when it is unplugged.
+// Settings are read from config_dir (per user); if that file doesn't exist
+// yet, from the first file in legacy_dirs (NULL-terminated; the exe's folder
+// and its parent, where milestone 3-5 kept it) that names a device. They are
+// always saved to config_dir.
+void midi_ui_init(MidiUi* m, FwEngine* e, bool persist, const char* config_dir, const char* const* legacy_dirs);
 void midi_ui_shutdown(MidiUi* m);
 
 void midi_ui_rescan(MidiUi* m);
-int midi_ui_connect(MidiUi* m, int port); // 0 on success
+int midi_ui_connect(MidiUi* m, int port);              // by list row: FW_MIDI_OPEN_*
+int midi_ui_connect_name(MidiUi* m, const char* name); // FW_MIDI_OPEN_*
 void midi_ui_disconnect(MidiUi* m);
+// The device button's text, from the real state ("no MIDI input", "AKM320",
+// "AKM320: in use elsewhere", "AKM320: not plugged in").
+void midi_ui_label(const MidiUi* m, char* buf, int len);
 
 // Per frame, before drawing: drain the monitor, save a changed device.
 void midi_ui_update(MidiUi* m);

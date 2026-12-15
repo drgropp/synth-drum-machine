@@ -699,6 +699,8 @@ static void draw_drag(RackUi* r, double now) {
 
 // ---------------------------------------------------------------- drawing
 
+static void draw_scrollbars(const RackUi* r);
+
 void rack_ui_draw(RackUi* r) {
     FwGraph* g = &r->engine->graph;
     const RkRect area = r->view.screen;
@@ -772,6 +774,7 @@ void rack_ui_draw(RackUi* r) {
     }
     draw_cable_layer(r);
     draw_drag(r, now);
+    draw_scrollbars(r);
     EndScissorMode();
     cache_prune(r, zoom_changed);
 }
@@ -1058,19 +1061,86 @@ static void hover_info(RackUi* r) {
 
 // ---------------------------------------------------------------- input
 
-static void clamp_view(RackUi* r) {
-    const RkRect b = rk_patch_bounds(&r->engine->graph);
-    const float z = r->view.zoom;
-    const float min_x = -r->view.screen.w * 0.6f / z, min_y = -r->view.screen.h * 0.6f / z;
-    const float max_x = fmaxf(0.0f, b.x + b.w - r->view.screen.w * 0.4f / z);
-    const float max_y = fmaxf(0.0f, b.y + b.h - r->view.screen.h * 0.4f / z);
-    r->view.x = fminf(fmaxf(r->view.x, min_x), max_x);
-    r->view.y = fminf(fmaxf(r->view.y, min_y), max_y);
-}
+static void clamp_view(RackUi* r) { rk_view_clamp(&r->view, rk_patch_bounds(&r->engine->graph)); }
 
 static void zoom_by(RackUi* r, Vector2 at, float factor) {
     rk_view_zoom_at(&r->view, rk(at), r->view.zoom * factor);
     clamp_view(r);
+}
+
+void rack_ui_zoom_step(RackUi* r, int dir) {
+    const RkRect a = r->view.screen;
+    rk_view_zoom_at(&r->view, (RkVec){a.x + a.w / 2, a.y + a.h / 2}, rk_zoom_step(r->view.zoom, dir));
+    clamp_view(r);
+}
+
+// ---------------------------------------------------------------- scroll bars
+
+#define SCROLLBAR_PX 11.0f
+#define THUMB_MIN_PX 24.0f
+
+// Track of a bar (screen): horizontal along the bottom of the rack, vertical
+// down its right side; they leave the corner free.
+static Rectangle bar_track(const RackUi* r, int axis) {
+    const RkRect a = r->view.screen;
+    if (axis == 0) return (Rectangle){a.x, a.y + a.h - SCROLLBAR_PX, a.w - SCROLLBAR_PX, SCROLLBAR_PX};
+    return (Rectangle){a.x + a.w - SCROLLBAR_PX, a.y, SCROLLBAR_PX, a.h - SCROLLBAR_PX};
+}
+
+static RkScroll bar_scroll(const RackUi* r, int axis) {
+    return rk_scroll_axis(&r->view, rk_patch_bounds(&r->engine->graph), axis);
+}
+
+static Rectangle bar_thumb(const RackUi* r, int axis) {
+    const Rectangle t = bar_track(r, axis);
+    float start, len;
+    rk_scroll_thumb(bar_scroll(r, axis), axis ? t.height : t.width, THUMB_MIN_PX, &start, &len);
+    return axis ? (Rectangle){t.x, t.y + start, t.width, len} : (Rectangle){t.x + start, t.y, len, t.height};
+}
+
+static int bar_at(const RackUi* r, Vector2 p) {
+    for (int axis = 0; axis < 2; ++axis)
+        if (CheckCollisionPointRec(p, bar_track(r, axis))) return axis;
+    const RkRect a = r->view.screen; // the corner between them belongs to the bars too
+    if (CheckCollisionPointRec(p, (Rectangle){a.x + a.w - SCROLLBAR_PX, a.y + a.h - SCROLLBAR_PX, SCROLLBAR_PX, SCROLLBAR_PX}))
+        return 2;
+    return -1;
+}
+
+// A press on a bar: grab the thumb, or page toward the click.
+static void bar_press(RackUi* r, int axis) {
+    const Rectangle th = bar_thumb(r, axis);
+    const float m = axis ? r->mouse.y : r->mouse.x, t0 = axis ? th.y : th.x, tl = axis ? th.height : th.width;
+    if (m >= t0 && m < t0 + tl) {
+        r->mode = RACK_SCROLL;
+        r->scroll_axis = axis;
+        r->scroll_grab = m - t0;
+        return;
+    }
+    rk_view_set_axis(&r->view, axis, rk_scroll_page(bar_scroll(r, axis), m < t0 ? -1 : 1));
+    clamp_view(r);
+}
+
+static void bar_drag(RackUi* r) {
+    const int axis = r->scroll_axis;
+    const Rectangle t = bar_track(r, axis);
+    const float start = (axis ? r->mouse.y - t.y : r->mouse.x - t.x) - r->scroll_grab;
+    rk_view_set_axis(&r->view, axis, rk_scroll_from_thumb(bar_scroll(r, axis), axis ? t.height : t.width, THUMB_MIN_PX, start));
+    clamp_view(r);
+}
+
+static void draw_scrollbars(const RackUi* r) {
+    const RkRect a = r->view.screen;
+    DrawRectangle((int)(a.x + a.w - SCROLLBAR_PX), (int)(a.y + a.h - SCROLLBAR_PX), (int)SCROLLBAR_PX, (int)SCROLLBAR_PX,
+                  (Color){22, 25, 23, 255});
+    for (int axis = 0; axis < 2; ++axis) {
+        const Rectangle t = bar_track(r, axis), th = bar_thumb(r, axis);
+        DrawRectangleRec(t, (Color){22, 25, 23, 230});
+        const bool active = r->mode == RACK_SCROLL && r->scroll_axis == axis;
+        const bool hot = active || r->scroll_hover == axis;
+        const Rectangle in = {th.x + 2, th.y + 2, th.width - 4, th.height - 4};
+        DrawRectangleRounded(in, 1.0f, 6, active ? (Color){150, 160, 140, 255} : hot ? (Color){110, 118, 106, 255} : (Color){72, 78, 70, 255});
+    }
 }
 
 static void pad_down(RackUi* r, const FwNode* n) {
@@ -1109,7 +1179,9 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
     const Rectangle area = {r->view.screen.x, r->view.screen.y, r->view.screen.w, r->view.screen.h};
     const bool in_rack = CheckCollisionPointRec(r->mouse, area);
     const double now = GetTime();
-    r->hover = in_rack ? rk_hit(g, &r->view, rk(r->mouse)) : (RkHit){RK_HIT_NONE, 0, -1, 0, 0, 0, 0, 0};
+    const int bar = in_rack && r->mode == RACK_IDLE ? bar_at(r, r->mouse) : -1;
+    r->scroll_hover = bar;
+    r->hover = in_rack && bar < 0 ? rk_hit(g, &r->view, rk(r->mouse)) : (RkHit){RK_HIT_NONE, 0, -1, 0, 0, 0, 0, 0};
     r->hover_cable = in_rack && r->mode == RACK_IDLE && r->hover.kind == RK_HIT_NONE ? find_hover_cable(r) : -1;
     if (r->selected && !fw_graph_node(g, r->selected)) r->selected = 0;
     if (r->wheel_id && now - r->wheel_time > WHEEL_GROUP_S) end_wheel_group(r);
@@ -1159,6 +1231,10 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
         rk_view_pan(&r->view, r->mouse.x - r->last_mouse.x, r->mouse.y - r->last_mouse.y);
         clamp_view(r);
         if (!left_down && !mid_down) r->mode = RACK_IDLE;
+        return;
+    case RACK_SCROLL:
+        bar_drag(r);
+        if (!left_down) r->mode = RACK_IDLE;
         return;
     case RACK_MOVE: {
         const RkVec w = rk_to_world(&r->view, rk(r->mouse));
@@ -1233,13 +1309,25 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
         if (ctrl && IsKeyPressed(KEY_D) && r->selected) duplicate_module(r, r->selected);
         if ((IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE)) && r->selected) delete_module(r, r->selected);
         if (ctrl && IsKeyPressed(KEY_ZERO)) rack_ui_fit(r);
-        const Vector2 centre = {area.x + area.width / 2, area.y + area.height / 2};
-        if (ctrl && (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD))) zoom_by(r, centre, ZOOM_STEP);
-        if (ctrl && (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT))) zoom_by(r, centre, 1.0f / ZOOM_STEP);
+        if (ctrl && (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD))) rack_ui_zoom_step(r, +1);
+        if (ctrl && (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT))) rack_ui_zoom_step(r, -1);
         if (IsKeyPressed(KEY_ESCAPE)) r->selected = 0;
     }
     if (blocked || !in_rack) {
         hover_info(r);
+        return;
+    }
+    if (bar >= 0) { // the scroll bars
+        r->hover_text[0] = '\0';
+        const bool press = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+        if (press && bar < 2) bar_press(r, bar);
+        const float w = GetMouseWheelMove();
+        if (w != 0.0f && !ctrl_down()) {
+            rk_view_pan(&r->view, bar == 0 ? w * 80.0f : 0, bar == 0 ? 0 : w * 80.0f);
+            clamp_view(r);
+        } else if (w != 0.0f) {
+            zoom_by(r, r->mouse, powf(ZOOM_STEP, w));
+        }
         return;
     }
 

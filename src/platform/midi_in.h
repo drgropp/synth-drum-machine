@@ -17,6 +17,7 @@
 // sysex) streamed as raw bytes through the same parser, so the MIDI path
 // can be tested without any MIDI hardware.
 
+#include "io/midi_conn.h" // FW_MIDI_OPEN_* results
 #include "midi/midi.h"
 
 typedef enum { FW_MIDI_DIR_IN, FW_MIDI_DIR_OUT } FwMidiDir;
@@ -30,8 +31,14 @@ int fw_midi_port_count(FwMidiDir dir);
 // Port name into buf. Returns 0, or -1 for a bad index.
 int fw_midi_port_name(FwMidiDir dir, int index, char* buf, int len);
 
-// Open input port `index` (closing any open one). Returns 0 on success.
+// Open input port `index` (closing any open one). Returns FW_MIDI_OPEN_OK,
+// or why not: FW_MIDI_OPEN_NO_PORT, FW_MIDI_OPEN_BUSY (another program has
+// it - WinMM inputs are exclusive - or its driver is stuck: replugging
+// clears that), FW_MIDI_OPEN_FAILED. fw_midi_in_error() is the raw code.
 int fw_midi_in_open(int index, FwMidiInFn fn, void* user);
+int fw_midi_in_error(void);
+// 1 once the open device reported that it went away (unplugged).
+int fw_midi_in_lost(void);
 void fw_midi_in_close(void);
 int fw_midi_in_is_open(void);
 const char* fw_midi_in_name(void);  // "" when closed

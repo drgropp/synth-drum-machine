@@ -665,3 +665,130 @@ void test_rack_pad_note(void) {
     CHECK(!rk_pad_note(g, 11, &ch, &note));
     CHECK(!rk_pad_note(g, 999, &ch, &note));
 }
+
+// ---------------------------------------------------------------- zoom buttons, scroll bars
+
+static int nearf(float a, float b, float eps) { return fabsf(a - b) <= eps; }
+
+void test_rack_zoom_step(void) {
+    // Steps of 10%, landing exactly on 100% from either side.
+    CHECK(nearf(rk_zoom_step(1.0f, +1), 1.1f, 1e-5f) && nearf(rk_zoom_step(1.0f, -1), 1.0f / 1.1f, 1e-5f));
+    CHECK(rk_zoom_step(0.95f, +1) == 1.0f && rk_zoom_step(1.05f, -1) == 1.0f);
+    float z = 0.3f;
+    int hit100 = 0, steps = 0;
+    while (z < RK_ZOOM_MAX && steps < 100) {
+        z = rk_zoom_step(z, +1);
+        hit100 += z == 1.0f;
+        ++steps;
+    }
+    CHECK(hit100 == 1 && z == RK_ZOOM_MAX && steps < 30);
+    hit100 = 0;
+    while (z > RK_ZOOM_MIN && steps < 200) {
+        z = rk_zoom_step(z, -1);
+        hit100 += z == 1.0f;
+        ++steps;
+    }
+    CHECK(hit100 == 1 && z == RK_ZOOM_MIN);
+    CHECK(rk_zoom_step(RK_ZOOM_MAX, +1) == RK_ZOOM_MAX && rk_zoom_step(RK_ZOOM_MIN, -1) == RK_ZOOM_MIN);
+    // Zooming about the centre keeps the centre's world point still.
+    RkView v;
+    rk_view_init(&v, (RkRect){0, 62, 1560, 620});
+    v.x = 100, v.y = 50;
+    const RkVec c = {780, 62 + 310};
+    const RkVec before = rk_to_world(&v, c);
+    rk_view_zoom_at(&v, c, rk_zoom_step(v.zoom, +1));
+    const RkVec after = rk_to_world(&v, c);
+    CHECK(nearf(before.x, after.x, 1e-3f) && nearf(before.y, after.y, 1e-3f));
+}
+
+void test_rack_scroll_bars(void) {
+    RkView v;
+    rk_view_init(&v, (RkRect){0, 62, 1000, 500});
+    v.zoom = 1.0f;
+    const float track = 989.0f, min_len = 24.0f;
+    float start, len;
+
+    // A patch wider than the screen: the thumb is the visible fraction.
+    RkRect b = {0, 0, 3000, 380};
+    v.x = 0;
+    RkScroll s = rk_scroll_axis(&v, b, 0);
+    CHECK(nearf(s.page, 1000.0f, 1e-3f) && s.lo <= 0.0f && s.hi >= 2000.0f);
+    rk_scroll_thumb(s, track, min_len, &start, &len);
+    const float extent = (s.hi - s.lo) + s.page;
+    CHECK(nearf(len, track * 1000.0f / extent, 0.01f) && len < track * 0.4f);
+    CHECK(nearf(start, (0.0f - s.lo) / (s.hi - s.lo) * (track - len), 0.01f));
+    // At the far end the thumb touches the end of the track.
+    v.x = s.hi;
+    s = rk_scroll_axis(&v, b, 0);
+    rk_scroll_thumb(s, track, min_len, &start, &len);
+    CHECK(nearf(start + len, track, 0.01f));
+
+    // Dragging the thumb is the inverse of placing it (round trip), and clamps.
+    v.x = 700.0f;
+    s = rk_scroll_axis(&v, b, 0);
+    rk_scroll_thumb(s, track, min_len, &start, &len);
+    CHECK(nearf(rk_scroll_from_thumb(s, track, min_len, start), 700.0f, 0.05f));
+    CHECK(nearf(rk_scroll_from_thumb(s, track, min_len, start + 50.0f) - 700.0f,
+                50.0f / (track - len) * (s.hi - s.lo), 0.05f)); // linear
+    CHECK(rk_scroll_from_thumb(s, track, min_len, -500.0f) == s.lo);
+    CHECK(rk_scroll_from_thumb(s, track, min_len, 5000.0f) == s.hi);
+
+    // Clicking the track pages by 90% of a screen, and stops at the ends.
+    CHECK(nearf(rk_scroll_page(s, +1), 700.0f + 900.0f, 0.01f));
+    CHECK(nearf(rk_scroll_page(s, -1), fmaxf(s.lo, 700.0f - 900.0f), 0.01f));
+    v.x = s.hi - 10;
+    s = rk_scroll_axis(&v, b, 0);
+    CHECK(rk_scroll_page(s, +1) == s.hi);
+    // Every position the bar can set survives the view clamp (no thumb jump).
+    for (int i = 0; i <= 20; ++i) {
+        RkView w = v;
+        s = rk_scroll_axis(&w, b, 0);
+        const float pos = s.lo + (s.hi - s.lo) * (float)i / 20.0f;
+        rk_view_set_axis(&w, 0, pos);
+        rk_view_clamp(&w, b);
+        CHECK(nearf(w.x, pos, 1e-3f));
+    }
+
+    // Zooming in shrinks the thumb; zooming out until it all fits fills the track.
+    v.x = 0;
+    s = rk_scroll_axis(&v, b, 0);
+    rk_scroll_thumb(s, track, min_len, &start, &len);
+    const float len_1x = len;
+    v.zoom = 2.0f;
+    s = rk_scroll_axis(&v, b, 0);
+    rk_scroll_thumb(s, track, min_len, &start, &len);
+    CHECK(len < len_1x * 0.6f && nearf(s.page, 500.0f, 1e-3f));
+    rk_view_fit(&v, b, 1.0f);
+    s = rk_scroll_axis(&v, b, 0);
+    rk_scroll_thumb(s, track, min_len, &start, &len);
+    CHECK(nearf(len, track, 0.5f) && nearf(start, 0.0f, 0.5f));
+    // ... and a big patch at minimum zoom never makes the thumb vanish.
+    v.zoom = 3.0f;
+    s = rk_scroll_axis(&v, (RkRect){0, 0, 200000, 380}, 0);
+    rk_scroll_thumb(s, track, min_len, &start, &len);
+    CHECK(len == min_len);
+
+    // Moving a module past the edge grows the range (the thumb shrinks); the
+    // view's own position is always inside the range, even off the patch.
+    v.zoom = 1.0f;
+    v.x = 0;
+    s = rk_scroll_axis(&v, b, 0);
+    const float hi_before = s.hi;
+    b.w = 4500;
+    s = rk_scroll_axis(&v, b, 0);
+    CHECK(nearf(s.hi - hi_before, 1500.0f, 0.01f));
+    v.x = -400;
+    s = rk_scroll_axis(&v, b, 0);
+    CHECK(s.lo == -400.0f && s.pos == -400.0f);
+    rk_scroll_thumb(s, track, min_len, &start, &len);
+    CHECK(start == 0.0f);
+
+    // The vertical axis uses the screen height and the patch rows.
+    v.x = 0, v.y = 0, v.zoom = 1.0f;
+    const RkRect tall = {0, 0, 900, 380 * 4};
+    s = rk_scroll_axis(&v, tall, 1);
+    CHECK(nearf(s.page, 500.0f, 1e-3f) && s.hi >= 1520.0f - 500.0f);
+    rk_view_set_axis(&v, 1, rk_scroll_page(s, +1));
+    CHECK(nearf(v.y, 450.0f, 0.01f) && v.x == 0.0f);
+    printf("    zoom steps land on 100%%; thumbs: visible fraction, round-trip drag, 90%% paging, clamp-safe\n");
+}

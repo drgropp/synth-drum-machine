@@ -43,6 +43,70 @@ void rk_view_fit(RkView* v, RkRect w, float max_zoom) {
     v->y = w.y - margin / v->zoom;
 }
 
+float rk_zoom_step(float zoom, int dir) {
+    float z = dir > 0 ? zoom * RK_ZOOM_STEP : dir < 0 ? zoom / RK_ZOOM_STEP : zoom;
+    // Passing 100% (or arriving within a hair of it) lands on it exactly.
+    if ((zoom < 1.0f - 1e-4f && z > 1.0f) || (zoom > 1.0f + 1e-4f && z < 1.0f) || fabsf(z - 1.0f) < 0.01f) z = 1.0f;
+    return clampf(z, RK_ZOOM_MIN, RK_ZOOM_MAX);
+}
+
+void rk_view_clamp(RkView* v, RkRect b) {
+    const float z = v->zoom;
+    const float min_x = -v->screen.w * 0.6f / z, min_y = -v->screen.h * 0.6f / z;
+    const float max_x = fmaxf(0.0f, b.x + b.w - v->screen.w * 0.4f / z);
+    const float max_y = fmaxf(0.0f, b.y + b.h - v->screen.h * 0.4f / z);
+    v->x = fminf(fmaxf(v->x, min_x), max_x);
+    v->y = fminf(fmaxf(v->y, min_y), max_y);
+}
+
+#define SCROLL_MARGIN_PX 12.0f // screen px of empty rack around the patch (= rk_view_fit's margin)
+
+RkScroll rk_scroll_axis(const RkView* v, RkRect b, int axis) {
+    RkScroll s;
+    const float screen = axis ? v->screen.h : v->screen.w;
+    const float b0 = axis ? b.y : b.x, b1 = axis ? b.y + b.h : b.x + b.w;
+    const float margin = SCROLL_MARGIN_PX / v->zoom;
+    s.page = screen / v->zoom;
+    s.pos = axis ? v->y : v->x;
+    // Positions that show part of the patch: from its start (less a margin) to
+    // where its end (plus a margin) is at the screen's far edge.
+    const float c0 = b0 - margin, c1 = b1 + margin - s.page;
+    // ... but never past what rk_view_clamp allows, so a dragged thumb stays put.
+    const float k0 = -0.6f * s.page, k1 = fmaxf(0.0f, b1 - 0.4f * s.page);
+    s.lo = fminf(clampf(c0, k0, k1), s.pos);
+    s.hi = fmaxf(clampf(fmaxf(c1, c0), k0, k1), s.pos);
+    return s;
+}
+
+void rk_scroll_thumb(RkScroll s, float track, float min_len, float* start, float* len) {
+    const float extent = (s.hi - s.lo) + s.page;
+    float l = extent > 0 ? track * s.page / extent : track;
+    if (l < min_len) l = min_len;
+    if (l > track) l = track;
+    const float range = s.hi - s.lo;
+    *len = l;
+    *start = range > 0 ? (s.pos - s.lo) / range * (track - l) : 0.0f;
+}
+
+float rk_scroll_from_thumb(RkScroll s, float track, float min_len, float start) {
+    float st, len;
+    rk_scroll_thumb(s, track, min_len, &st, &len);
+    const float room = track - len;
+    if (room <= 0) return s.pos;
+    return s.lo + clampf(start / room, 0.0f, 1.0f) * (s.hi - s.lo);
+}
+
+float rk_scroll_page(RkScroll s, int dir) {
+    return clampf(s.pos + (float)dir * s.page * 0.9f, s.lo, s.hi);
+}
+
+void rk_view_set_axis(RkView* v, int axis, float pos) {
+    if (axis)
+        v->y = pos;
+    else
+        v->x = pos;
+}
+
 int rk_rect_contains(RkRect r, RkVec p) { return p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h; }
 
 // ---------------------------------------------------------------- panels

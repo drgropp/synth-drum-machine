@@ -38,6 +38,37 @@ void rk_view_pan(RkView* v, float dx, float dy); // by screen pixels (drag direc
 // Zoom and scroll so `world` fits the screen area (zoom at most max_zoom).
 void rk_view_fit(RkView* v, RkRect world, float max_zoom);
 
+// The zoom buttons' and Ctrl +/- step: zoom * RK_ZOOM_STEP^dir, landing
+// exactly on 100% when it passes it, clamped to the zoom range.
+#define RK_ZOOM_STEP 1.1f
+float rk_zoom_step(float zoom, int dir);
+
+// Keep some of the patch on screen: the view may scroll past the patch by
+// part of a screen, not further (screen-relative, so it holds at any zoom).
+void rk_view_clamp(RkView* v, RkRect patch_bounds);
+
+// ---- scroll bars. One axis (0 = x, 1 = y) of the view, in world units:
+// the view's position `pos` can go from lo to hi; `page` is how much of the
+// world the screen shows. The whole scrollable extent is (hi - lo) + page.
+typedef struct {
+    float lo, hi, page, pos;
+} RkScroll;
+
+// The range covers the patch (plus a small margin) and wherever the view
+// is now, so the thumb is always on the track, fills it when everything
+// fits, and updates as modules move or the zoom changes.
+RkScroll rk_scroll_axis(const RkView* v, RkRect patch_bounds, int axis);
+// The thumb on a track `track` px long: start offset and length (px). The
+// length is the visible fraction of the track, at least min_len.
+void rk_scroll_thumb(RkScroll s, float track, float min_len, float* start, float* len);
+// The view position for a thumb whose start is dragged to `start` (px).
+float rk_scroll_from_thumb(RkScroll s, float track, float min_len, float start);
+// Click on the track before (dir -1) / after (+1) the thumb: one page
+// (90% of a screen, so a little stays in view), kept in range.
+float rk_scroll_page(RkScroll s, int dir);
+// Set the view's position on an axis.
+void rk_view_set_axis(RkView* v, int axis, float pos);
+
 int rk_rect_contains(RkRect r, RkVec p);
 
 // The panel of a type: its registry layout, or a generated one for a type

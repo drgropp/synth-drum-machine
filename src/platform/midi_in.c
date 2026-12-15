@@ -16,6 +16,8 @@ static struct {
     void* user;
     FwMidiParser parser; // used only on the input's own thread
     atomic_uint received;
+    atomic_int lost;
+    int error; // raw driver code of the last failed open
 } g_in;
 
 static void deliver(double t, const FwMidiMsg* m, int n) {
@@ -67,6 +69,10 @@ int fw_midi_port_name(FwMidiDir dir, int index, char* buf, int len) {
 static void CALLBACK midi_proc(HMIDIIN h, UINT msg, DWORD_PTR inst, DWORD_PTR p1, DWORD_PTR p2) {
     (void)h;
     (void)inst;
+    if (msg == MIM_CLOSE) { // the driver closed it: the device went away
+        atomic_store(&g_in.lost, 1);
+        return;
+    }
     if (msg != MIM_DATA) return;
     const double now = fw_time_now();
     // The driver's timestamp (ms since start) is closer to the real arrival
@@ -111,32 +117,45 @@ static DWORD WINAPI player_thread(LPVOID arg) {
 int fw_midi_in_open(int index, FwMidiInFn fn, void* user) {
     fw_midi_in_close();
     const int n = device_count();
-    if (index < 0 || index > n || !fn) return -1;
+    g_in.error = 0;
+    if (index < 0 || index > n || !fn) return FW_MIDI_OPEN_NO_PORT;
     g_in.fn = fn;
     g_in.user = user;
     fw_midi_parser_reset(&g_in.parser);
     atomic_store(&g_in.received, 0u);
-    if (fw_midi_port_name(FW_MIDI_DIR_IN, index, g_in.name, sizeof g_in.name) != 0) return -1;
+    atomic_store(&g_in.lost, 0);
+    if (fw_midi_port_name(FW_MIDI_DIR_IN, index, g_in.name, sizeof g_in.name) != 0) return FW_MIDI_OPEN_NO_PORT;
 
     if (index == n) { // the built-in test player
         atomic_store(&g_player_stop, 0);
         g_player = CreateThread(NULL, 0, player_thread, NULL, 0, NULL);
-        if (!g_player) return -1;
+        if (!g_player) {
+            g_in.name[0] = '\0';
+            return FW_MIDI_OPEN_FAILED;
+        }
         SetThreadPriority(g_player, THREAD_PRIORITY_ABOVE_NORMAL);
         g_in.open = 1;
         return 0;
     }
-    if (midiInOpen(&g_handle, (UINT)index, (DWORD_PTR)midi_proc, 0, CALLBACK_FUNCTION) != MMSYSERR_NOERROR) {
+    const MMRESULT r = midiInOpen(&g_handle, (UINT)index, (DWORD_PTR)midi_proc, 0, CALLBACK_FUNCTION);
+    if (r != MMSYSERR_NOERROR) {
         g_handle = NULL;
         g_in.name[0] = '\0';
-        return -1;
+        g_in.error = (int)r;
+        // ALLOCATED: another program has it. The USB class driver says NOMEM
+        // for the same thing (and when it is stuck after an unplug).
+        if (r == MMSYSERR_ALLOCATED || r == MMSYSERR_NOMEM) return FW_MIDI_OPEN_BUSY;
+        if (r == MMSYSERR_BADDEVICEID || r == MMSYSERR_NODRIVER) return FW_MIDI_OPEN_NO_PORT;
+        return FW_MIDI_OPEN_FAILED;
     }
     g_start_time = fw_time_now();
-    if (midiInStart(g_handle) != MMSYSERR_NOERROR) {
+    const MMRESULT s = midiInStart(g_handle);
+    if (s != MMSYSERR_NOERROR) {
         midiInClose(g_handle);
         g_handle = NULL;
         g_in.name[0] = '\0';
-        return -1;
+        g_in.error = (int)s;
+        return FW_MIDI_OPEN_FAILED;
     }
     g_in.open = 1;
     return 0;
@@ -178,11 +197,13 @@ int fw_midi_in_open(int index, FwMidiInFn fn, void* user) {
     (void)fn;
     (void)user;
     (void)deliver_bytes;
-    return -1;
+    return FW_MIDI_OPEN_NO_PORT;
 }
 void fw_midi_in_close(void) {}
 #endif
 
 int fw_midi_in_is_open(void) { return g_in.open; }
+int fw_midi_in_error(void) { return g_in.error; }
+int fw_midi_in_lost(void) { return atomic_load(&g_in.lost); }
 const char* fw_midi_in_name(void) { return g_in.name; }
 unsigned fw_midi_in_received(void) { return atomic_load_explicit(&g_in.received, memory_order_relaxed); }

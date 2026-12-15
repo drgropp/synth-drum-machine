@@ -42,62 +42,103 @@ int midi_ui_kick_channel(const MidiUi* m) {
 }
 int midi_ui_kick_note(const MidiUi* m) { return param_int(m, "MIDI-TRIG", "NOTE", 36); }
 
-void midi_ui_rescan(MidiUi* m) {
-    m->n_ports = fw_midi_port_count(FW_MIDI_DIR_IN);
-    if (m->n_ports > MIDI_UI_MAX_PORTS) m->n_ports = MIDI_UI_MAX_PORTS;
-    for (int i = 0; i < m->n_ports; ++i)
-        if (fw_midi_port_name(FW_MIDI_DIR_IN, i, m->ports[i], sizeof m->ports[i]) != 0)
-            snprintf(m->ports[i], sizeof m->ports[i], "(port %d)", i);
-    if (m->selected >= m->n_ports) m->selected = m->n_ports - 1;
+// The real ports, for io/midi_conn.
+static int api_count(void* ctx) {
+    (void)ctx;
+    return fw_midi_port_count(FW_MIDI_DIR_IN);
+}
+static int api_name(void* ctx, int i, char* buf, int len) {
+    (void)ctx;
+    return fw_midi_port_name(FW_MIDI_DIR_IN, i, buf, len);
+}
+static int api_open(void* ctx, int i) { return fw_midi_in_open(i, on_midi, ctx); }
+static void api_close(void* ctx) {
+    (void)ctx;
+    fw_midi_in_close();
+}
+static int api_lost(void* ctx) {
+    (void)ctx;
+    return fw_midi_in_lost();
+}
+
+static void clamp_selected(MidiUi* m) {
+    if (m->selected >= m->conn.n_ports) m->selected = m->conn.n_ports - 1;
     if (m->selected < 0) m->selected = 0;
+}
+
+void midi_ui_rescan(MidiUi* m) {
+    fw_midi_conn_rescan(&m->conn);
+    clamp_selected(m);
     m->scroll = 0;
 }
 
-int midi_ui_connect(MidiUi* m, int port) {
-    if (port < 0 || port >= m->n_ports) return -1;
-    // A new device: release anything the old one held.
+static void notes_off(MidiUi* m) {
     fw_engine_send(m->engine, FW_MIDI_SRC_UI, fw_midi_cc(midi_ui_synth_channel(m), 123, 0));
-    if (fw_midi_in_open(port, on_midi, m->engine) != 0) return -1;
-    snprintf(m->device, sizeof m->device, "%s", m->ports[port]);
-    m->selected = port;
+}
+
+static void push_line(MidiUi* m, const char* text);
+
+int midi_ui_connect_name(MidiUi* m, const char* name) {
+    notes_off(m); // a new device: release anything the old one held
+    const int r = fw_midi_conn_connect(&m->conn, name);
+    const int i = fw_midi_conn_find(&m->conn, name);
+    if (i >= 0) m->selected = i;
+    clamp_selected(m);
     m->last_received = 0;
-    m->dirty = true;
-    return 0;
+    if (r == FW_MIDI_OPEN_BUSY)
+        push_line(m, "in use by another program: retrying");
+    else if (r == FW_MIDI_OPEN_FAILED)
+        push_line(m, TextFormat("driver error %d: retrying", fw_midi_in_error()));
+    else if (r == FW_MIDI_OPEN_NO_PORT)
+        push_line(m, "not plugged in: waiting for it");
+    return r;
+}
+
+int midi_ui_connect(MidiUi* m, int port) {
+    if (port < 0 || port >= m->conn.n_ports) return FW_MIDI_OPEN_NO_PORT;
+    char name[FW_MIDI_CONN_NAME];
+    snprintf(name, sizeof name, "%s", m->conn.ports[port]);
+    return midi_ui_connect_name(m, name);
 }
 
 void midi_ui_disconnect(MidiUi* m) {
-    fw_midi_in_close();
-    fw_engine_send(m->engine, FW_MIDI_SRC_UI, fw_midi_cc(midi_ui_synth_channel(m), 123, 0));
-    m->device[0] = '\0';
-    m->dirty = true;
+    fw_midi_conn_disconnect(&m->conn);
+    notes_off(m);
 }
+
+void midi_ui_label(const MidiUi* m, char* buf, int len) { fw_midi_conn_label(&m->conn, buf, len); }
 
 static void save(MidiUi* m) {
-    m->dirty = false;
-    if (m->persist) fw_midi_settings_save(m->path, m->device);
+    m->saved_changes = m->conn.changes;
+    if (m->persist) fw_midi_settings_save(m->path, m->conn.want);
 }
 
-void midi_ui_init(MidiUi* m, FwEngine* e, bool persist, const char* app_dir) {
+void midi_ui_init(MidiUi* m, FwEngine* e, bool persist, const char* config_dir, const char* const* legacy_dirs) {
     memset(m, 0, sizeof *m);
     m->engine = e;
     m->persist = persist;
-    snprintf(m->path, sizeof m->path, "%s%s", app_dir ? app_dir : "", FW_MIDI_SETTINGS_FILE);
-    if (persist) fw_midi_settings_load(m->path, m->device, sizeof m->device);
-    midi_ui_rescan(m);
-    if (m->device[0]) {
-        char want[128];
-        snprintf(want, sizeof want, "%s", m->device);
-        int found = -1;
-        for (int i = 0; i < m->n_ports && found < 0; ++i)
-            if (strcmp(m->ports[i], want) == 0) found = i;
-        if (found < 0 || midi_ui_connect(m, found) != 0) snprintf(m->device, sizeof m->device, "%s", want);
-        m->dirty = false; // keep remembering it even if it isn't plugged in now
+    snprintf(m->path, sizeof m->path, "%s%s", config_dir ? config_dir : "", FW_MIDI_SETTINGS_FILE);
+    char device[FW_MIDI_CONN_NAME] = "";
+    if (persist && fw_midi_settings_load(m->path, device, sizeof device) != 0) {
+        // First run with the per-user file: take the device an older copy remembered.
+        for (int i = 0; legacy_dirs && legacy_dirs[i] && !device[0]; ++i) {
+            char old[600];
+            snprintf(old, sizeof old, "%s%s", legacy_dirs[i], FW_MIDI_SETTINGS_FILE);
+            if (fw_midi_settings_load(old, device, sizeof device) == 0 && strcmp(device, FW_MIDI_TEST_PLAYER_NAME) == 0)
+                device[0] = '\0'; // a test run, not a keyboard: keep looking
+        }
+        if (device[0]) m->saved_changes = (unsigned)-1; // write it to the new place
     }
+    const FwMidiPortApi api = {e, api_count, api_name, api_open, api_close, api_lost};
+    fw_midi_conn_init(&m->conn, api, device); // remembered even if it isn't plugged in now
+    const int i = fw_midi_conn_find(&m->conn, device);
+    m->selected = i >= 0 ? i : 0;
+    clamp_selected(m);
 }
 
 void midi_ui_shutdown(MidiUi* m) {
-    if (m->dirty) save(m);
-    fw_midi_in_close();
+    if (m->conn.changes != m->saved_changes) save(m);
+    fw_midi_conn_shutdown(&m->conn);
 }
 
 static void push_line(MidiUi* m, const char* text) {
@@ -123,7 +164,19 @@ void midi_ui_update(MidiUi* m) {
     }
     if (!fw_learn_armed(&m->engine->router.learn, NULL)) m->learn_title[0] = '\0';
     if (IsKeyPressed(KEY_ESCAPE)) fw_learn_cancel(&m->engine->router.learn);
-    if (m->dirty) save(m);
+    // Keep the wanted device connected; notice it going away.
+    const bool was_open = fw_midi_conn_is_open(&m->conn);
+    if (fw_midi_conn_poll(&m->conn, GetTime())) {
+        clamp_selected(m);
+        if (fw_midi_conn_is_open(&m->conn) && !was_open) {
+            m->last_received = 0;
+            push_line(m, TextFormat("connected: %.40s", m->conn.open));
+        } else if (was_open && !fw_midi_conn_is_open(&m->conn)) {
+            notes_off(m);
+            push_line(m, "device unplugged: waiting for it");
+        }
+    }
+    if (m->conn.changes != m->saved_changes) save(m);
 }
 
 // ---------------------------------------------------------------- device picker
@@ -139,18 +192,18 @@ static Rectangle drop_rect(const MidiUi* m) {
 
 void midi_ui_picker_button(MidiUi* m, Rectangle r) {
     m->picker_anchor = r;
-    const bool open = fw_midi_in_is_open();
+    const bool open = fw_midi_conn_is_open(&m->conn);
     const bool lit = GetTime() < m->activity_until;
     const bool over = !ui_blocked() && CheckCollisionPointRec(GetMousePosition(), r);
+    const bool trouble = !open && m->conn.want[0];
     DrawRectangleRounded(r, 0.3f, 6, over || m->picker_open ? (Color){52, 56, 72, 255} : (Color){40, 44, 54, 255});
     DrawRectangleRoundedLinesEx(r, 0.3f, 6, 1.0f, UI_PANEL_EDGE);
-    DrawCircle((int)r.x + 11, (int)(r.y + r.height / 2), 4, lit ? k_accent : (open ? UI_FERN : (Color){70, 60, 60, 255}));
-    char name[40];
-    if (open)
-        snprintf(name, sizeof name, "%.30s", fw_midi_in_name());
-    else
-        snprintf(name, sizeof name, "%s", "no MIDI input");
-    DrawText(TextFormat("MIDI  %s", name), (int)r.x + 22, (int)(r.y + r.height / 2 - 5), 10, open ? UI_TEXT : UI_TEXT_DIM);
+    DrawCircle((int)r.x + 11, (int)(r.y + r.height / 2), 4,
+               lit ? k_accent : open ? UI_FERN : trouble ? UI_WARN : (Color){70, 60, 60, 255});
+    char name[64];
+    midi_ui_label(m, name, sizeof name);
+    DrawText(TextFormat("MIDI  %s", name), (int)r.x + 22, (int)(r.y + r.height / 2 - 5), 10,
+             open ? UI_TEXT : trouble ? UI_WARN : UI_TEXT_DIM);
     DrawTriangle((Vector2){r.x + r.width - 16, r.y + r.height / 2 - 3}, (Vector2){r.x + r.width - 8, r.y + r.height / 2 - 3},
                  (Vector2){r.x + r.width - 12, r.y + r.height / 2 + 2}, UI_TEXT_DIM);
     if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -187,10 +240,13 @@ void midi_ui_picker_draw(MidiUi* m) {
     DrawRectangleRec((Rectangle){r.x + 4, r.y + 4, r.width, r.height}, Fade(BLACK, 0.45f));
     DrawRectangleRec(r, (Color){36, 40, 38, 255});
     DrawRectangleLinesEx(r, 1.0f, UI_PANEL_EDGE);
-    const bool open = fw_midi_in_is_open();
+    const bool open = fw_midi_conn_is_open(&m->conn);
     const bool lit = GetTime() < m->activity_until;
+    const int n_ports = m->conn.n_ports;
     DrawText("MIDI INPUT", (int)r.x + 12, (int)r.y + 10, 10, UI_TEXT);
-    const char* tag = open ? TextFormat("%u msgs", m->last_received) : "not connected";
+    char state[64];
+    midi_ui_label(m, state, sizeof state);
+    const char* tag = open ? TextFormat("%u msgs", m->last_received) : state;
     DrawText(tag, (int)(r.x + r.width - 12 - MeasureText(tag, 10)), (int)r.y + 10, 10, UI_TEXT_DIM);
 
     // --- ports
@@ -201,38 +257,45 @@ void midi_ui_picker_draw(MidiUi* m) {
     const bool over_list = CheckCollisionPointRec(mouse, list);
     if (over_list) {
         const float w = GetMouseWheelMove();
-        if (w < 0 && m->scroll + VISIBLE_PORTS < m->n_ports) ++m->scroll;
+        if (w < 0 && m->scroll + VISIBLE_PORTS < n_ports) ++m->scroll;
         if (w > 0 && m->scroll > 0) --m->scroll;
     }
     for (int row = 0; row < VISIBLE_PORTS; ++row) {
         const int i = m->scroll + row;
-        if (i >= m->n_ports) break;
+        if (i >= n_ports) break;
         const Rectangle rr = {lx, ly + row * ROW_H, lw, ROW_H};
-        const bool connected = open && strcmp(fw_midi_in_name(), m->ports[i]) == 0;
-        if (i == m->selected) DrawRectangleRec(rr, (Color){48, 52, 70, 255});
-        if (over_list && CheckCollisionPointRec(mouse, rr) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-            if (m->selected == i && !connected) midi_ui_connect(m, i); // second click connects
+        const bool connected = open && strcmp(m->conn.open, m->conn.ports[i]) == 0;
+        const bool wanted = !open && strcmp(m->conn.want, m->conn.ports[i]) == 0;
+        const bool hover = over_list && CheckCollisionPointRec(mouse, rr);
+        if (i == m->selected || hover) DrawRectangleRec(rr, hover ? (Color){56, 60, 82, 255} : (Color){48, 52, 70, 255});
+        if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             m->selected = i;
+            if (!connected) midi_ui_connect(m, i); // one click connects
         }
         if (connected) DrawCircle((int)lx + 7, (int)(rr.y + ROW_H / 2), 3, lit ? k_accent : UI_FERN);
-        DrawText(TextFormat("%.60s", m->ports[i]), (int)lx + 15, (int)rr.y + 4, 10, connected ? UI_TEXT : UI_TEXT_DIM);
+        if (wanted) DrawCircle((int)lx + 7, (int)(rr.y + ROW_H / 2), 3, UI_WARN);
+        DrawText(TextFormat("%.60s", m->conn.ports[i]), (int)lx + 15, (int)rr.y + 4, 10, connected ? UI_TEXT : UI_TEXT_DIM);
     }
-    if (m->n_ports == 0) DrawText("no MIDI inputs", (int)lx + 8, (int)ly + 4, 10, UI_TEXT_DIM);
+    if (n_ports == 0) DrawText("no MIDI inputs", (int)lx + 8, (int)ly + 4, 10, UI_TEXT_DIM);
 
     const float by = ly + VISIBLE_PORTS * ROW_H + 8;
     if (ui_button_small((Rectangle){lx, by, 96, 22}, "RESCAN", (Color){44, 48, 46, 255}, UI_TEXT)) midi_ui_rescan(m);
-    const bool sel_connected =
-        open && m->selected < m->n_ports && strcmp(fw_midi_in_name(), m->ports[m->selected]) == 0;
-    if (ui_button_small((Rectangle){lx + 104, by, 96, 22}, sel_connected ? "DISCONNECT" : "CONNECT",
-                        sel_connected ? (Color){70, 44, 42, 255} : (Color){48, 52, 76, 255}, UI_TEXT)) {
-        if (sel_connected)
+    const bool sel_connected = open && m->selected < n_ports && strcmp(m->conn.open, m->conn.ports[m->selected]) == 0;
+    const bool sel_wanted = !open && m->conn.want[0] && m->selected < n_ports && strcmp(m->conn.want, m->conn.ports[m->selected]) == 0;
+    const bool stop = sel_connected || sel_wanted; // disconnecting also stops the retries
+    if (ui_button_small((Rectangle){lx + 104, by, 96, 22}, stop ? "DISCONNECT" : "CONNECT",
+                        stop ? (Color){70, 44, 42, 255} : (Color){48, 52, 76, 255}, UI_TEXT)) {
+        if (stop)
             midi_ui_disconnect(m);
-        else if (midi_ui_connect(m, m->selected) != 0)
-            push_line(m, "could not open that port");
+        else
+            midi_ui_connect(m, m->selected);
     }
-    const char* info = open ? TextFormat("in: %.40s", fw_midi_in_name())
-                            : (m->device[0] ? TextFormat("waiting for: %.30s", m->device)
-                                            : "no keyboard? connect the built-in test player");
+    const char* info = open ? TextFormat("in: %.40s", m->conn.open)
+                       : m->conn.state == FW_MIDI_CONN_BUSY
+                           ? "busy: close other MIDI programs (or replug it)"
+                       : m->conn.state == FW_MIDI_CONN_FAILED ? TextFormat("driver error %d: retrying", fw_midi_in_error())
+                       : m->conn.want[0] ? TextFormat("waiting for: %.30s", m->conn.want)
+                                         : "no keyboard? connect the built-in test player";
     DrawText(info, (int)lx + 210, (int)by + 6, 10, UI_TEXT_DIM);
 
     // --- clock and monitor

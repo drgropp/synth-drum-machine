@@ -58,6 +58,7 @@ int g_failures = 0;
     X(test_midi_learn_settings)           \
     X(test_engine_event_placement)        \
     X(test_midi_full_patch)               \
+    X(test_midi_conn_fake_device)         \
     X(test_wav_writer)                    \
     X(test_recorder)                      \
     X(test_patch_integration)            \
@@ -78,6 +79,8 @@ int g_failures = 0;
     X(test_graph_cpu)                 \
     X(test_panel_layouts)             \
     X(test_rack_hit_zoom)             \
+    X(test_rack_zoom_step)            \
+    X(test_rack_scroll_bars)          \
     X(test_rack_layout_no_overlap)    \
     X(test_rack_cable_drag)           \
     X(test_rack_undo_sequences)       \

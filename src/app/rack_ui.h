@@ -24,7 +24,7 @@
 #include "rack/steps.h"
 #include "rack/view.h"
 
-typedef enum { RACK_IDLE, RACK_PAN, RACK_MOVE, RACK_KNOB, RACK_CABLE, RACK_PAD, RACK_GRID } RackMode;
+typedef enum { RACK_IDLE, RACK_PAN, RACK_MOVE, RACK_KNOB, RACK_CABLE, RACK_PAD, RACK_GRID, RACK_SCROLL } RackMode;
 
 typedef struct {
     int id;
@@ -62,6 +62,9 @@ typedef struct {
     int hover_cable;    // index into graph cables, -1 = none
     int selected;       // module id, 0 = none
     RkVec grab;         // MOVE: grab point relative to the module's corner (world)
+    int scroll_axis;    // SCROLL: 0 = horizontal bar, 1 = vertical
+    float scroll_grab;  // SCROLL: mouse offset into the thumb (px)
+    int scroll_hover;   // bar under the mouse: -1 none, 0 / 1
     int knob_id, knob_param;
     int wheel_id, wheel_param; // wheel changes grouped into one undo step
     double wheel_time;
@@ -116,6 +119,9 @@ void rack_ui_free(RackUi* r);
 void rack_ui_patch_loaded(RackUi* r, int patch_version);
 void rack_ui_set_area(RackUi* r, Rectangle area);
 void rack_ui_fit(RackUi* r);
+// One zoom step in (+1) or out (-1) about the rack's centre (the top bar's
+// buttons, Ctrl +/-), landing on 100% on the way.
+void rack_ui_zoom_step(RackUi* r, int dir);
 
 // Per frame: mouse and keys (blocked: another popup owns the mouse; typing:
 // a text field owns the keys).

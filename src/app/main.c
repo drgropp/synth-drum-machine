@@ -25,6 +25,7 @@
 #include "platform/audio_out.h"
 #include "platform/clock.h"
 #include "platform/midi_in.h"
+#include "platform/paths.h"
 #include "rack/layout.h"
 #include "raylib.h"
 
@@ -499,6 +500,14 @@ static void draw_top_bar(App* a) {
         a->rack.cable_opacity = fminf(1.0f, a->rack.cable_opacity + 0.1f);
     x += 140;
 
+    // Zoom: - 100% + FIT (the same as Ctrl -, Ctrl +, Ctrl 0; Ctrl+wheel zooms at the mouse).
+    if (ui_button_small((Rectangle){x, by, 22, bh}, "-", fill, UI_TEXT)) rack_ui_zoom_step(&a->rack, -1);
+    const char* zoom = TextFormat("ZOOM %3.0f%%", a->rack.view.zoom * 100.0f);
+    DrawText(zoom, (int)x + 28, 17, 10, UI_TEXT_DIM);
+    if (ui_button_small((Rectangle){x + 100, by, 22, bh}, "+", fill, UI_TEXT)) rack_ui_zoom_step(&a->rack, +1);
+    if (ui_button_small((Rectangle){x + 126, by, 34, bh}, "FIT", fill, UI_TEXT)) rack_ui_fit(&a->rack);
+    x += 172;
+
     // Patch name.
     const bool modified = patch_hash() != a->saved_hash;
     DrawText(TextFormat("%s%s", GetFileName(a->patch_path), modified ? "  (modified)" : ""), (int)x, 17, 10,
@@ -628,7 +637,14 @@ int main(void) {
     }
     after_load(a, version);
 
-    midi_ui_init(&a->midi, &g_engine, a->persist, GetApplicationDirectory());
+    {
+        char config[512], here[512], up[512];
+        if (fw_user_config_dir(config, sizeof config) != 0) snprintf(config, sizeof config, "%s", GetApplicationDirectory());
+        snprintf(here, sizeof here, "%s", GetApplicationDirectory());
+        snprintf(up, sizeof up, "%s../", GetApplicationDirectory());
+        const char* const legacy[] = {here, up, NULL};
+        midi_ui_init(&a->midi, &g_engine, a->persist, config, legacy);
+    }
     a->audio_ok = fw_audio_start(FW_SAMPLE_RATE, PERIOD_FRAMES, fw_engine_render, &g_engine) == 0;
 
     int frame = 0;
@@ -682,7 +698,7 @@ int main(void) {
             a->key_down[19] = frame >= 20 && frame < 140; // G4 (last-note priority)
             if (frame == 12) kick_press(a, 127);
             if (frame == 14) kick_release(a);
-            if (frame == 30) midi_ui_connect(&a->midi, a->midi.n_ports - 1); // the test player
+            if (frame == 30) midi_ui_connect_name(&a->midi, FW_MIDI_TEST_PLAYER_NAME);
             if (frame == 40 && fw_patch_save_file(&g_engine, "build/smoke-patch.fwp") == 0)
                 load_patch(a, "build/smoke-patch.fwp"); // save and reload under the running audio
             if (frame == 50) { // rack edits: add, cable, move, undo
@@ -766,11 +782,15 @@ int main(void) {
                         }
                 }
             }
-            if (frame == 146) r->step_menu_open = false;
+            if (frame == 146) {
+                r->step_menu_open = false;
+                rack_ui_zoom_step(r, +1); // the top bar's zoom + button
+                a->midi.picker_open = true; // the MIDI device picker (label, ports)
+            }
         }
         if (bench) {
             a->key_down[12] = frame >= 10;
-            if (frame == 30) midi_ui_connect(&a->midi, a->midi.n_ports - 1);
+            if (frame == 30) midi_ui_connect_name(&a->midi, FW_MIDI_TEST_PLAYER_NAME);
             if (frame == BENCH_FROM) {
                 cache_renders_before = a->rack.caches_rendered;
                 cable_renders_before = a->rack.cable_renders;
@@ -802,6 +822,7 @@ int main(void) {
             if (frame == 120) TakeScreenshot(TextFormat("%s-browser.png", shot_base));
             if (frame == 132) TakeScreenshot(TextFormat("%s-graph.png", shot_base));
             if (frame == 142) TakeScreenshot(TextFormat("%s-steps.png", shot_base));
+            if (frame == 148) TakeScreenshot(TextFormat("%s-midi.png", shot_base));
             if (frame == 150) {
                 toggle_record(a);
                 FwNode* cn = fw_graph_find_type(&g_engine.graph, "CLOCK");
@@ -809,8 +830,11 @@ int main(void) {
                 printf("smoke: audio=%s | %s | latency %.1f ms\n", a->audio_ok ? "ok" : "FAILED", fw_audio_description(),
                        fw_audio_latency_ms());
                 printf("smoke: %s\n", a->status);
+                char midi_label[64];
+                midi_ui_label(&a->midi, midi_label, sizeof midi_label);
+                printf("smoke: midi \"%s\" (open %d), zoom %.0f%%\n", midi_label, fw_midi_in_is_open(), a->rack.view.zoom * 100.0f);
                 printf("smoke: midi inputs %d, test player sent %u messages, clock %.1f bpm, kick hits %u\n",
-                       a->midi.n_ports, fw_midi_in_received(), cn ? fw_clock_ext_bpm((FwClock*)cn->m) : 0.0f,
+                       a->midi.conn.n_ports, fw_midi_in_received(), cn ? fw_clock_ext_bpm((FwClock*)cn->m) : 0.0f,
                        kn ? fw_kick_hits((FwKick*)kn->m) : 0u);
                 printf("smoke: %d modules, %d cables, layout %s, %d undo steps, audio CPU %.0f%%, allocations on the "
                        "audio thread: %ld\n",

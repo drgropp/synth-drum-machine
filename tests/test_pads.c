@@ -354,6 +354,123 @@ void test_pads_live_record(void) {
     printf("    live record: nearest step / step playing, swing-aware, accent from velocity, skip-once, undo per take\n");
 }
 
+// Render until the DRUM SEQ's own transport is `frac` into bar step `step`.
+static void render_dseq_to(FwDrumSeq* d, int64_t step, double frac) {
+    for (int i = 0; i < 20000; ++i) {
+        const FwSeqTransport* t = &d->tr;
+        if (t->bar_step == step && t->period > 0 && (double)(t->now - t->last_edge) >= frac * (double)t->period) return;
+        fw_engine_render(&g_pe, g_st, FW_BLOCK);
+    }
+}
+
+void test_pads_record_without_clock(void) {
+    // The way it gets patched in practice: PADS with no clock cable (or one
+    // from another CLOCK). RECORD still works: the hit goes where the DRUM
+    // SEQ is, and a hit that can't be placed says why.
+    static RkEdit ed;
+    tu_engine_default(&g_pe, 48000);
+    FwGraph* g = &g_pe.graph;
+    g_rp_id = fw_graph_add(g, "PADS", NULL, 0, 2, 0, 0);
+    fw_engine_pump(&g_pe);
+    tu_adopt(&g_pe);
+    g_rp = (FwPads*)fw_graph_node(g, g_rp_id)->m;
+    tu_set(&g_rp->m, "RECORD", 1);
+    FwDrumSeq* d = (FwDrumSeq*)tu_mod(&g_pe, "DRUMS");
+    tu_set(&d->m, "SWING", 0.5f);
+    const int word = rk_seq_pattern(&d->m) * FW_DSEQ_TRACKS + 1;
+    for (int pat = 0; pat < FW_SEQ_PATTERNS; ++pat) fw_data_set(&d->m, pat * FW_DSEQ_TRACKS + 1, 0u);
+    tu_set(tu_mod(&g_pe, "CLOCK"), "RUN", 1);
+    rk_edit_init(&ed, g, &g_pe.router.learn);
+
+    RkPadsRecorded rec = {0};
+    render_dseq_to(d, 4, 0.2);
+    CHECK(record_one(&ed, 1, 100, &rec) == 1 && rec.reason == RK_REC_WRITTEN && rec.step == 4);
+    render_dseq_to(d, 6, 0.8);
+    CHECK(record_one(&ed, 1, 100, &rec) == 1 && rec.step == 7);
+    CHECK(fw_data_get(&d->m, word) == (1u << 4 | 1u << 7));
+
+    // Clocked from a second CLOCK (another tempo, its own bar count): the
+    // DRUM SEQ's position still decides.
+    const int clk2 = fw_graph_add(g, "CLOCK", NULL, 30, 2, 0, 0);
+    fw_graph_connect_named(g, clk2, "16th", g_rp_id, "clock");
+    fw_engine_pump(&g_pe);
+    tu_adopt(&g_pe);
+    tu_set(fw_graph_node(g, clk2)->m, "BPM", 97);
+    tu_set(fw_graph_node(g, clk2)->m, "RUN", 1);
+    render_dseq_to(d, 9, 0.1);
+    render_dseq_to(d, 10, 0.1);
+    CHECK(record_one(&ed, 1, 100, &rec) == 1 && rec.step == 10);
+
+    // A pad with no track, and the clock stopped: nothing, with the reason.
+    CHECK(record_one(&ed, 12, 100, &rec) == 0 && rec.reason == RK_REC_NO_TRACK);
+    tu_set(tu_mod(&g_pe, "CLOCK"), "RUN", 0);
+    for (int i = 0; i < 400; ++i) fw_engine_render(&g_pe, g_st, FW_BLOCK);
+    CHECK(record_one(&ed, 1, 100, &rec) == 0 && rec.reason == RK_REC_NOT_RUNNING);
+    CHECK(strstr(rk_pads_rec_reason_text(RK_REC_NOT_RUNNING), "isn't running") != NULL);
+    rk_edit_free(&ed);
+    printf("    live record without a PADS clock (or from another CLOCK): placed by the DRUM SEQ's position; misses say why\n");
+}
+
+// One RECORD pass (switch on ... switch off) is one undo step, however many
+// frames it spans; the next pass is another; an edit in between splits one.
+static int service_hit(RkEdit* ed, RkPadsTake* t, int pad, int vel) {
+    fw_pads_press(g_rp, pad, vel);
+    fw_engine_render(&g_pe, g_st, FW_BLOCK);
+    fw_pads_release(g_rp, pad);
+    return rk_pads_service(ed, t, g_rp_id, NULL, NULL, NULL);
+}
+
+void test_pads_record_pass_undo(void) {
+    static RkEdit ed;
+    FwDrumSeq* d = record_rig(&ed); // RECORD is on: pass 1 starts at the first call
+    const int word = rk_seq_pattern(&d->m) * FW_DSEQ_TRACKS + 1;
+    RkPadsTake take = {0};
+    const int steps_before = ed.undo.n_undo;
+
+    // Pass 1: three hits in three different frames, frames without hits between.
+    render_to(2, 0.1);
+    CHECK(service_hit(&ed, &take, 1, 100) == 1);
+    render_to(5, 0.1);
+    CHECK(rk_pads_service(&ed, &take, g_rp_id, NULL, NULL, NULL) == 0); // a frame with nothing
+    CHECK(service_hit(&ed, &take, 1, 100) == 1);
+    render_to(9, 0.1);
+    CHECK(service_hit(&ed, &take, 1, 120) == 1);
+    CHECK(fw_data_get(&d->m, word) == (1u << 2 | 1u << 5 | 1u << 9 | 1u << 25));
+    CHECK(ed.undo.n_undo == steps_before + 1); // one step for the pass
+    // Disarm: hits go nowhere. Arm again: pass 2, its own step.
+    tu_set(&g_rp->m, "RECORD", 0);
+    render_to(11, 0.1);
+    CHECK(service_hit(&ed, &take, 1, 100) == 0);
+    tu_set(&g_rp->m, "RECORD", 1);
+    render_to(12, 0.1);
+    CHECK(service_hit(&ed, &take, 1, 100) == 1);
+    render_to(14, 0.1);
+    CHECK(service_hit(&ed, &take, 1, 100) == 1);
+    CHECK(ed.undo.n_undo == steps_before + 2);
+    // Ctrl+Z: pass 2 goes (both hits), pass 1 stays; again: pass 1 goes.
+    const char* what = NULL;
+    CHECK(rk_edit_undo(&ed, &what) == 0 && strcmp(what, "record pads") == 0);
+    CHECK(fw_data_get(&d->m, word) == (1u << 2 | 1u << 5 | 1u << 9 | 1u << 25));
+    CHECK(rk_edit_undo(&ed, &what) == 0 && fw_data_get(&d->m, word) == 0u);
+    CHECK(rk_edit_redo(&ed, &what) == 0 && fw_data_get(&d->m, word) == (1u << 2 | 1u << 5 | 1u << 9 | 1u << 25));
+    rk_edit_undo(&ed, &what);
+
+    // A knob turned in the middle of a pass: the hits after it are a new step
+    // (undo stays in order: hits, knob, hits).
+    tu_set(&g_rp->m, "RECORD", 0);
+    rk_pads_service(&ed, &take, g_rp_id, NULL, NULL, NULL);
+    tu_set(&g_rp->m, "RECORD", 1);
+    render_to(18, 0.1);
+    service_hit(&ed, &take, 1, 100);
+    const int n0 = ed.undo.n_undo;
+    rk_edit_param_set(&ed, g_rp_id, FW_PADS_P_KEY_VEL, 0.5f);
+    render_to(20, 0.1);
+    service_hit(&ed, &take, 1, 100);
+    CHECK(ed.undo.n_undo == n0 + 2);
+    rk_edit_free(&ed);
+    printf("    record pass: 3 hits over many frames = 1 undo step; the next pass another; redo too\n");
+}
+
 // ---------------------------------------------------------------- pad faces
 
 void test_pads_labels(void) {

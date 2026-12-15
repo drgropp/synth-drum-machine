@@ -109,6 +109,11 @@ float fw_param_advance(FwParam* p, int n) {
     return p->value;
 }
 
+int fw_param_is_switch(const FwParamDesc* d) {
+    if (!d->unit || d->curve != FW_CURVE_STEP || d->max - d->min != 1.0f) return 0;
+    return strcmp(d->unit, "on/off") == 0 || d->unit[0] == '|';
+}
+
 void fw_param_snap(FwParam* p) {
     p->pos = fw_param_get_norm(p);
     p->value = fw_param_map(p->desc, p->pos);

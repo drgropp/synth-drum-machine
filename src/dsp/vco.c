@@ -102,7 +102,7 @@ static void vco_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_vco_class = {
-    "VCO", FW_VCO_NUM_IN, FW_VCO_NUM_OUT, FW_VCO_NUM_PARAMS, k_in, k_out, k_params, vco_reset, vco_process, NULL, 0, NULL, 0, 0,
+    "VCO", FW_VCO_NUM_IN, FW_VCO_NUM_OUT, FW_VCO_NUM_PARAMS, k_in, k_out, k_params, vco_reset, vco_process, NULL, 0, NULL, 0, 0, NULL, 0, NULL,
 };
 
 void fw_vco_init(FwVco* v, const char* label, float sample_rate, unsigned seed) {

@@ -188,6 +188,12 @@ void rk_edit_data_begin(RkEdit* e, const char* what) {
     e->data_open = 1;
 }
 
+void rk_edit_data_begin_group(RkEdit* e, const char* what, uint64_t group) {
+    if (e->param_id) rk_edit_param_end(e);
+    rk_undo_begin_group(&e->undo, what, group);
+    e->data_open = 1;
+}
+
 void rk_edit_data_put(RkEdit* e, int id, int index, uint32_t value) {
     FwNode* n = fw_graph_node(e->g, id);
     if (!n || index < 0 || index >= fw_data_count(n->m)) return;

@@ -87,7 +87,17 @@ int g_failures = 0;
     X(test_pads_midi_map_and_learn)   \
     X(test_pads_note_repeat)          \
     X(test_pads_live_record)          \
+    X(test_pads_record_without_clock) \
+    X(test_pads_record_pass_undo)     \
     X(test_pads_labels)               \
+    X(test_epiano_pitch)              \
+    X(test_epiano_velocity)           \
+    X(test_epiano_sustain)            \
+    X(test_epiano_voice_stealing)     \
+    X(test_epiano_no_dc)              \
+    X(test_epiano_tremolo)            \
+    X(test_epiano_cpu)                \
+    X(test_instrument_switching)      \
     X(test_rack_layout_no_overlap)    \
     X(test_rack_cable_drag)           \
     X(test_rack_undo_sequences)       \

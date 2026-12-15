@@ -23,6 +23,7 @@ static const FwParamDesc k_params[FW_MCV_NUM_PARAMS] = {
     {"RETRIG", "on/off", 0.0f, 1.0f, 1.0f, FW_CURVE_STEP, 0.0f},
     {"BEND", "st", 0.0f, 12.0f, 2.0f, FW_CURVE_STEP, 0.0f},
     {"CHANNEL", "ch", 0.0f, 16.0f, 1.0f, FW_CURVE_STEP, 0.0f}, // 0 = omni
+    {"LISTEN", "|PLAY|OWN", 0.0f, 1.0f, 0.0f, FW_CURVE_STEP, 0.0f},
 };
 
 static void kb_reset(FwModule* m) {
@@ -144,9 +145,11 @@ int fw_midi_cv_midi(FwModule* m, const FwMidiMsg* msg) {
     return 0;
 }
 
+static void kb_release_all(FwModule* m) { fw_midi_cv_all_off((FwMidiCv*)m); }
+
 const FwModuleClass fw_midi_cv_class = {
     "MIDI-CV", FW_MCV_NUM_IN, FW_MCV_NUM_OUT, FW_MCV_NUM_PARAMS, NULL, k_out, k_params, kb_reset, kb_process,
-    fw_midi_cv_midi, 0, kb_carry, 0, 0,
+    fw_midi_cv_midi, 0, kb_carry, 0, 0, "SYNTH", FW_MCV_P_LISTEN, kb_release_all,
 };
 
 void fw_midi_cv_init(FwMidiCv* k, const char* label, float sample_rate) {

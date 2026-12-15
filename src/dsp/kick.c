@@ -197,7 +197,7 @@ static void kick_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_kick_class = {
-    "KICK", FW_KICK_NUM_IN, FW_KICK_NUM_OUT, FW_KICK_NUM_PARAMS, k_in, k_out, k_params, kick_reset, kick_process, NULL, 0, NULL, 0, 0,
+    "KICK", FW_KICK_NUM_IN, FW_KICK_NUM_OUT, FW_KICK_NUM_PARAMS, k_in, k_out, k_params, kick_reset, kick_process, NULL, 0, NULL, 0, 0, NULL, 0, NULL,
 };
 
 void fw_kick_init(FwKick* k, const char* label, float sample_rate, const FwKickModel* model, uint32_t seed) {

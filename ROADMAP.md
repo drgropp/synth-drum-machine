@@ -115,8 +115,13 @@ MIDI-played, saved in the patch).
   (or send gates and notes), velocity from where and how hard they are hit.
   Done: 4 x 4 pads (mouse, numpad, MIDI with learn), trig + accent jacks for
   pads 1-8, note repeat synced to a clock, live record into DRUM SEQ.
-- **EPIANO**: electric piano, physically modeled (no samples), with two
+- **EPIANO** ✅: electric piano, physically modeled (no samples), with two
   models: **REED** (struck reed) and **TINE** (struck tine and tone bar).
+  Done: 12 voices with click-free stealing, sustain pedal, velocity ->
+  brightness / attack noise / pickup drive, oversampled pickups, tremolo
+  (TINE: auto-pan), stereo. With it, **PLAY** in the top bar: which
+  instrument the keyboard plays (instruments register themselves; LISTEN
+  OWN for layers and splits; MIDI-learnable buttons; saved in the patch).
 - **SAMPLER**: sample player (load, pitch, loop, envelope). Needed by TAPE KEYS.
 - **TAPE KEYS**: tape-replay keys on top of SAMPLER, using my own recorded
   samples: one tape per key, wow / flutter / wear, and a note time limit

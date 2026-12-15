@@ -18,6 +18,7 @@ typedef enum {
     FW_CAT_MOD,   // envelopes, clocks, LFOs
     FW_CAT_SEQ,   // sequencers
     FW_CAT_DRUM,
+    FW_CAT_INSTRUMENT, // playable instruments (EPIANO ...)
     FW_CAT_OUT,
 } FwCategory;
 
@@ -37,6 +38,14 @@ typedef struct {
 int fw_registry_count(void);
 const FwModuleType* fw_registry_at(int i);
 const FwModuleType* fw_registry_find(const char* name); // NULL if unknown
+
+// Instruments: the module types the top bar's PLAY chooses between, in
+// registry order (SYNTH = MIDI-CV first). A type is one if its class has an
+// instrument name, so a new instrument module joins the list by itself.
+int fw_instrument_count(void);
+const FwModuleType* fw_instrument_at(int i);
+int fw_instrument_index(const FwModuleClass* cls); // -1 if not an instrument
+const FwModuleType* fw_instrument_find(const char* name); // by instrument name ("EPIANO"), NULL if none
 
 // UI thread. label must outlive the module (it is not copied).
 FwModule* fw_module_create(const FwModuleType* t, const char* label, float sample_rate, uint32_t seed);

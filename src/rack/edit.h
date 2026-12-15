@@ -83,6 +83,9 @@ void rk_edit_param_set(RkEdit* e, int id, int param, float norm);
 // begin and end, every put is recorded (repeated puts of a word merge); a
 // put outside a gesture is a step of its own.
 void rk_edit_data_begin(RkEdit* e, const char* what);
+// A data gesture that joins the newest undo step if that has the same group
+// key (rk_undo_begin_group): a PADS record pass across many frames.
+void rk_edit_data_begin_group(RkEdit* e, const char* what, uint64_t group);
 void rk_edit_data_put(RkEdit* e, int id, int index, uint32_t value);
 void rk_edit_data_end(RkEdit* e);
 

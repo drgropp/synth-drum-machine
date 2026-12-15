@@ -89,7 +89,7 @@ static void vcf_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_vcf_class = {
-    "VCF", FW_VCF_NUM_IN, FW_VCF_NUM_OUT, FW_VCF_NUM_PARAMS, k_in, k_out, k_params, vcf_reset, vcf_process, NULL, 0, NULL, 0, 0,
+    "VCF", FW_VCF_NUM_IN, FW_VCF_NUM_OUT, FW_VCF_NUM_PARAMS, k_in, k_out, k_params, vcf_reset, vcf_process, NULL, 0, NULL, 0, 0, NULL, 0, NULL,
 };
 
 void fw_vcf_init(FwVcf* f, const char* label, float sample_rate) {

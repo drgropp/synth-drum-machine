@@ -54,7 +54,17 @@ int64_t rk_pads_record_step(double pos, float swing, int quantize);
 // The first DRUM SEQ in the patch (the one PADS record into), NULL if none.
 FwNode* rk_pads_drum_seq(const FwGraph* g);
 
+// Why a hit wasn't recorded (shown on the status line).
+typedef enum {
+    RK_REC_WRITTEN = 0,
+    RK_REC_NO_TRACK,   // the pad records into no track (right-click it)
+    RK_REC_NO_SEQ,     // no DRUM SEQ in the patch
+    RK_REC_NOT_RUNNING // the DRUM SEQ isn't running (no clock, CLOCK stopped)
+} RkPadsRecReason;
+const char* rk_pads_rec_reason_text(RkPadsRecReason r);
+
 typedef struct {
+    RkPadsRecReason reason;
     int track;   // 0-5
     int pattern; // 0-3 (the pattern the DRUM SEQ shows: its PATTERN knob)
     int step;    // 0-15, in the track
@@ -63,10 +73,29 @@ typedef struct {
 } RkPadsRecorded;
 
 // Write one logged hit into the DRUM SEQ, as an undoable data edit (inside
-// the caller's rk_edit_data_begin / end, if one is open: a take). Returns 1
-// if written; 0 if the pad records into no track, there is no DRUM SEQ, or
-// the hit has no position (clock stopped) or the DRUM SEQ hasn't started.
+// the caller's rk_edit_data_begin / end, if one is open: a take). Where it
+// goes: the hit's own position when PADS is clocked from the same output as
+// the DRUM SEQ (exact to the sample);
+// otherwise where the DRUM SEQ is when this is called (the UI drains hits
+// every frame, so within a frame of the hit). Returns 1 if written; else 0
+// and out->reason says why.
 int rk_pads_record(RkEdit* e, int pads_id, const FwPadsEvent* ev, RkPadsRecorded* out);
+
+// A record pass: from RECORD switched on to switched off. All the hits of a
+// pass are ONE undo step (rk_edit_data_begin_group with the pass's key),
+// unless another edit comes in between: then the pass goes on in a new step.
+typedef struct {
+    int id;        // the PADS module (0 = free)
+    int armed;     // RECORD at the last call
+    uint32_t pass; // passes started so far (the undo group key's low half)
+} RkPadsTake;
+
+// Every frame, for each PADS module: take its logged hits; with RECORD on,
+// write them (rk_pads_record) into the pass's undo step. Returns how many were
+// written; *last is the last one written, *why the reason of the last miss
+// and *missed how many missed (any may be NULL). With RECORD off the hits
+// are just let go. A grid drag already open takes the hits into its step.
+int rk_pads_service(RkEdit* e, RkPadsTake* t, int pads_id, RkPadsRecorded* last, RkPadsRecorded* why, int* missed);
 
 // MIDI learn: if the module learned a note, store it in the pad's word (one
 // undo step) and, if it came on another channel than CHANNEL (and CHANNEL

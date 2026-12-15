@@ -71,7 +71,7 @@ static void cdiv_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_clock_div_class = {
-    "CLOCK DIV", FW_CDIV_NUM_IN, FW_CDIV_NUM_OUT, FW_CDIV_NUM_PARAMS, k_in, k_out, NULL, cdiv_reset, cdiv_process, NULL, 0, NULL, 0, 0,
+    "CLOCK DIV", FW_CDIV_NUM_IN, FW_CDIV_NUM_OUT, FW_CDIV_NUM_PARAMS, k_in, k_out, NULL, cdiv_reset, cdiv_process, NULL, 0, NULL, 0, 0, NULL, 0, NULL,
 };
 
 void fw_clock_div_init(FwClockDiv* d, const char* label, float sample_rate) {

@@ -111,7 +111,7 @@ static void snare_process(FwModule* m, int n) {
 
 const FwModuleClass fw_snare_class = {
     "SNARE", FW_SNARE_NUM_IN, FW_SNARE_NUM_OUT, FW_SNARE_NUM_PARAMS, k_in, k_out, k_params, snare_reset, snare_process,
-    NULL, 0, NULL, 0, 0,
+    NULL, 0, NULL, 0, 0, NULL, 0, NULL,
 };
 
 void fw_snare_init(FwSnare* s, const char* label, float sample_rate, uint32_t seed) {

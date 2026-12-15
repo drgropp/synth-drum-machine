@@ -72,7 +72,7 @@ typedef struct {
 extern const FwPanelLayout fw_panel_midi_cv, fw_panel_midi_trig, fw_panel_clock, fw_panel_vco, fw_panel_noise,
     fw_panel_mixer, fw_panel_adsr, fw_panel_vcf, fw_panel_vca, fw_panel_kick, fw_panel_mix, fw_panel_output,
     fw_panel_lfo, fw_panel_clock_div, fw_panel_sample_hold, fw_panel_quantizer, fw_panel_step_seq, fw_panel_drum_seq,
-    fw_panel_snare, fw_panel_hat, fw_panel_pads;
+    fw_panel_snare, fw_panel_hat, fw_panel_pads, fw_panel_epiano;
 
 // Size of a widget's hit area / drawing, in panel pixels (rect: x, y, w, h).
 void fw_panel_widget_rect(const FwPanelWidget* w, float* x, float* y, float* wd, float* ht);

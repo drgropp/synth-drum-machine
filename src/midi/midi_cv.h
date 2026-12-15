@@ -36,7 +36,9 @@ enum {
     FW_MCV_OUT_BEND,  // -5..+5 V, pitch bend (smoothed)
     FW_MCV_NUM_OUT
 };
-enum { FW_MCV_P_OCTAVE, FW_MCV_P_GLIDE, FW_MCV_P_RETRIG, FW_MCV_P_BEND, FW_MCV_P_CHANNEL, FW_MCV_NUM_PARAMS };
+// LISTEN: PLAY (0) = notes only while the top bar's PLAY is SYNTH (the
+// instrument this module is); OWN (1) = always, on CHANNEL (layers, splits).
+enum { FW_MCV_P_OCTAVE, FW_MCV_P_GLIDE, FW_MCV_P_RETRIG, FW_MCV_P_BEND, FW_MCV_P_CHANNEL, FW_MCV_P_LISTEN, FW_MCV_NUM_PARAMS };
 
 typedef struct {
     FwModule m;

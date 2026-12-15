@@ -70,6 +70,8 @@ typedef struct {
     atomic_llong ui_bar_step; // the transport's bar_step at that event
     atomic_llong ui_fired;    // `steps` of the last step that fired
     atomic_llong skip_at[FW_DSEQ_TRACKS]; // track k doesn't fire when `steps` equals this, once (-1 = none)
+    atomic_llong ui_live_bar;  // bar_step at the end of the last block (-1 = not running)
+    atomic_uint ui_live_frac;  // float bits: how far into that step (-1 = not running)
 } FwDrumSeq;
 
 extern const FwModuleClass fw_drum_seq_class;
@@ -87,6 +89,9 @@ unsigned fw_drum_seq_hits(const FwDrumSeq* d, int track); // hits fired so far (
 // A recorder clocked from the same CLOCK maps its bar steps to sequence steps
 // with steps - bar_step. 0 before the first step.
 int fw_drum_seq_position(const FwDrumSeq* d, int64_t* steps, int64_t* bar_step, int64_t* fired);
+// Any thread: where the sequence is now (end of the last block): bar step and
+// how far into it (0..1). 0 if it isn't running (no clock, stopped).
+int fw_drum_seq_live(const FwDrumSeq* d, int64_t* bar_step, float* frac);
 // UI thread: track k skips the step whose count is `steps`, once (a hit just
 // recorded there was already heard live). Ignored once that step is past.
 void fw_drum_seq_skip_once(FwDrumSeq* d, int track, int64_t steps);

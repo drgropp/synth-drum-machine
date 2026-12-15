@@ -75,7 +75,7 @@ unsigned fw_midi_trig_hits(const FwMidiTrig* t) {
 
 const FwModuleClass fw_midi_trig_class = {
     "MIDI-TRIG", FW_MTRIG_NUM_IN, FW_MTRIG_NUM_OUT, FW_MTRIG_NUM_PARAMS, k_in, k_out, k_params,
-    trig_reset, trig_process, fw_midi_trig_midi, FW_MODF_MIDI_CLAIMS_NOTES, NULL, 0, 0,
+    trig_reset, trig_process, fw_midi_trig_midi, FW_MODF_MIDI_CLAIMS_NOTES, NULL, 0, 0, NULL, 0, NULL,
 };
 
 void fw_midi_trig_init(FwMidiTrig* t, const char* label, float sample_rate) {

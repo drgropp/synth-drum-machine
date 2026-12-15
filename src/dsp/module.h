@@ -94,6 +94,15 @@ typedef struct FwModuleClass {
     // array sits in the module struct (offsetof).
     int n_data;
     size_t data_offset;
+    // Optional: a playable instrument. It appears in the top bar's PLAY list
+    // under this name (the registry lists every class that sets it), and the
+    // MIDI router gives it notes only while PLAY selects it, unless its
+    // listen_param (a LISTEN switch: 0 = PLAY, 1 = OWN channel) is on.
+    // release_all (audio thread): let every note go without a click (PLAY moved
+    // away from it with notes held).
+    const char* instrument;
+    int listen_param;
+    void (*release_all)(FwModule* m);
 } FwModuleClass;
 
 struct FwModule {

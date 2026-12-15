@@ -184,7 +184,7 @@ static void sseq_carry(FwModule* to, const FwModule* from) {
 
 const FwModuleClass fw_step_seq_class = {
     "STEP SEQ", FW_SSEQ_NUM_IN, FW_SSEQ_NUM_OUT, FW_SSEQ_NUM_PARAMS, k_in, k_out, k_params, sseq_reset, sseq_process,
-    NULL, 0, sseq_carry, FW_SSEQ_WORDS, offsetof(FwStepSeq, data),
+    NULL, 0, sseq_carry, FW_SSEQ_WORDS, offsetof(FwStepSeq, data), NULL, 0, NULL,
 };
 
 void fw_step_seq_init(FwStepSeq* q, const char* label, float sample_rate, uint32_t seed) {

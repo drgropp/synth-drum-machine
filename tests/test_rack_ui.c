@@ -62,7 +62,7 @@ static int check_layout(const FwModuleType* t, const FwPanelLayout* p, int verbo
                 break;
             }
             ++seen_p[w->index];
-            const int is_switch = c->params[w->index].unit && strcmp(c->params[w->index].unit, "on/off") == 0;
+            const int is_switch = fw_param_is_switch(&c->params[w->index]);
             if (is_switch != (w->kind == FW_W_SWITCH)) {
                 if (verbose) printf("    %s: param %d switch/knob mismatch\n", t->name, w->index);
                 ++bad;

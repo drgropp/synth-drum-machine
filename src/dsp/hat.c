@@ -132,7 +132,7 @@ static void hat_process(FwModule* m, int n) {
 
 const FwModuleClass fw_hat_class = {
     "HAT", FW_HAT_NUM_IN, FW_HAT_NUM_OUT, FW_HAT_NUM_PARAMS, k_in, k_out, k_params, hat_reset, hat_process,
-    NULL, 0, NULL, 0, 0,
+    NULL, 0, NULL, 0, 0, NULL, 0, NULL,
 };
 
 void fw_hat_init(FwHat* h, const char* label, float sample_rate, uint32_t seed) {

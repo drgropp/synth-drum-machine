@@ -217,6 +217,9 @@ void fw_engine_render(void* engine, float* interleaved, int frames) {
     FwEngine* e = (FwEngine*)engine;
     fw_alloc_enter_audio();
     adopt(e);
+    if (e->active) fw_midi_router_tick(&e->router, e->active->route, e->active->n);
+    if (e->old) fw_midi_router_tick(&e->router, e->old->route, e->old->n);
+    fw_midi_router_tick_end(&e->router);
     if (frames <= 0) {
         fw_alloc_leave_audio();
         return;

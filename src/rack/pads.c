@@ -71,18 +71,45 @@ int64_t rk_pads_record_step(double pos, float swing, int quantize) {
 
 FwNode* rk_pads_drum_seq(const FwGraph* g) { return fw_graph_find_type(g, "DRUM SEQ"); }
 
+const char* rk_pads_rec_reason_text(RkPadsRecReason r) {
+    switch (r) {
+    case RK_REC_WRITTEN: return "recorded";
+    case RK_REC_NO_TRACK: return "this pad records into no track (right-click it: Record into)";
+    case RK_REC_NO_SEQ: return "there is no DRUM SEQ in the patch";
+    case RK_REC_NOT_RUNNING: return "the DRUM SEQ isn't running (patch its clock, CLOCK RUN on)";
+    }
+    return "";
+}
+
+static int fail(RkPadsRecorded* out, RkPadsRecReason r) {
+    if (out) memset(out, 0, sizeof *out), out->reason = r;
+    return 0;
+}
+
 int rk_pads_record(RkEdit* e, int pads_id, const FwPadsEvent* ev, RkPadsRecorded* out) {
     FwNode* pn = fw_graph_node(e->g, pads_id);
-    if (!pn || pn->m->cls != &fw_pads_class || !ev->has_pos || ev->pad < 0 || ev->pad >= FW_PADS_N) return 0;
+    if (!pn || pn->m->cls != &fw_pads_class || ev->pad < 0 || ev->pad >= FW_PADS_N) return fail(out, RK_REC_NO_TRACK);
     const int track = fw_pads_track(fw_data_get(pn->m, ev->pad));
     FwNode* ds = rk_pads_drum_seq(e->g);
-    if (!track || !ds) return 0;
+    if (!track) return fail(out, RK_REC_NO_TRACK);
+    if (!ds) return fail(out, RK_REC_NO_SEQ);
     FwDrumSeq* d = (FwDrumSeq*)ds->m;
     int64_t steps, bar_step, fired;
-    if (!fw_drum_seq_position(d, &steps, &bar_step, &fired)) return 0;
+    if (!fw_drum_seq_position(d, &steps, &bar_step, &fired)) return fail(out, RK_REC_NOT_RUNNING);
+    double pos;
+    int64_t live_bar;
+    float live_frac;
+    // The hit's own position counts only if PADS is clocked like the DRUM SEQ
+    // (the same output into both clock inputs): else its bar steps mean nothing here.
+    const FwCable* pc = fw_graph_cable_into(e->g, pads_id, FW_PADS_IN_CLOCK);
+    const FwCable* dc = fw_graph_cable_into(e->g, ds->id, FW_DSEQ_IN_CLOCK);
+    const int same_clock = pc && dc && pc->src_id == dc->src_id && pc->src_port == dc->src_port;
+    if (ev->has_pos && same_clock) pos = (double)ev->step + (double)ev->frac;
+    else if (fw_drum_seq_live(d, &live_bar, &live_frac)) pos = (double)live_bar + (double)live_frac; // no PADS clock
+    else return fail(out, RK_REC_NOT_RUNNING);
     const float swing = fw_param_target_value(&ds->m->params[FW_DSEQ_P_SWING]);
     const int quantize = fw_param_target_value(&pn->m->params[FW_PADS_P_QUANTIZE]) > 0.5f;
-    const int64_t k = rk_pads_record_step((double)ev->step + (double)ev->frac, swing, quantize);
+    const int64_t k = rk_pads_record_step(pos, swing, quantize);
     int64_t at = k + (steps - bar_step); // the DRUM SEQ's own step count
     if (at < 0) at = 0;
     const int t = track - 1;
@@ -97,8 +124,38 @@ int rk_pads_record(RkEdit* e, int pads_id, const FwPadsEvent* ev, RkPadsRecorded
     // Written before the DRUM SEQ got there: it would play the hit a second time.
     const int skipped = at > fired && pattern == fw_drum_seq_pattern(d);
     if (skipped) fw_drum_seq_skip_once(d, t, at);
-    if (out) *out = (RkPadsRecorded){t, pattern, step, accent, skipped};
+    if (out) *out = (RkPadsRecorded){RK_REC_WRITTEN, t, pattern, step, accent, skipped};
     return 1;
+}
+
+int rk_pads_service(RkEdit* e, RkPadsTake* t, int pads_id, RkPadsRecorded* last, RkPadsRecorded* why, int* missed) {
+    FwNode* pn = fw_graph_node(e->g, pads_id);
+    if (missed) *missed = 0;
+    if (!pn || pn->m->cls != &fw_pads_class) return 0;
+    FwPads* p = (FwPads*)pn->m;
+    if (t->id != pads_id) memset(t, 0, sizeof *t), t->id = pads_id;
+    const int rec = fw_param_target_value(&pn->m->params[FW_PADS_P_RECORD]) > 0.5f;
+    if (rec && !t->armed) ++t->pass; // armed: a new pass
+    t->armed = rec;
+    int wrote = 0, opened = 0;
+    FwPadsEvent ev;
+    while (fw_pads_next_event(p, &ev)) {
+        if (!rec) continue;
+        if (!e->data_open) {
+            rk_edit_data_begin_group(e, "record pads", (uint64_t)(uint32_t)pads_id << 32 | t->pass);
+            opened = 1;
+        }
+        RkPadsRecorded one;
+        if (rk_pads_record(e, pads_id, &ev, &one)) {
+            ++wrote;
+            if (last) *last = one;
+        } else {
+            if (why) *why = one;
+            if (missed) ++*missed;
+        }
+    }
+    if (opened) rk_edit_data_end(e);
+    return wrote;
 }
 
 int rk_pads_apply_learned(RkEdit* e, int pads_id, int* pad, int* note) {

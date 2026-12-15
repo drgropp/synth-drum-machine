@@ -202,6 +202,11 @@ void midi_ui_picker_button(MidiUi* m, Rectangle r) {
                lit ? k_accent : open ? UI_FERN : trouble ? UI_WARN : (Color){70, 60, 60, 255});
     char name[64];
     midi_ui_label(m, name, sizeof name);
+    // Too long for the box: cut it, with "..".
+    while (MeasureText(TextFormat("MIDI  %s", name), 10) > r.width - 30 && strlen(name) > 4) {
+        name[strlen(name) - 3] = '\0';
+        strcat(name, "..");
+    }
     DrawText(TextFormat("MIDI  %s", name), (int)r.x + 22, (int)(r.y + r.height / 2 - 5), 10,
              open ? UI_TEXT : trouble ? UI_WARN : UI_TEXT_DIM);
     DrawTriangle((Vector2){r.x + r.width - 16, r.y + r.height / 2 - 3}, (Vector2){r.x + r.width - 8, r.y + r.height / 2 - 3},
@@ -335,8 +340,10 @@ static int menu_items(MidiUi* m, ItemKind* kinds, char labels[][48]) {
         kinds[n] = ITEM_CLEAR;
         snprintf(labels[n++], 48, "Clear CC%d (ch %d)", cc, ch);
     }
-    kinds[n] = ITEM_DEFAULT;
-    snprintf(labels[n++], 48, "Reset to default");
+    if (m->menu_param) { // a knob (the PLAY buttons have no value to reset)
+        kinds[n] = ITEM_DEFAULT;
+        snprintf(labels[n++], 48, "Reset to default");
+    }
     return n;
 }
 

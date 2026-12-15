@@ -42,6 +42,8 @@ typedef struct {
 } FwParam;
 
 void fw_param_init(FwParam* p, const FwParamDesc* d, float sample_rate);
+// A two-way param shown as a switch: "on/off", or a choice of two ("|PLAY|OWN").
+int fw_param_is_switch(const FwParamDesc* d);
 
 // Position <-> value mapping (pure functions, any thread).
 float fw_param_map(const FwParamDesc* d, float pos);

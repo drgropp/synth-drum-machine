@@ -18,6 +18,11 @@
 
 #define FW_LEARN_MAX 256 // mappings
 
+// Not a module: the top bar's PLAY buttons (MIDI-learnable). A CC mapped to
+// one steps PLAY when it goes up past 63.
+#define FW_LEARN_ID_PLAY 0x3FFFFFFF
+enum { FW_LEARN_PLAY_NEXT, FW_LEARN_PLAY_PREV };
+
 typedef struct {
     int id;    // module id
     int param; // param index

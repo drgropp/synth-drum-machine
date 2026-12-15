@@ -68,6 +68,18 @@ void rk_undo_begin(RkUndo* u, const char* what) {
     u->open = 1;
 }
 
+void rk_undo_begin_group(RkUndo* u, const char* what, uint64_t group) {
+    if (u->open) rk_undo_end(u);
+    if (group && u->n_redo == 0 && u->n_undo > 0 && u->undo[u->n_undo - 1].group == group) {
+        step_free(&u->cur);
+        u->cur = u->undo[--u->n_undo]; // reopened: rk_undo_end puts it back on top
+        u->open = 1;
+        return;
+    }
+    rk_undo_begin(u, what);
+    u->cur.group = group;
+}
+
 static RkAction* push_action(RkUndo* u) {
     RkStep* s = &u->cur;
     if (s->n == s->cap) {

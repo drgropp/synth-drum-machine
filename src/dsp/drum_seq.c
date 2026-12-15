@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "dsp/dsp_math.h"
 
@@ -30,6 +31,17 @@ unsigned fw_drum_seq_hits(const FwDrumSeq* d, int track) {
     return atomic_load_explicit(&((FwDrumSeq*)d)->ui_hits[track], memory_order_relaxed);
 }
 
+static uint32_t fw_float_bits(float f) {
+    uint32_t u;
+    memcpy(&u, &f, sizeof u);
+    return u;
+}
+static float fw_bits_float(uint32_t u) {
+    float f;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
+
 int fw_drum_seq_position(const FwDrumSeq* d, int64_t* steps, int64_t* bar_step, int64_t* fired) {
     FwDrumSeq* x = (FwDrumSeq*)d;
     const int64_t st = atomic_load_explicit(&x->ui_steps, memory_order_acquire);
@@ -37,6 +49,16 @@ int fw_drum_seq_position(const FwDrumSeq* d, int64_t* steps, int64_t* bar_step, 
     if (steps) *steps = st;
     if (bar_step) *bar_step = atomic_load_explicit(&x->ui_bar_step, memory_order_acquire);
     if (fired) *fired = atomic_load_explicit(&x->ui_fired, memory_order_acquire);
+    return 1;
+}
+
+int fw_drum_seq_live(const FwDrumSeq* d, int64_t* bar_step, float* frac) {
+    FwDrumSeq* x = (FwDrumSeq*)d;
+    const float f = fw_bits_float(atomic_load_explicit(&x->ui_live_frac, memory_order_acquire));
+    const int64_t b = atomic_load_explicit(&x->ui_live_bar, memory_order_relaxed);
+    if (f < 0.0f || b < 0) return 0;
+    *bar_step = b;
+    *frac = f;
     return 1;
 }
 
@@ -61,6 +83,8 @@ static void dseq_reset(FwModule* m) {
     }
     atomic_store_explicit(&d->ui_pattern, 0, memory_order_relaxed);
     atomic_store_explicit(&d->ui_steps, -1, memory_order_relaxed);
+    atomic_store_explicit(&d->ui_live_bar, -1, memory_order_relaxed);
+    atomic_store_explicit(&d->ui_live_frac, fw_float_bits(-1.0f), memory_order_relaxed);
     atomic_store_explicit(&d->ui_bar_step, -1, memory_order_relaxed);
     atomic_store_explicit(&d->ui_fired, -1, memory_order_relaxed);
 }
@@ -123,6 +147,14 @@ static void dseq_process(FwModule* m, int n) {
         }
     }
     d->tr.now += n;
+    // Where the sequence is right now, for live record without a PADS clock.
+    float frac = -1.0f;
+    if (d->tr.bar_step >= 0 && d->tr.last_edge >= 0 && !fw_seq_stopped(&d->tr, d->tr.now, m->sample_rate)) {
+        frac = (float)((double)(d->tr.now - d->tr.last_edge) / (double)fw_seq_period(&d->tr, m->sample_rate));
+        frac = frac < 0.0f ? 0.0f : frac > 0.999f ? 0.999f : frac;
+    }
+    atomic_store_explicit(&d->ui_live_bar, frac >= 0.0f ? d->tr.bar_step : -1, memory_order_relaxed);
+    atomic_store_explicit(&d->ui_live_frac, fw_float_bits(frac), memory_order_release);
 }
 
 static void dseq_carry(FwModule* to, const FwModule* from) {
@@ -134,7 +166,7 @@ static void dseq_carry(FwModule* to, const FwModule* from) {
 
 const FwModuleClass fw_drum_seq_class = {
     "DRUM SEQ", FW_DSEQ_NUM_IN, FW_DSEQ_NUM_OUT, FW_DSEQ_NUM_PARAMS, k_in, k_out, k_params, dseq_reset, dseq_process,
-    NULL, 0, dseq_carry, FW_DSEQ_WORDS, offsetof(FwDrumSeq, data),
+    NULL, 0, dseq_carry, FW_DSEQ_WORDS, offsetof(FwDrumSeq, data), NULL, 0, NULL,
 };
 
 void fw_drum_seq_init(FwDrumSeq* d, const char* label, float sample_rate, uint32_t seed) {
@@ -146,6 +178,8 @@ void fw_drum_seq_init(FwDrumSeq* d, const char* label, float sample_rate, uint32
         atomic_init(&d->skip_at[k], -1);
     }
     atomic_init(&d->ui_steps, -1);
+    atomic_init(&d->ui_live_bar, -1);
+    atomic_init(&d->ui_live_frac, fw_float_bits(-1.0f));
     atomic_init(&d->ui_bar_step, -1);
     atomic_init(&d->ui_fired, -1);
     atomic_init(&d->ui_pattern, 0);

@@ -133,7 +133,7 @@ static const FwPanelLayout* generate(const FwModuleType* t) {
     const int kcols = hp / 4; // 2, 3 or 4 columns
     for (int i = 0; i < c->n_params; ++i) {
         const int col = i % kcols, row = i / kcols;
-        const int sw = c->params[i].unit && strcmp(c->params[i].unit, "on/off") == 0;
+        const int sw = fw_param_is_switch(&c->params[i]);
         w[n++] = (FwPanelWidget){.kind = sw ? FW_W_SWITCH : FW_W_KNOB_SMALL,
                                  .x = width * (col + 0.5f) / kcols, .y = 58.0f + row * 48.0f, .index = i};
     }

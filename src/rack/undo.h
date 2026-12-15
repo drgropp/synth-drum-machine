@@ -59,6 +59,7 @@ typedef struct {
     char what[40];
     RkAction* a;
     int n, cap;
+    uint64_t group; // 0, or a key: rk_undo_begin_group adds to the last step with the same key
 } RkStep;
 
 #define RK_UNDO_MAX 256 // steps kept
@@ -81,6 +82,11 @@ void rk_undo_clear(RkUndo* u); // e.g. after loading a patch
 // Recording: begin, add actions, end (an empty step is dropped). A new step
 // clears the redo list.
 void rk_undo_begin(RkUndo* u, const char* what);
+// The same, but if the newest undo step has this group key (non-zero) and
+// nothing was undone since, it is reopened: what follows joins it (one
+// Ctrl+Z for a whole PADS record pass). Any other step in between, or an
+// undo, starts a new one.
+void rk_undo_begin_group(RkUndo* u, const char* what, uint64_t group);
 void rk_undo_end(RkUndo* u);
 void rk_undo_add_module(RkUndo* u, int present_after, RkModuleSnap* snap); // takes ownership
 void rk_undo_add_cable(RkUndo* u, int dst_id, int dst_port, RkEnd before, RkEnd after);

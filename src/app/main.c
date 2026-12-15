@@ -17,11 +17,15 @@
 #include "app/rack_ui.h"
 #include "app/ui.h"
 #include "dsp/clock.h"
+#include "dsp/drum_seq.h"
+#include "dsp/epiano.h"
 #include "dsp/kick.h"
 #include "engine/alloc.h"
 #include "engine/engine.h"
 #include "engine/patch_file.h"
+#include "engine/registry.h"
 #include "midi/midi_cv.h"
+#include "midi/midi_learn.h"
 #include "midi/pads.h"
 #include "platform/audio_out.h"
 #include "platform/clock.h"
@@ -29,6 +33,7 @@
 #include "platform/paths.h"
 #include "rack/layout.h"
 #include "rack/pads.h"
+#include "rack/steps.h"
 #include "raylib.h"
 
 #define WIN_W 1560
@@ -96,7 +101,38 @@ static FwMidiCv* first_midi_cv(void) {
     return n ? (FwMidiCv*)n->m : NULL;
 }
 
-static uint64_t patch_hash(void) { return rk_patch_hash(&g_engine.graph, &g_engine.router.learn); }
+static uint64_t patch_hash(void) {
+    const int play = fw_instrument_index(fw_midi_router_play(&g_engine.router));
+    return rk_patch_hash(&g_engine.graph, &g_engine.router.learn) ^ (uint64_t)(play + 1) * 0x9E3779B97F4A7C15ull;
+}
+
+// ---------------------------------------------------------------- PLAY
+
+// Step the top bar's PLAY to the next (+) / previous (-) instrument. The
+// router releases what the old one was playing at the next block.
+static void step_play(App* a, int dir) {
+    const int n = fw_instrument_count();
+    if (n <= 0 || dir == 0) return;
+    int i = fw_instrument_index(fw_midi_router_play(&g_engine.router));
+    i = ((i < 0 ? 0 : i) + dir % n + n) % n;
+    const FwModuleType* t = fw_instrument_at(i);
+    fw_midi_router_set_play(&g_engine.router, t->cls);
+    if (fw_graph_find_type(&g_engine.graph, t->name))
+        snprintf(a->rack.status, sizeof a->rack.status, "PLAY: %s  (the keyboard and MIDI notes play it)", t->cls->instrument);
+    else
+        snprintf(a->rack.status, sizeof a->rack.status,
+                 "PLAY: %s - there is no %s in the patch yet (double-click the rack to add one)", t->cls->instrument, t->name);
+    a->rack.status_time = GetTime();
+}
+
+static void play_button(App* a, Rectangle r, const char* text, int which) {
+    const Color fill = {44, 48, 46, 255};
+    if (ui_button_small(r, text, fill, UI_TEXT)) step_play(a, which == FW_LEARN_PLAY_NEXT ? 1 : -1);
+    if (CheckCollisionPointRec(GetMousePosition(), r) && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && !ui_blocked())
+        midi_ui_open_menu(&a->midi, FW_LEARN_ID_PLAY, which, NULL, which == FW_LEARN_PLAY_NEXT ? "PLAY / next" : "PLAY / previous",
+                          GetMousePosition());
+    midi_ui_knob_overlay(&a->midi, FW_LEARN_ID_PLAY, which, (Vector2){r.x + r.width / 2, r.y + r.height / 2}, r.width / 2);
+}
 
 static Rectangle rack_area(const App* a) {
     const float top = TOP_H + STATUS_H;
@@ -172,6 +208,8 @@ static const int k_numpad_keys[RK_NUM_KEYS] = {
     KEY_KP_7, KEY_KP_8, KEY_KP_9, KEY_KP_SUBTRACT, KEY_KP_4, KEY_KP_5,       KEY_KP_6,      KEY_KP_ADD,
     KEY_KP_1, KEY_KP_2, KEY_KP_3, KEY_KP_ENTER,    KEY_KP_0, KEY_KP_DECIMAL, KEY_KP_DIVIDE, KEY_KP_MULTIPLY,
 };
+
+static uint32_t smoke_dseq_before[2]; // smoke run: DRUM SEQ kick / snare words before the PADS hits
 
 static void handle_numpad(App* a, bool off) {
     if (off || !IsWindowFocused()) {
@@ -491,7 +529,7 @@ static void draw_top_bar(App* a) {
         save_patch(a, a->patch_path);
     x += 60;
     if (ui_button_small((Rectangle){x, by, 66, bh}, "SAVE AS", fill, a->persist ? UI_TEXT : UI_TEXT_DIM)) open_save_as(a);
-    x += 84;
+    x += 74;
 
     // Record.
     FwRecorder* rec = &g_engine.rec;
@@ -509,7 +547,7 @@ static void draw_top_bar(App* a) {
     } else {
         DrawCircle((int)x + 6, 22, 6, (Color){60, 40, 38, 255});
     }
-    x += 80;
+    x += 66;
 
     // CPU: the audio thread's render time / period time.
     float avg, peak;
@@ -521,14 +559,14 @@ static void draw_top_bar(App* a) {
         a->cpu_peak_until = now + 1.0;
     }
     DrawText("CPU", (int)x, 16, 10, UI_TEXT_DIM);
-    const Rectangle bar = {x + 28, 15, 80, 12};
+    const Rectangle bar = {x + 28, 15, 60, 12};
     DrawRectangleRec(bar, (Color){12, 14, 13, 255});
     const float f = fminf(avg, 1.0f);
     const Color cc = avg > 0.8f ? UI_REC : avg > 0.5f ? UI_WARN : UI_FERN;
     DrawRectangle((int)bar.x, (int)bar.y, (int)(bar.width * f), (int)bar.height, cc);
     DrawRectangle((int)(bar.x + bar.width * fminf(a->cpu_peak, 1.0f)) - 1, (int)bar.y, 2, (int)bar.height, UI_TEXT);
     DrawText(TextFormat("%2.0f%%", avg * 100.0f), (int)(bar.x + bar.width + 6), 16, 10, UI_TEXT);
-    x += 150;
+    x += 120;
 
     // Latency: the device buffer (and MIDI is played one period later).
     const int period = fw_audio_period_frames();
@@ -537,11 +575,26 @@ static void draw_top_bar(App* a) {
                  UI_TEXT_DIM);
     else
         DrawText("no audio", (int)x, 16, 10, UI_REC);
-    x += 110;
+    x += 102;
 
     // MIDI device.
-    midi_ui_picker_button(&a->midi, (Rectangle){x, by, 250, bh});
-    x += 262;
+    midi_ui_picker_button(&a->midi, (Rectangle){x, by, 176, bh});
+    x += 184;
+
+    // PLAY: the instrument the keyboard and MIDI notes play (right-click < or > to MIDI-learn them).
+    {
+        const FwModuleClass* play = fw_midi_router_play(&g_engine.router);
+        const FwModuleType* pt = fw_instrument_at(fw_instrument_index(play));
+        const bool present = pt && fw_graph_find_type(&g_engine.graph, pt->name) != NULL;
+        DrawText("PLAY", (int)x, 17, 10, UI_TEXT_DIM);
+        play_button(a, (Rectangle){x + 30, by, 20, bh}, "<", FW_LEARN_PLAY_PREV);
+        const Rectangle box = {x + 52, by, 70, bh};
+        DrawRectangleRec(box, (Color){14, 16, 15, 255});
+        const char* name = play && play->instrument ? play->instrument : "?";
+        DrawText(name, (int)(box.x + box.width / 2 - MeasureText(name, 10) / 2.0f), 17, 10, present ? UI_FERN : UI_WARN);
+        play_button(a, (Rectangle){x + 124, by, 20, bh}, ">", FW_LEARN_PLAY_NEXT);
+        x += 150;
+    }
 
     // Piano strip, cable opacity.
     if (ui_button_small((Rectangle){x, by, 52, bh}, "KEYS", a->show_piano ? (Color){52, 66, 52, 255} : fill,
@@ -553,7 +606,7 @@ static void draw_top_bar(App* a) {
     DrawText(TextFormat("CABLES %3.0f%%", a->rack.cable_opacity * 100.0f), (int)x + 28, 17, 10, UI_TEXT_DIM);
     if (ui_button_small((Rectangle){x + 106, by, 22, bh}, "+", fill, UI_TEXT))
         a->rack.cable_opacity = fminf(1.0f, a->rack.cable_opacity + 0.1f);
-    x += 140;
+    x += 134;
 
     // Zoom: - 100% + FIT (the same as Ctrl -, Ctrl +, Ctrl 0; Ctrl+wheel zooms at the mouse).
     if (ui_button_small((Rectangle){x, by, 22, bh}, "-", fill, UI_TEXT)) rack_ui_zoom_step(&a->rack, -1);
@@ -561,7 +614,7 @@ static void draw_top_bar(App* a) {
     DrawText(zoom, (int)x + 28, 17, 10, UI_TEXT_DIM);
     if (ui_button_small((Rectangle){x + 100, by, 22, bh}, "+", fill, UI_TEXT)) rack_ui_zoom_step(&a->rack, +1);
     if (ui_button_small((Rectangle){x + 126, by, 34, bh}, "FIT", fill, UI_TEXT)) rack_ui_fit(&a->rack);
-    x += 172;
+    x += 168;
 
     // Patch name.
     const bool modified = patch_hash() != a->saved_hash;
@@ -726,6 +779,8 @@ int main(void) {
         const bool typing = modal || rack_ui_typing(&a->rack);
         handle_note_keys(a, typing);
         handle_numpad(a, typing || picker || menu);
+        const int nudge = fw_midi_router_take_play_nudge(&g_engine.router); // learned PLAY buttons
+        if (nudge) step_play(a, nudge);
         int reset_id, reset_index;
         if (midi_ui_take_reset(&a->midi, &reset_id, &reset_index)) {
             FwNode* n = fw_graph_node(&g_engine.graph, reset_id);
@@ -789,17 +844,15 @@ int main(void) {
                 }
                 printf("smoke: drum grid painted, bass step 8 ratcheted (%d undo steps)\n", r->edit.undo.n_undo);
             }
-            if (frame == 150) { // PADS: add, clock it, record on, learn armed on pad 10
+            if (frame == 150) { // PADS as it gets patched: no clock cable; RECORD armed
                 const int pid = rk_edit_add(&r->edit, "PADS", 20, 2);
-                FwNode* clk = fw_graph_find_type(g, "CLOCK");
-                if (clk && pid > 0) {
-                    fw_graph_connect_named(g, clk->id, "16th", pid, "clock");
-                    fw_graph_connect_named(g, clk->id, "reset", pid, "reset");
-                }
                 FwNode* pn = fw_graph_node(g, pid);
-                if (pn) {
-                    fw_param_set_value(&pn->m->params[FW_PADS_P_RECORD], 1.0f);
-                    fw_pads_learn_arm((FwPads*)pn->m, 9);
+                if (pn) rk_edit_param_set(&r->edit, pid, FW_PADS_P_RECORD, 1.0f); // as a click on the switch
+                FwNode* ds = fw_graph_find_type(g, "DRUM SEQ");
+                if (ds) {
+                    const int pat = rk_seq_pattern(ds->m);
+                    smoke_dseq_before[0] = fw_data_get(ds->m, pat * FW_DSEQ_TRACKS + 0);
+                    smoke_dseq_before[1] = fw_data_get(ds->m, pat * FW_DSEQ_TRACKS + 1);
                 }
             }
             if (frame == 155) { // numpad: 0 (pad 1), Ctrl+. (pad 2, accent), 7 held (pad 13)
@@ -811,6 +864,16 @@ int main(void) {
                 FwNode* pn = fw_graph_find_type(g, "PADS");
                 if (pn) rk_view_fit(&r->view, rk_node_rect(pn), 1.6f);
             }
+            if (frame == 160) { // EPIANO: add it, into the drum mixer, PLAY -> EPIANO
+                const int eid = rk_edit_add(&r->edit, "EPIANO", 40, 2);
+                FwNode* mix = fw_graph_find_type(g, "MIXER");
+                if (mix && eid > 0) fw_graph_connect_named(g, eid, "l", mix->id, "in4");
+                step_play(a, +1);
+                FwNode* en = fw_graph_node(g, eid);
+                if (en) rk_view_fit(&r->view, rk_node_rect(en), 1.6f);
+            }
+            for (int k = 0; k < 3; ++k) a->key_down[k == 0 ? 0 : k == 1 ? 4 : 7] = frame >= 161 && frame < 172; // C3 E3 G3
+            if (frame == 172) step_play(a, -1); // back to SYNTH
             if (frame == 80) { // drag a new cable from the VCF's lp output (scripted pointer)
                 FwNode* vcf = fw_graph_find_type(g, "VCF");
                 RkVec j;
@@ -920,6 +983,22 @@ int main(void) {
             if (frame == 154) TakeScreenshot(TextFormat("%s-tip.png", shot_base));
             if (frame == 157) {
                 TakeScreenshot(TextFormat("%s-pads.png", shot_base));
+                FwNode* ds = fw_graph_find_type(&g_engine.graph, "DRUM SEQ");
+                if (ds) { // the numpad hits went into the DRUM SEQ? (and undo takes them out)
+                    const int pat = rk_seq_pattern(ds->m);
+                    const uint32_t k1 = fw_data_get(ds->m, pat * FW_DSEQ_TRACKS + 0);
+                    const uint32_t k2 = fw_data_get(ds->m, pat * FW_DSEQ_TRACKS + 1);
+                    printf("smoke: PADS RECORD (no PADS clock): kick %08X -> %08X, snare %08X -> %08X | %s\n",
+                           (unsigned)smoke_dseq_before[0], (unsigned)k1, (unsigned)smoke_dseq_before[1], (unsigned)k2,
+                           a->rack.status);
+                    rack_ui_undo(&a->rack);
+                    printf("smoke: after Ctrl+Z: kick %08X, snare %08X (%s)\n", (unsigned)fw_data_get(ds->m, pat * FW_DSEQ_TRACKS + 0),
+                           (unsigned)fw_data_get(ds->m, pat * FW_DSEQ_TRACKS + 1),
+                           fw_data_get(ds->m, pat * FW_DSEQ_TRACKS + 0) == smoke_dseq_before[0] &&
+                                   fw_data_get(ds->m, pat * FW_DSEQ_TRACKS + 1) == smoke_dseq_before[1]
+                               ? "restored"
+                               : "NOT restored");
+                }
                 FwNode* pn = fw_graph_find_type(&g_engine.graph, "PADS");
                 if (pn)
                     printf("smoke: PADS hits pad1 %u (vel %d), pad2 %u (vel %d), pad13 %u, learning pad %d\n",
@@ -927,7 +1006,17 @@ int main(void) {
                            fw_pads_hits((FwPads*)pn->m, 1), fw_pads_last_velocity((FwPads*)pn->m, 1),
                            fw_pads_hits((FwPads*)pn->m, 12), fw_pads_learning((FwPads*)pn->m) + 1);
             }
-            if (frame == 158) {
+            if (frame == 168) TakeScreenshot(TextFormat("%s-epiano.png", shot_base));
+            if (frame == 169) {
+                FwNode* en = fw_graph_find_type(&g_engine.graph, "EPIANO");
+                FwMidiCv* kb = first_midi_cv();
+                printf("smoke: PLAY %s, chord on the keys: EPIANO %u note-ons, %d voices (the test player's notes too), "
+                       "synth note %d (-1 silent, -2 none in the patch)\n",
+                       fw_midi_router_play(&g_engine.router)->instrument,
+                       en ? atomic_load(&((FwEpiano*)en->m)->ui_notes) : 0u, en ? fw_epiano_voices((FwEpiano*)en->m) : -1,
+                       kb ? fw_midi_cv_sounding(kb) : -2);
+            }
+            if (frame == 180) {
                 toggle_record(a);
                 FwNode* cn = fw_graph_find_type(&g_engine.graph, "CLOCK");
                 FwNode* kn = fw_graph_find_type(&g_engine.graph, "KICK");

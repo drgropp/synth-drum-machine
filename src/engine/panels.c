@@ -17,6 +17,7 @@
 #include "midi/midi_cv.h"
 #include "midi/midi_trig.h"
 #include "midi/pads.h"
+#include "dsp/epiano.h"
 
 #define KNOB(px, py, i) {.kind = FW_W_KNOB, .x = (px), .y = (py), .index = (i)}
 #define SKNOB(px, py, i) {.kind = FW_W_KNOB_SMALL, .x = (px), .y = (py), .index = (i)}
@@ -73,8 +74,8 @@ static const char* kick_tag(const FwModule* m) { return ((const FwKick*)m)->mode
 static const FwPanelWidget fw_panel_midi_cv_w[] = {
     KNOB(34, 72, 0),  KNOB(86, 72, 1),     // OCTAVE, GLIDE
     KNOB(34, 140, 3), SKNOB(86, 140, 4),   // BEND, CHANNEL
-    SWITCH(34, 200, 2),                    // RETRIG
-    LIGHT(86, 200, "GATE", l_gate, FW_LIGHT_LEVEL, 0x9EE08A),
+    SWITCH(34, 200, 2), SWITCH(86, 200, FW_MCV_P_LISTEN), // RETRIG, LISTEN (PLAY / OWN)
+    LIGHT(100, 34, "GATE", l_gate, FW_LIGHT_LEVEL, 0x9EE08A),
     OUT(34, 262, 0), OUT(86, 262, 1),      // pitch, gate
     OUT(34, 310, 2), OUT(86, 310, 3),      // retrig, vel
     OUT(34, 358, 4), OUT(86, 358, 5),      // mod, bend
@@ -267,6 +268,24 @@ static const FwPanelWidget fw_panel_pads_w[] = {
     OUT(220, 356, 9), OUT(268, 356, 11), OUT(316, 356, 13), OUT(364, 356, 15),
 };
 LAYOUT(fw_panel_pads, 26, NULL);
+
+// ---------------------------------------------------------------- epiano
+
+static float l_ep_voices(const FwModule* m) { // lit while any voice sounds, brighter with more
+    const int v = fw_epiano_voices((const FwEpiano*)m);
+    return v ? 0.45f + 0.55f * (float)v / FW_EP_VOICES : 0.0f;
+}
+static const char* ep_tag(const FwModule* m) { return fw_epiano_model((const FwEpiano*)m)->name; }
+
+static const FwPanelWidget fw_panel_epiano_w[] = {
+    SWITCH(34, 76, FW_EP_P_MODEL), KNOB(101, 72, FW_EP_P_TONE), KNOB(168, 72, FW_EP_P_DRIVE), KNOB(235, 72, FW_EP_P_DECAY),
+    KNOB(34, 140, FW_EP_P_HAMMER), KNOB(101, 140, FW_EP_P_SPREAD), KNOB(168, 140, FW_EP_P_TREM_RATE),
+    KNOB(235, 140, FW_EP_P_TREM_DEPTH),
+    KNOB(34, 208, FW_EP_P_LEVEL), SKNOB(101, 208, FW_EP_P_CHANNEL), SWITCH(168, 208, FW_EP_P_LISTEN),
+    LIGHT(235, 208, "VOICES", l_ep_voices, FW_LIGHT_LEVEL, 0xC9A26B),
+    OUT(101, 310, FW_EP_OUT_L), OUT(168, 310, FW_EP_OUT_R),
+};
+LAYOUT(fw_panel_epiano, 18, ep_tag);
 
 // ---------------------------------------------------------------- output
 

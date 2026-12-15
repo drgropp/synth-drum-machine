@@ -6,6 +6,7 @@
 #include "dsp/clock.h"
 #include "dsp/clock_div.h"
 #include "dsp/drum_seq.h"
+#include "dsp/epiano.h"
 #include "dsp/hat.h"
 #include "dsp/kick.h"
 #include "dsp/lfo.h"
@@ -45,6 +46,7 @@ static void i_sseq(FwModule* m, const char* l, float sr, uint32_t s) { fw_step_s
 static void i_dseq(FwModule* m, const char* l, float sr, uint32_t s) { fw_drum_seq_init((FwDrumSeq*)m, l, sr, s); }
 static void i_snare(FwModule* m, const char* l, float sr, uint32_t s) { fw_snare_init((FwSnare*)m, l, sr, s); }
 static void i_hat(FwModule* m, const char* l, float sr, uint32_t s) { fw_hat_init((FwHat*)m, l, sr, s); }
+static void i_epiano(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_epiano_init((FwEpiano*)m, l, sr); }
 static void i_pads(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_pads_init((FwPads*)m, l, sr); }
 static void i_mix(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_mixbus_init((FwMixBus*)m, l, sr); }
 static void i_output(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_output_init((FwOutput*)m, l, sr); }
@@ -81,6 +83,9 @@ static const FwModuleType k_types[] = {
      &fw_panel_hat},
     {"PADS", &fw_pads_class, sizeof(FwPads), i_pads, 0, FW_CAT_DRUM, 0xE39B4F, "PADS",
      "16 finger drum pads: mouse, numpad and MIDI, note repeat, live record into DRUM SEQ", &fw_panel_pads},
+    {"EPIANO", &fw_epiano_class, sizeof(FwEpiano), i_epiano, 0, FW_CAT_INSTRUMENT, 0xC9A26B, "EPIANO",
+     "Electric piano, physically modeled: REED (struck reed, electrostatic) or TINE (tine + tone bar), 12 voices",
+     &fw_panel_epiano},
     {"MIX", &fw_mixbus_class, sizeof(FwMixBus), i_mix, 0, FW_CAT_OUT, 0xB8B8C8, "MIX", "Synth + kick mix bus", &fw_panel_mix},
     {"OUTPUT", &fw_output_class, sizeof(FwOutput), i_output, 0, FW_CAT_OUT, 0xB8B8C8, "OUTPUT",
      "To the speakers and the recorder", &fw_panel_output},
@@ -89,6 +94,33 @@ static const FwModuleType k_types[] = {
 int fw_registry_count(void) { return (int)(sizeof k_types / sizeof k_types[0]); }
 
 const FwModuleType* fw_registry_at(int i) { return i >= 0 && i < fw_registry_count() ? &k_types[i] : NULL; }
+
+int fw_instrument_count(void) {
+    int n = 0;
+    for (int i = 0; i < fw_registry_count(); ++i) n += k_types[i].cls->instrument != NULL;
+    return n;
+}
+
+const FwModuleType* fw_instrument_at(int i) {
+    for (int k = 0; k < fw_registry_count(); ++k)
+        if (k_types[k].cls->instrument && i-- == 0) return &k_types[k];
+    return NULL;
+}
+
+int fw_instrument_index(const FwModuleClass* cls) {
+    for (int i = 0, k = 0; k < fw_registry_count(); ++k) {
+        if (!k_types[k].cls->instrument) continue;
+        if (k_types[k].cls == cls) return i;
+        ++i;
+    }
+    return -1;
+}
+
+const FwModuleType* fw_instrument_find(const char* name) {
+    for (int k = 0; name && k < fw_registry_count(); ++k)
+        if (k_types[k].cls->instrument && strcmp(k_types[k].cls->instrument, name) == 0) return &k_types[k];
+    return NULL;
+}
 
 const FwModuleType* fw_registry_find(const char* name) {
     for (int i = 0; name && i < fw_registry_count(); ++i)

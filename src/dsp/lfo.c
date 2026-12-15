@@ -130,7 +130,7 @@ static void lfo_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_lfo_class = {
-    "LFO", FW_LFO_NUM_IN, FW_LFO_NUM_OUT, FW_LFO_NUM_PARAMS, k_in, k_out, k_params, lfo_reset, lfo_process, NULL, 0, NULL, 0, 0,
+    "LFO", FW_LFO_NUM_IN, FW_LFO_NUM_OUT, FW_LFO_NUM_PARAMS, k_in, k_out, k_params, lfo_reset, lfo_process, NULL, 0, NULL, 0, 0, NULL, 0, NULL,
 };
 
 void fw_lfo_init(FwLfo* l, const char* label, float sample_rate, uint32_t seed) {

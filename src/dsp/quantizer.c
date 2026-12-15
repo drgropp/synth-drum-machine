@@ -84,7 +84,7 @@ static void quant_process(FwModule* m, int n) {
 
 const FwModuleClass fw_quantizer_class = {
     "QUANTIZER", FW_QUANT_NUM_IN, FW_QUANT_NUM_OUT, FW_QUANT_NUM_PARAMS, k_in, k_out, k_params, quant_reset,
-    quant_process, NULL, 0, NULL, FW_SCALE_WORDS, offsetof(FwQuantizer, data),
+    quant_process, NULL, 0, NULL, FW_SCALE_WORDS, offsetof(FwQuantizer, data), NULL, 0, NULL,
 };
 
 void fw_quantizer_set_scale(FwQuantizer* q, const FwScale* s) {

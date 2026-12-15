@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "engine/alloc.h"
+#include "engine/registry.h"
 
 // ---------------------------------------------------------------- default
 
@@ -376,6 +377,15 @@ static void do_map(LoadCtx* c, int line, char** tok, int n) {
         skip(c->info, line, "malformed map line");
         return;
     }
+    if (strcmp(tok[3], "play") == 0) { // the PLAY buttons
+        const int which = strcmp(tok[4], "NEXT") == 0 ? FW_LEARN_PLAY_NEXT : strcmp(tok[4], "PREV") == 0 ? FW_LEARN_PLAY_PREV : -1;
+        if (which < 0 || fw_learn_set(&c->e->router.learn, FW_LEARN_ID_PLAY, which, ch, cc) != 0) {
+            skip(c->info, line, "can't map play/%s", tok[4]);
+            return;
+        }
+        ++c->info->maps;
+        return;
+    }
     FwNode* nd = node_or_skip(c, line, tok[3]);
     if (!nd) return;
     const int pi = fw_find_param(nd->m, tok[4]);
@@ -384,6 +394,15 @@ static void do_map(LoadCtx* c, int line, char** tok, int n) {
         return;
     }
     ++c->info->maps;
+}
+
+static void do_play(LoadCtx* c, int line, char** tok, int n) {
+    const FwModuleType* t = n >= 2 ? fw_instrument_find(tok[1]) : NULL;
+    if (!t) {
+        skip(c->info, line, "unknown instrument \"%s\"", n >= 2 ? tok[1] : "");
+        return;
+    }
+    fw_midi_router_set_play(&c->e->router, t->cls);
 }
 
 static void line_pass2(void* vctx, int line, char** tok, int n, int bad_quote) {
@@ -396,7 +415,7 @@ static void line_pass2(void* vctx, int line, char** tok, int n, int bad_quote) {
     if (c->pass == 2) { // modules first, so other lines may refer to any of them
         if (strcmp(k, "module") == 0) do_module(c, line, tok, n);
         else if (strcmp(k, "fernwire-patch") != 0 && strcmp(k, "param") != 0 && strcmp(k, "cable") != 0 &&
-                 strcmp(k, "map") != 0 && strcmp(k, "data") != 0)
+                 strcmp(k, "map") != 0 && strcmp(k, "data") != 0 && strcmp(k, "play") != 0)
             skip(c->info, line, "unknown line \"%s\"", k);
         return;
     }
@@ -404,6 +423,7 @@ static void line_pass2(void* vctx, int line, char** tok, int n, int bad_quote) {
     else if (strcmp(k, "cable") == 0) do_cable(c, line, tok, n);
     else if (strcmp(k, "map") == 0) do_map(c, line, tok, n);
     else if (strcmp(k, "data") == 0) do_data(c, line, tok, n);
+    else if (strcmp(k, "play") == 0) do_play(c, line, tok, n);
 }
 
 int fw_patch_load_text(FwEngine* e, const char* text, FwPatchLoadInfo* info) {
@@ -420,6 +440,7 @@ int fw_patch_load_text(FwEngine* e, const char* text, FwPatchLoadInfo* info) {
     fw_graph_clear(&e->graph);
     fw_learn_cancel(&e->router.learn);
     fw_learn_clear_all(&e->router.learn);
+    fw_midi_router_set_play(&e->router, NULL); // SYNTH unless the patch says otherwise
     c.pass = 2;
     for_lines(text, line_pass2, &c);
     c.pass = 3;
@@ -630,8 +651,11 @@ char* fw_patch_save_text(const FwEngine* e) {
     put(&b, "# Fernwire patch. Plain text: edit freely ('#' = comment).\n");
     put(&b, "# module <id> <TYPE> <x> <y> \"<label>\" [seed=<hex>]   (x = HP column, y = rack row)\n");
     put(&b, "# param <id> \"<PARAM>\" <value>\n# cable <from id> <output> <to id> <input>\n");
-    put(&b, "# map <channel> <cc> <id> \"<PARAM>\"   (MIDI learn)\n");
+    put(&b, "# map <channel> <cc> <id> \"<PARAM>\"   (MIDI learn; id \"play\": the PLAY buttons NEXT / PREV)\n");
+    put(&b, "# play <INSTRUMENT>   (what the keyboard plays: SYNTH, EPIANO ...)\n");
     put(&b, "# data <id> <first word> <hex words...>   (step patterns, scales; see the module's header)\n\n");
+    const FwModuleClass* play = fw_midi_router_play(&e->router);
+    put(&b, "play %s\n\n", play && play->instrument ? play->instrument : "SYNTH");
     for (int i = 0; i < g->n_nodes; ++i) {
         const FwNode* n = g->node[i];
         if (n->state != FW_NODE_LIVE) continue;
@@ -672,6 +696,11 @@ char* fw_patch_save_text(const FwEngine* e) {
         FwLearnTarget t;
         int ch, cc;
         if (!fw_learn_entry(&e->router.learn, i, &t, &ch, &cc)) continue;
+        if (t.id == FW_LEARN_ID_PLAY) {
+            if (!header++) put(&b, "\n");
+            put(&b, "map %d %d play \"%s\"\n", ch, cc, t.param == FW_LEARN_PLAY_NEXT ? "NEXT" : "PREV");
+            continue;
+        }
         const FwNode* n = fw_graph_node(g, t.id);
         if (!n || t.param >= n->m->cls->n_params) continue;
         if (!header++) put(&b, "\n");

@@ -20,6 +20,7 @@
 #include "engine/engine.h"
 #include "raylib.h"
 #include "dsp/scale.h"
+#include "rack/pads.h"
 #include "rack/edit.h"
 #include "rack/steps.h"
 #include "rack/view.h"
@@ -85,6 +86,7 @@ typedef struct {
     int key_pads_id;           // the PADS module the numpad plays (0 = none)
     unsigned key_pads_down;    // its pads held on the numpad (bit per pad)
     RackPadsLights pads_lights[RACK_PADS_MAX];
+    RkPadsTake pads_takes[RACK_PADS_MAX]; // each PADS module's record pass (one undo step)
     double last_click_time;
     Vector2 last_click_pos;
     char hover_text[128];

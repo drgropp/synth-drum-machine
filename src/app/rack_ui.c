@@ -94,6 +94,7 @@ void rack_ui_patch_loaded(RackUi* r, int version) {
     rk_edit_reset_history(&r->edit);
     cache_clear(r);
     memset(r->lights, 0, sizeof r->lights);
+    memset(r->pads_takes, 0, sizeof r->pads_takes);
     r->selected = 0;
     r->mode = RACK_IDLE;
     r->menu_open = r->browser_open = r->step_menu_open = false;
@@ -353,6 +354,13 @@ static void draw_switch(RackUi* r, const FwNode* n, const FwPanelWidget* w, int 
     const float kx = on ? sr.x + sr.width - sr.height / 2 : sr.x + sr.height / 2;
     fd_circle((Vector2){kx, sr.y + sr.height / 2}, fmaxf(1.0f, sr.height / 2 - 2.5f * z), on ? UI_BG : UI_TEXT_DIM);
     midi_ui_knob_overlay(r->midi, n->id, w->index, c, FW_SWITCH_W / 2 * z);
+    const char* unit = n->m->params[w->index].desc->unit;
+    if (unit && unit[0] == '|' && z >= 0.6f) { // a choice: say which (LISTEN: PLAY / OWN)
+        char name[16];
+        fw_param_format(n->m->params[w->index].desc, fw_param_target_value(&n->m->params[w->index]), name, sizeof name);
+        const int fs = (int)(7 * z);
+        DrawText(name, (int)(c.x - MeasureText(name, fs) / 2.0f), (int)(sr.y - fs - 2 * z), fs, on ? hex(n->type->color) : UI_TEXT_DIM);
+    }
 }
 
 static float light_level(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k, double now) {
@@ -547,21 +555,20 @@ static void pads_service(RackUi* r, bool keys_free) {
         FwNode* n = g->node[i];
         if (n->state != FW_NODE_LIVE || n->m->cls != &fw_pads_class) continue;
         FwPads* p = (FwPads*)n->m;
-        const bool rec = fw_param_target_value(&n->m->params[FW_PADS_P_RECORD]) > 0.5f;
-        FwPadsEvent ev;
-        int wrote = 0;
-        bool opened = false; // this frame's hits: one undo step (or part of a grid drag already open)
-        RkPadsRecorded last = {0};
-        while (fw_pads_next_event(p, &ev)) {
-            if (!rec || !ev.has_pos) continue;
-            if (!r->edit.data_open) rk_edit_data_begin(&r->edit, "record pads"), opened = true;
-            RkPadsRecorded one;
-            if (rk_pads_record(&r->edit, n->id, &ev, &one)) last = one, ++wrote;
-        }
-        if (opened) rk_edit_data_end(&r->edit);
+        RkPadsTake* take = NULL; // this module's record pass
+        for (int k = 0; k < RACK_PADS_MAX && !take; ++k)
+            if (r->pads_takes[k].id == n->id) take = &r->pads_takes[k];
+        for (int k = 0; k < RACK_PADS_MAX && !take; ++k)
+            if (!r->pads_takes[k].id || !fw_graph_node(g, r->pads_takes[k].id)) take = &r->pads_takes[k];
+        if (!take) take = &r->pads_takes[0];
+        int missed = 0;
+        RkPadsRecorded last = {0}, why = {0};
+        const int wrote = rk_pads_service(&r->edit, take, n->id, &last, &why, &missed);
         if (wrote)
             set_status(r, TextFormat("Recorded track %d step %d%s, pattern %c  (Ctrl+Z to undo)", last.track + 1, last.step + 1,
                                      last.accent ? " accent" : "", 'A' + last.pattern));
+        else if (missed)
+            set_status(r, TextFormat("%s RECORD: not recorded, %s", n->label, rk_pads_rec_reason_text(why.reason)));
         int pad, note;
         if (rk_pads_apply_learned(&r->edit, n->id, &pad, &note)) {
             char name[8];

@@ -68,6 +68,7 @@ FERNWIRE_SMOKE_MODULES=30 ./build/fernwire.exe   # frame times with a 30-module 
 | Up / Down | octave shift |
 | `1` or the KICK pad | hit the kick (higher on the pad = harder) |
 | SNARE `HIT`, HAT `CH` / `OH` pads | hit the snare, the closed or the open hat |
+| `PLAY  <  SYNTH  >` (top bar) | which instrument the keyboard, the piano and MIDI notes play: SYNTH (the MIDI-CV voice) or EPIANO. Right-click `<` / `>` to MIDI-learn them. See [Instruments](#instruments-play-and-epiano) |
 | Numeric keypad | the 16 pads of the first PADS module, in the keypad's shape (NumLock on or off); `KEY VEL` sets the velocity, Ctrl = accent (127). See [PADS](#pads) |
 | CLOCK `RUN` | start / stop the beat (the default patch starts running), `BPM` knob (`MIDI SYNC` on: MIDI clock takes over when it arrives) |
 | Step grids | click a step, drag to paint, right-click for its menu (see [Sequencers](#sequencers-and-the-drum-machine)) |
@@ -280,13 +281,74 @@ then up, and the numeric keypad plays them in its own shape:
   `QUANTIZE` on: the nearest step (swing-aware, the way DRUM SEQ plays it);
   off: the step that is playing. A hit at velocity 110 or more is an accent.
   A hit just before its step is already heard, so DRUM SEQ skips that step
-  once rather than playing it twice. Each frame's hits are one undo step
-  (Ctrl+Z). PADS needs its clock patched from the same CLOCK as the DRUM SEQ.
+  once rather than playing it twice. A whole pass, from switching `RECORD`
+  on to switching it off, is one undo step (Ctrl+Z takes the take out);
+  another edit in the middle of a pass starts a new step after it. No clock cable needed: with PADS clocked from the same output as
+  the DRUM SEQ a hit is placed to the sample; otherwise (no cable, or another
+  CLOCK) it goes where the DRUM SEQ is when the screen next updates (within a
+  frame). A hit that can't be recorded says why on the status line (the pad
+  records into no track, no DRUM SEQ, the DRUM SEQ isn't running). Note
+  repeat does need the `clock` cable.
 - **Faces.** Each pad shows its key, what it is patched to (`KICK`,
   `HAT open +1` = and one more cable, or for a pad without a cable the DRUM
   SEQ track and what that plays: `T3 HAT closed`), its note, and its track.
   Pads light on a hit (brighter = harder, accents in amber); a pad waiting
   for MIDI learn glows blue.
+
+## Instruments: PLAY and EPIANO
+
+An *instrument* is a module the keyboard plays: **SYNTH** (MIDI-CV, the
+synth voice it drives) and **EPIANO** so far. The top bar's `PLAY` chooses
+which one gets the notes, from the computer keys, the on-screen piano and
+MIDI. Switching lets go of what the old instrument was playing at the next
+block (the synth's gate drops, the piano's notes are damped and its pedal
+released: no stuck notes, no clicks). Right-click `<` or `>` for MIDI learn:
+a button (CC going above 63) then steps PLAY. `PLAY` and its MIDI mappings
+are saved in the patch (`play EPIANO`, `map 1 20 play "NEXT"`); an older
+patch plays SYNTH. A new instrument module joins the list on its own (its
+class names itself an instrument; `dsp/module.h`).
+
+Each instrument has `LISTEN`: **PLAY** (the default) = notes only while
+PLAY selects it; **OWN** = always, on its own `CHANNEL`, whatever PLAY says
+- for layers (two instruments on one channel) and splits (one each on two
+channels). MIDI-CV's `CHANNEL` (default 1) keeps working as before in PLAY
+mode; EPIANO's defaults to 0 = any.
+
+**EPIANO** is a physically modeled electric piano: no samples, 12 voices,
+stereo out (`l`, `r`). Two models behind the same knobs (`MODEL` switch):
+
+- **REED**: a struck steel reed (a cantilever: overtones at x6.27 and
+  x17.55, short-lived) read by an electrostatic pickup, whose output follows
+  1 / gap: steep as the reed swings toward the plate, flat as it swings
+  away. Played hard, that asymmetry is the bark.
+- **TINE**: a struck tine on a tone bar ringing at one pitch (the tine's
+  share dies fast, the bar's rings on: a two-stage decay), the bar's own
+  overtone (x2.76) and the tine's bell (x6.27), read by an electromagnetic
+  pickup: the voltage is the change of an offset, saturating magnetic flux,
+  bell-like when soft and growling when driven.
+
+| Knob | What it does |
+|---|---|
+| MODEL | REED / TINE (a new note uses the model; ringing notes keep theirs) |
+| TONE | lowpass, 900 Hz – 18 kHz |
+| DRIVE | how hard the pickup is driven: REED's bark, TINE's growl |
+| DECAY | ring time, x0.25 – x2 (low notes ring longest) |
+| HAMMER | soft – hard hammer: how much of the upper partials a hit excites |
+| SPREAD | per-key tuning spread, up to ±12 cents (fixed per key, like a real instrument) |
+| TREM RATE / TREM DEPTH | tremolo: REED level, TINE auto-pan (equal power) |
+| LEVEL | output level |
+| CHANNEL / LISTEN | see above |
+
+Velocity shortens the hammer's contact (brighter: more upper partials),
+louder attack noise and a bigger swing at the pickup (more bark / growl).
+The sustain pedal is CC 64; CC 123 lets go of the keys (the pedal still
+holds them), CC 120 damps everything. A 13th note steals a voice (a
+released one, the quietest, else the oldest), which fades out over 5 ms
+while the new note starts at once; a repeated key restrikes the same way.
+The voices run at 2x the sample rate, so the pickups' nonlinearity is
+oversampled, and are brought back down with the half-band decimator; then
+TONE, a 2-stage DC blocker, tremolo and LEVEL. 12 voices take about 4% of
+one core here.
 
 ## MIDI
 
@@ -298,7 +360,8 @@ is then a matter of cables, like any other signal:
 
 | Module | Outputs | MIDI it uses |
 |---|---|---|
-| **MIDI-CV** (the KEYBOARD panel) | `pitch` (1 V/oct + bend), `gate`, `retrig` (pulse on each new note), `vel` (0–10 V), `mod` (wheel, 0–10 V), `bend` (±5 V) | notes, pitch bend (± `BEND` semitones), CC 1, CC 120/123 on its `CHANNEL` (0 = omni; default 1) |
+| **MIDI-CV** (the KEYBOARD panel) | `pitch` (1 V/oct + bend), `gate`, `retrig` (pulse on each new note), `vel` (0–10 V), `mod` (wheel, 0–10 V), `bend` (±5 V) | notes, pitch bend (± `BEND` semitones), CC 1, CC 120/123 on its `CHANNEL` (0 = omni; default 1), while PLAY is SYNTH (or `LISTEN` OWN) |
+| **EPIANO** | `l`, `r` (audio) | notes, CC 64 / 120 / 123 on its `CHANNEL` (0 = any, the default), while PLAY is EPIANO (or `LISTEN` OWN). See [Instruments](#instruments-play-and-epiano) |
 | **MIDI-TRIG** (KICK NOTE) | `trig` (2 ms pulse), `accent` (velocity, 0–10 V) | its `NOTE` (default 36) on its `CHANNEL` (default 10). It *claims* that note: other MIDI modules don't see it. Its `trig` / `accent` inputs are passed through, so the clock and the note can share one kick |
 | **PADS** | `trig1-8` (2 ms pulse), `acc1-8` (velocity, 0–10 V) | each of its 16 pads has a note (GM drums by default) on its `CHANNEL` (default 10, 0 = any), claimed like MIDI-TRIG's; right-click a pad to MIDI learn it. See [PADS](#pads) |
 | **CLOCK** | `clock` (quarter notes), `16th` (16th notes, for the sequencers), `reset` (pulse on start), `run` (10 V while running), `accent` (downbeat CV) | with `MIDI SYNC` on: Clock, Start, Stop, Continue. Tempo from the clock, beats locked to every 24th tick; with no clock for 0.5 s it returns to its own `RUN` / `BPM` |
@@ -406,6 +469,8 @@ module 7 VCF 30 0 "VCF"                    # id, type, x (HP column), y (rack ro
 param 7 "CUTOFF" 400                       # value in the param's units
 cable 1 pitch 7 pitch                      # from id, output -> to id, input
 map 1 74 7 "CUTOFF"                        # MIDI channel, CC -> id, param (MIDI learn)
+map 1 20 play "NEXT"                       # ... or the PLAY buttons (NEXT / PREV)
+play EPIANO                                # what the keyboard plays (SYNTH if missing)
 data 9 0 00011111 00001010 ...             # id, first word, then up to 8 hex words
 ```
 
@@ -651,6 +716,8 @@ re-renders the visible panels once.
 | `src/dsp/seq_transport.h/.c` | Shared sequencer transport: clock / reset edges, step period, bars, pattern change at the bar |
 | `src/dsp/step_seq.h/.c` | STEP SEQ: 16 steps of pitch, gate, accent, slide, ratchet, probability; length, direction, 4 patterns |
 | `src/dsp/drum_seq.h/.c` | DRUM SEQ: 6 tracks x 16 steps, accents, per-track length / mute / probability, swing, 4 patterns |
+| `src/dsp/epiano.h/.c` | EPIANO: 12 voices + 4 fading, stealing, sustain, 2x rate and decimation, TONE, DC blocker, tremolo / auto-pan, MIDI |
+| `src/dsp/epiano_model.h`, `epiano_models.c` | EPIANO's model system and its two models, REED and TINE (modes, hammer, pickups) |
 | `src/dsp/drum_voice.h/.c` | Model system for SNARE and HAT: voice pool with raised-cosine fades (and choke), oversampled drive, DC blocker, manual hits |
 | `src/dsp/snare.h/.c` | SNARE module and its v1 model (two-mode body with pitch drop, band-passed noise wires) |
 | `src/dsp/hat.h/.c` | HAT module and its v1 model (six PolyBLEP squares + noise, band-pass / high-pass; closed, open, choke) |
@@ -715,7 +782,8 @@ re-renders the visible panels once.
 | `tests/test_rack_ui.c` | Panel layouts, hit-testing at six zoom levels, no-overlap layout (random drags), cable drag rules, undo / redo sequences (also while rendering), browser search, positions through `.fwp`, pad note |
 | `tests/test_movement.c` | LFO frequency and shapes, clock sync, divider ratios, S&H, quantizer with built-in and file scales |
 | `tests/test_seq.c` | Sequencers against CLOCK: sample-accurate steps, swing, ratchets, slide, seeded probability, pattern switch at the bar, lengths and directions, MIDI clock Start / Stop / Continue |
+| `tests/test_epiano.c` | EPIANO: pitch A0–C8 both models, velocity -> brightness and drive, sustain, click-free stealing and restrike, no DC, tremolo, CPU at 12 voices; PLAY switching with notes held, LISTEN OWN, learned PLAY buttons, PLAY in the patch |
 | `tests/test_drums.c` | SNARE and HAT: levels, accent, timing, no DC, click-free choke, manual hits |
-| `tests/test_pads.c` | PADS: click / key velocity, keypad layout, MIDI note mapping, channel, claiming, learn + undo, the pad menu, note repeat timing against the clock (every rate, two tempos, to the sample), live record quantize (swing, skip-once, take undo), pad labels |
+| `tests/test_pads.c` | PADS: click / key velocity, keypad layout, MIDI note mapping, channel, claiming, learn + undo, the pad menu, note repeat timing against the clock (every rate, two tempos, to the sample), live record quantize (swing, skip-once), recording without a PADS clock, one undo step per record pass, pad labels |
 | `tests/test_steps.c` | Step grid hit-testing, click / drag / menu edits and their undo, playhead, sequencer data through `.fwp` |
 | `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, MIDI-TRIG, router, learn by module id, settings round trip, fake MIDI device through the default patch |

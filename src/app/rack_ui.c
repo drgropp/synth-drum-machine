@@ -339,6 +339,12 @@ static void draw_knob(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k,
     const float ang = KNOB_START + KNOB_SWEEP * pos;
     fd_line(polar(c, kr * 0.2f * z, ang), polar(c, (kr - 2) * z, ang), fmaxf(1.5f, 2.6f * z), UI_TEXT);
     midi_ui_knob_overlay(r->midi, n->id, w->index, c, kr * z);
+    if (w->show_choice && !hot && z >= 0.6f) { // which choice, over the knob (MOD DEST: TONE)
+        char buf[24];
+        fw_param_format(d, fw_param_target_value(p), buf, sizeof buf);
+        const int fs = (int)(7 * z);
+        DrawText(buf, (int)(c.x - MeasureText(buf, fs) / 2.0f), (int)(c.y - (t1 + 3) * z - fs), fs, accent);
+    }
     if (hot) { // the value, in a little tag over the knob
         char buf[32];
         fw_param_format(d, fw_param_target_value(p), buf, sizeof buf);

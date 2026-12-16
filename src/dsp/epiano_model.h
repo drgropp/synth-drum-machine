@@ -38,9 +38,12 @@ typedef struct {
     float r[FW_EP_MODES];                    // per-sample decay while ringing
     float r_damp[FW_EP_MODES];               // per-sample decay once damped
     float amp[FW_EP_MODES];
+    float w[FW_EP_MODES];                    // each mode's unbent step (radians / sample)
+    float ratio;                             // the pitch ratio c / s were last set for (bend, vibrato)
     float onset, onset_step;                 // hammer contact: raised-cosine 0 -> 1
-    float drive;                             // pickup drive (knob x displacement scale)
-    float norm;                              // pickup gain normalisation
+    float drive;                             // pickup drive (knob x displacement scale): drive0 x the mod wheel
+    float norm;                              // pickup gain normalisation: norm0, kept level under the wheel / bend
+    float drive0, norm0;                     // as struck
     float w0;                                // fundamental step (radians / sample)
     float prev;                              // pickup memory (TINE: last flux)
     float noise, noise_decay, noise_lp, noise_coef; // attack noise: level, decay, lowpass
@@ -59,6 +62,13 @@ typedef struct FwEpModel {
     void (*strike)(FwEpVoice* v, const FwEpParams* p, float freq, float velocity);
     // One 2x-rate sample of displacement -> volts.
     float (*pickup)(FwEpVoice* v, float x);
+    // The DRIVE knob's part of the drive (the mod wheel's DRIVE scales by
+    // drive_k(knob + wheel) / drive_k(knob)), how the level normalisation
+    // follows it (norm ~ drive^-norm_exp), and whether the pickup reads the
+    // rate of change (its output rises with pitch: a bend divides it out).
+    float (*drive_k)(float knob);
+    float norm_exp;
+    int derivative;
 } FwEpModel;
 
 extern const FwEpModel fw_ep_model_reed; // struck steel reed, electrostatic pickup

@@ -27,6 +27,8 @@ void fw_ep_set_mode(FwEpVoice* v, int k, float freq, float amp, float t60, float
     v->r[k] = fw_ep_decay_r(t60, rate);
     v->r_damp[k] = fw_ep_decay_r(fminf(t60, t60_damped), rate);
     v->amp[k] = amp;
+    v->w[k] = (float)w;
+    v->ratio = 1.0f;
 }
 
 void fw_ep_set_voicing(FwEpVoice* v, float rate, float freq, float gain_db, float q, float lp_hz) {
@@ -108,10 +110,11 @@ static void tine_strike(FwEpVoice* v, const FwEpParams* p, float freq, float vel
     fw_ep_set_mode(v, 4, 17.55f * freq, 0.035f * a * fw_ep_hammer_weight(17.55f * freq, tip) / wp, 0.4f * ping_t, 0.03f,
                    rate);
     // Drive: the knob, and the hit (a hard one swings further into the bend).
-    v->drive = (0.3f + 4.0f * p->drive) * (0.3f + 1.2f * velocity * velocity); // growl only near the top
+    v->drive = (0.3f + 4.0f * p->drive) * (0.3f + 1.2f * velocity * velocity); // tine_drive_k x the hit // growl only near the top
     const float slope = powf(1.0f + TINE_BIAS * TINE_BIAS, -1.5f); // g'(b): small-signal gain
     v->norm = 1.0f / (slope * v->drive * fmaxf(v->w0, 1e-5f));
     v->prev = g_flux(TINE_BIAS); // at rest: no step on the first sample
+    v->drive0 = v->drive, v->norm0 = v->norm;
     set_noise(v, rate, 0.05f * velocity * velocity * (0.4f + p->hammer), 0.008f, 3000.0f + 6000.0f * velocity);
     fw_ep_set_voicing(v, rate, 550.0f, -10.0f, 0.6f, 0.0f); // a scoop: round and glassy, no boxiness
 }
@@ -123,7 +126,9 @@ static float tine_pickup(FwEpVoice* v, float x) {
     return out;
 }
 
-const FwEpModel fw_ep_model_tine = {"TINE", tine_strike, tine_pickup};
+static float tine_drive_k(float knob) { return 0.3f + 4.0f * knob; }
+
+const FwEpModel fw_ep_model_tine = {"TINE", tine_strike, tine_pickup, tine_drive_k, 1.0f, 1};
 
 // ---------------------------------------------------------------- REED
 //
@@ -165,9 +170,10 @@ static void reed_strike(FwEpVoice* v, const FwEpParams* p, float freq, float vel
     fw_ep_set_mode(v, 1, freq, 0.55f * a, tf, 0.1f, rate);
     fw_ep_set_mode(v, 2, 6.27f * freq, 0.45f * a * fw_ep_hammer_weight(6.27f * freq, tc) / w0, tick_t, 0.03f, rate);
     // Drive: the knob, and the hit (a hard one swings past the plates' edge).
-    const float k = 1.5f + 5.0f * p->drive;
+    const float k = 1.5f + 5.0f * p->drive; // reed_drive_k
     v->drive = k * (2.2f + 0.6f * velocity); // even soft: a little past the knee (reedy)
     v->norm = 0.28f / sqrtf(k); // the knob adds bark more than level
+    v->drive0 = v->drive, v->norm0 = v->norm;
     set_noise(v, rate, 0.16f * velocity * velocity * (0.4f + p->hammer), 0.012f, 500.0f + 1500.0f * velocity); // thunk
     // The top opens with the hit (soft: dark; hard: the bark comes through).
     fw_ep_set_voicing(v, rate, 700.0f, 10.0f, 0.7f, 2500.0f + 6500.0f * velocity * velocity);
@@ -178,4 +184,6 @@ static float reed_pickup(FwEpVoice* v, float x) {
     return c / (1.0f - REED_ASYM * c) * v->norm;
 }
 
-const FwEpModel fw_ep_model_reed = {"REED", reed_strike, reed_pickup};
+static float reed_drive_k(float knob) { return 1.5f + 5.0f * knob; }
+
+const FwEpModel fw_ep_model_reed = {"REED", reed_strike, reed_pickup, reed_drive_k, 0.5f, 0};

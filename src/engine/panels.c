@@ -21,6 +21,7 @@
 
 #define KNOB(px, py, i) {.kind = FW_W_KNOB, .x = (px), .y = (py), .index = (i)}
 #define SKNOB(px, py, i) {.kind = FW_W_KNOB_SMALL, .x = (px), .y = (py), .index = (i)}
+#define CHOICE(px, py, i) {.kind = FW_W_KNOB_SMALL, .x = (px), .y = (py), .index = (i), .show_choice = 1}
 #define SWITCH(px, py, i) {.kind = FW_W_SWITCH, .x = (px), .y = (py), .index = (i)}
 #define IN(px, py, i) {.kind = FW_W_IN, .x = (px), .y = (py), .index = (i)}
 #define OUT(px, py, i) {.kind = FW_W_OUT, .x = (px), .y = (py), .index = (i)}
@@ -283,7 +284,8 @@ static const FwPanelWidget fw_panel_epiano_w[] = {
     KNOB(235, 140, FW_EP_P_TREM_DEPTH),
     KNOB(34, 208, FW_EP_P_LEVEL), SKNOB(101, 208, FW_EP_P_CHANNEL), SWITCH(168, 208, FW_EP_P_LISTEN),
     LIGHT(235, 208, "VOICES", l_ep_voices, FW_LIGHT_LEVEL, 0xC9A26B),
-    OUT(101, 310, FW_EP_OUT_L), OUT(168, 310, FW_EP_OUT_R),
+    SKNOB(34, 296, FW_EP_P_BEND), OUT(101, 310, FW_EP_OUT_L), OUT(168, 310, FW_EP_OUT_R),
+    CHOICE(235, 296, FW_EP_P_MOD_DEST),
 };
 LAYOUT(fw_panel_epiano, 18, ep_tag);
 

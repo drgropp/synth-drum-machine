@@ -22,6 +22,8 @@ static const FwParamDesc k_params[FW_EP_NUM_PARAMS] = {
     {"LEVEL", "", 0.0f, 1.0f, 0.7f, FW_CURVE_LINEAR, 20.0f},
     {"CHANNEL", "ch", 0.0f, 16.0f, 0.0f, FW_CURVE_STEP, 0.0f}, // 0 = any
     {"LISTEN", "|PLAY|OWN", 0.0f, 1.0f, 0.0f, FW_CURVE_STEP, 0.0f},
+    {"BEND", "st", 0.0f, 12.0f, 2.0f, FW_CURVE_STEP, 0.0f},
+    {"MOD DEST", "|TREM DEPTH|DRIVE|TONE|VIBRATO", 0.0f, 3.0f, 0.0f, FW_CURVE_STEP, 0.0f},
 };
 
 #define OUT_GAIN 8.0f // volts for a full-scale voice at LEVEL 1
@@ -156,6 +158,15 @@ void fw_epiano_release_all(FwEpiano* e) {
     }
 }
 
+void fw_epiano_bend(FwEpiano* e, float amount) { e->bend = fw_clampf(amount, -1.0f, 1.0f); }
+void fw_epiano_mod(FwEpiano* e, float amount) { e->mod = fw_clampf(amount, 0.0f, 1.0f); }
+
+void fw_epiano_reset_controllers(FwEpiano* e) {
+    e->bend = 0.0f; // the smoothed values glide back: no step
+    e->mod = 0.0f;
+    fw_epiano_sustain(e, 0);
+}
+
 int fw_epiano_midi(FwModule* m, const FwMidiMsg* msg) {
     FwEpiano* e = (FwEpiano*)m;
     const FwMidiEvent ev = fw_midi_decode(*msg);
@@ -164,8 +175,11 @@ int fw_epiano_midi(FwModule* m, const FwMidiMsg* msg) {
     switch (ev.type) {
     case FW_MIDI_EV_NOTE_ON: fw_epiano_note_on(e, ev.a, ev.b); break;
     case FW_MIDI_EV_NOTE_OFF: fw_epiano_note_off(e, ev.a); break;
+    case FW_MIDI_EV_BEND: fw_epiano_bend(e, ev.bend); break;
     case FW_MIDI_EV_CC:
-        if (ev.a == 64) fw_epiano_sustain(e, ev.b >= 64);
+        if (ev.a == 1) fw_epiano_mod(e, (float)ev.b / 127.0f);
+        else if (ev.a == 121) fw_epiano_reset_controllers(e);
+        else if (ev.a == 64) fw_epiano_sustain(e, ev.b >= 64);
         else if (ev.a == 120) fw_epiano_release_all(e);
         else if (ev.a == 123)
             for (int i = 0; i < FW_EP_SLOTS; ++i)
@@ -176,11 +190,43 @@ int fw_epiano_midi(FwModule* m, const FwMidiMsg* msg) {
     return 0;
 }
 
+// Per chunk of FW_EP_CHUNK samples: the pitch ratio (bend, vibrato) and the
+// mod wheel's drive factor for each model.
+typedef struct {
+    float ratio[FW_BLOCK / FW_EP_CHUNK + 1];
+    float drive_f[2][FW_BLOCK / FW_EP_CHUNK + 1]; // [REED, TINE]
+} EpControl;
+
+// Retune a voice's modes to `ratio` and set its live drive (phases carry on:
+// a bend is a glide, never a step).
+static void voice_controls(FwEpSlot* s, float ratio, float f) {
+    FwEpVoice* v = &s->v;
+    if (ratio != v->ratio) {
+        for (int k = 0; k < v->n_modes; ++k) {
+            const float w = v->w[k] * ratio;
+            v->c[k] = cosf(w);
+            v->s[k] = sinf(w);
+        }
+        v->ratio = ratio;
+    }
+    v->drive = v->drive0 * f;
+    float norm = v->norm0;
+    if (f != 1.0f) norm *= powf(f, -s->model->norm_exp);
+    if (s->model->derivative) norm /= ratio; // a coil reads the rate of change: the same level bent up or down
+    v->norm = norm;
+}
+
 // One voice, n2 samples at the 2x rate, added into out.
-static void render_slot(FwEpSlot* s, float* out, int n2) {
+static void render_slot(FwEpSlot* s, float* out, int n2, const EpControl* ctl) {
     FwEpVoice* v = &s->v;
     const int nm = v->n_modes;
-    for (int i = 0; i < n2; ++i) {
+    const int tine = s->model == &fw_ep_model_tine;
+    for (int i = 0, c = 0, chunk_end = 0; i < n2; ++i) {
+        if (i == chunk_end) { // a new chunk: pitch and drive for it
+            voice_controls(s, ctl->ratio[c], ctl->drive_f[tine][c]);
+            ++c;
+            chunk_end += 2 * FW_EP_CHUNK;
+        }
         float x = 0.0f;
         for (int k = 0; k < nm; ++k) {
             const float re = v->re[k], im = v->im[k];
@@ -228,6 +274,9 @@ static void ep_reset(FwModule* m) {
     e->tone_z = e->dc_x1 = e->dc_y1 = e->dc_x2 = e->dc_y2 = 0.0f;
     e->dc_r = expf(-2.0f * FW_PI * 5.0f / m->sample_rate);
     e->trem_phase = 0.0f;
+    e->bend = e->bend_now = e->mod = e->mod_now = 0.0f;
+    e->bend_coeff = fw_onepole_coeff(FW_EP_BEND_MS, m->sample_rate);
+    e->mod_coeff = fw_onepole_coeff(FW_EP_MOD_MS, m->sample_rate);
     atomic_store_explicit(&e->ui_voices, 0, memory_order_relaxed);
 }
 
@@ -237,10 +286,42 @@ static void ep_process(FwModule* m, int n) {
     const float rate = fw_param_advance(&m->params[FW_EP_P_TREM_RATE], n);
     fw_param_advance(&m->params[FW_EP_P_CHANNEL], n);
     fw_param_advance(&m->params[FW_EP_P_LISTEN], n);
+    const float range = fw_param_advance(&m->params[FW_EP_P_BEND], n);
+    const int dest = (int)lroundf(fw_param_advance(&m->params[FW_EP_P_MOD_DEST], n));
     const int tine = knob(e, FW_EP_P_MODEL) > 0.5f;
     const float tone = m->params[FW_EP_P_TONE].value;
     const float fc = fminf(900.0f * powf(20.0f, tone), 0.45f * m->sample_rate);
-    const float g = tanf(FW_PI * fc / m->sample_rate), G = g / (1.0f + g);
+    const float g = tanf(FW_PI * fc / m->sample_rate);
+    float G = g / (1.0f + g);
+    const float dphase = rate / m->sample_rate;
+
+    // The controllers, smoothed per sample; the voices follow per chunk.
+    float modv[FW_BLOCK];
+    EpControl ctl;
+    const float drive_knob = m->params[FW_EP_P_DRIVE].value;
+    for (int s = 0; s < n; ++s) {
+        e->bend_now += (e->bend - e->bend_now) * e->bend_coeff;
+        e->mod_now += (e->mod - e->mod_now) * e->mod_coeff;
+        if (fabsf(e->bend_now) < 1e-9f && e->bend == 0.0f) e->bend_now = 0.0f; // settle exactly (no denormals)
+        if (e->mod_now < 1e-9f && e->mod == 0.0f) e->mod_now = 0.0f;
+        modv[s] = e->mod_now;
+        if (s % FW_EP_CHUNK == 0) {
+            const int c = s / FW_EP_CHUNK;
+            float semis = e->bend_now * range;
+            if (dest == FW_EP_MOD_VIBRATO && e->mod_now > 0.0f) {
+                float ph = e->trem_phase + dphase * (float)s;
+                ph -= floorf(ph);
+                semis += FW_EP_VIBRATO_ST * e->mod_now * sinf(2.0f * FW_PI * ph);
+            }
+            ctl.ratio[c] = semis == 0.0f ? 1.0f : exp2f(semis / 12.0f);
+            for (int k = 0; k < 2; ++k) {
+                const FwEpModel* md = k ? &fw_ep_model_tine : &fw_ep_model_reed;
+                ctl.drive_f[k][c] = dest == FW_EP_MOD_DRIVE && e->mod_now > 0.0f
+                                        ? md->drive_k(fminf(1.0f, drive_knob + e->mod_now)) / md->drive_k(drive_knob)
+                                        : 1.0f;
+            }
+        }
+    }
 
     float buf2[2 * FW_BLOCK];
     memset(buf2, 0, sizeof(float) * (size_t)(2 * n));
@@ -248,7 +329,7 @@ static void ep_process(FwModule* m, int n) {
     for (int i = 0; i < FW_EP_SLOTS; ++i) {
         FwEpSlot* s = &e->slot[i];
         if (!s->active) continue;
-        render_slot(s, buf2, 2 * n);
+        render_slot(s, buf2, 2 * n, &ctl);
         if (s->active && !s->fading && energy(s) < 3e-5f) s->active = 0; // rung out
         sounding += s->active && !s->fading;
     }
@@ -256,8 +337,14 @@ static void ep_process(FwModule* m, int n) {
 
     float* L = m->out[FW_EP_OUT_L];
     float* R = m->out[FW_EP_OUT_R];
-    const float dphase = rate / m->sample_rate;
     for (int s = 0; s < n; ++s) {
+        if (dest == FW_EP_MOD_TONE && modv[s] > 0.0f) { // the wheel opens TONE on top of the knob
+            const float fm = fminf(900.0f * powf(20.0f, fminf(1.0f, tone + modv[s])), 0.45f * m->sample_rate);
+            const float gm = tanf(FW_PI * fm / m->sample_rate);
+            G = gm / (1.0f + gm);
+        } else if (dest == FW_EP_MOD_TONE) {
+            G = g / (1.0f + g);
+        }
         float x = e->oversample ? fw_os_down(&e->os, &buf2[2 * s]) : buf2[2 * s];
         const float v = (x - e->tone_z) * G; // TONE: one-pole lowpass (TPT)
         x = v + e->tone_z;
@@ -271,7 +358,8 @@ static void ep_process(FwModule* m, int n) {
         const float y = y1 - e->dc_x2 + e->dc_r * e->dc_y2;
         e->dc_x2 = y1;
         e->dc_y2 = fabsf(y) < 1e-20f ? 0.0f : y;
-        const float depth = fw_param_next(&m->params[FW_EP_P_TREM_DEPTH]);
+        float depth = fw_param_next(&m->params[FW_EP_P_TREM_DEPTH]);
+        if (dest == FW_EP_MOD_TREM) depth = fminf(1.0f, depth + modv[s]);
         const float level = fw_param_next(&m->params[FW_EP_P_LEVEL]) * OUT_GAIN;
         e->trem_phase += dphase;
         if (e->trem_phase >= 1.0f) e->trem_phase -= 1.0f;
@@ -296,9 +384,15 @@ static void ep_carry(FwModule* to, const FwModule* from) {
     d->os = s->os;
     d->tone_z = s->tone_z, d->dc_x1 = s->dc_x1, d->dc_y1 = s->dc_y1, d->trem_phase = s->trem_phase;
     d->dc_x2 = s->dc_x2, d->dc_y2 = s->dc_y2;
+    d->bend = s->bend, d->bend_now = s->bend_now, d->mod = s->mod, d->mod_now = s->mod_now;
 }
 
-static void ep_release_all(FwModule* m) { fw_epiano_release_all((FwEpiano*)m); }
+// PLAY switched away: let go of the notes, and of the bend and the wheel
+// (gliding back), so nothing is left bent when PLAY comes back.
+static void ep_release_all(FwModule* m) {
+    fw_epiano_release_all((FwEpiano*)m);
+    fw_epiano_reset_controllers((FwEpiano*)m);
+}
 
 const FwModuleClass fw_epiano_class = {
     "EPIANO", FW_EP_NUM_IN, FW_EP_NUM_OUT, FW_EP_NUM_PARAMS, NULL, k_out, k_params, ep_reset, ep_process, fw_epiano_midi, 0,

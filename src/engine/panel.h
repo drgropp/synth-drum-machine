@@ -59,6 +59,7 @@ typedef struct {
     float (*light)(const FwModule* m); // lights: any thread-safe read (atomics)
     FwLightMode mode;
     uint32_t color;   // light colour 0xRRGGBB; 0 = the module's accent
+    int show_choice;  // knob of a choice param: print the current choice above it (EPIANO's MOD DEST)
 } FwPanelWidget;
 
 typedef struct {

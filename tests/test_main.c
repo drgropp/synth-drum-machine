@@ -101,6 +101,9 @@ int g_failures = 0;
     X(test_epiano_models_differ)      \
     X(test_epiano_model_character)    \
     X(test_epiano_model_reaches_engine) \
+    X(test_epiano_pitch_bend)         \
+    X(test_epiano_mod_wheel)          \
+    X(test_bend_mod_switching)        \
     X(test_rack_layout_no_overlap)    \
     X(test_rack_cable_drag)           \
     X(test_rack_undo_sequences)       \

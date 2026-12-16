@@ -47,9 +47,16 @@ enum {
     FW_EP_P_LEVEL,
     FW_EP_P_CHANNEL,    // 0 = any
     FW_EP_P_LISTEN,     // PLAY / OWN
+    FW_EP_P_BEND,       // pitch bend range, semitones (0..12, default 2)
+    FW_EP_P_MOD_DEST,   // what the mod wheel adds to: TREM DEPTH / DRIVE / TONE / VIBRATO
     FW_EP_NUM_PARAMS
 };
 enum { FW_EP_MODEL_REED, FW_EP_MODEL_TINE };
+enum { FW_EP_MOD_TREM, FW_EP_MOD_DRIVE, FW_EP_MOD_TONE, FW_EP_MOD_VIBRATO };
+#define FW_EP_BEND_MS 5.0f      // bend glides between MIDI steps (no zipper)
+#define FW_EP_MOD_MS 10.0f      // the wheel too
+#define FW_EP_VIBRATO_ST 0.5f   // vibrato depth at full wheel: +/- half a semitone (at TREM RATE)
+#define FW_EP_CHUNK 8           // samples per pitch / drive update of the voices
 
 typedef struct {
     FwEpVoice v;
@@ -74,6 +81,10 @@ typedef struct {
     int oversample; // 1 normally (tests may compare 0: no decimation filter, every other sample)
     atomic_int ui_voices; // notes sounding (UI light)
     atomic_uint ui_notes; // note-ons so far
+    // MIDI controllers: target (as received) and smoothed.
+    float bend, bend_now; // -1..1
+    float mod, mod_now;   // 0..1
+    float bend_coeff, mod_coeff;
 } FwEpiano;
 
 extern const FwModuleClass fw_epiano_class;
@@ -86,6 +97,9 @@ void fw_epiano_note_on(FwEpiano* e, int note, int velocity); // velocity 1..127 
 void fw_epiano_note_off(FwEpiano* e, int note);
 void fw_epiano_sustain(FwEpiano* e, int down);
 void fw_epiano_release_all(FwEpiano* e); // damp everything, pedal up
+void fw_epiano_bend(FwEpiano* e, float amount); // -1..1 (x BEND semitones); smoothed
+void fw_epiano_mod(FwEpiano* e, float amount);  // 0..1 (the wheel); smoothed
+void fw_epiano_reset_controllers(FwEpiano* e);  // bend centre, wheel down, pedal up (CC 121; PLAY switching)
 
 // --- any thread ---
 int fw_epiano_voices(const FwEpiano* e);        // notes sounding (fading ones not counted)

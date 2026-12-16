@@ -139,13 +139,21 @@ int fw_midi_cv_midi(FwModule* m, const FwMidiMsg* msg) {
     case FW_MIDI_EV_CC:
         if (e.a == 1) fw_midi_cv_mod(k, (float)e.b / 127.0f);
         if (e.a == 120 || e.a == 123) fw_midi_cv_all_off(k);
+        if (e.a == 121) fw_midi_cv_bend(k, 0.0f), fw_midi_cv_mod(k, 0.0f); // reset all controllers
         break;
     default: break;
     }
     return 0;
 }
 
-static void kb_release_all(FwModule* m) { fw_midi_cv_all_off((FwMidiCv*)m); }
+// PLAY switched away: the gate drops, and bend and the wheel glide back to
+// rest, so nothing is left bent when PLAY comes back to SYNTH.
+static void kb_release_all(FwModule* m) {
+    FwMidiCv* k = (FwMidiCv*)m;
+    fw_midi_cv_all_off(k);
+    fw_midi_cv_bend(k, 0.0f);
+    fw_midi_cv_mod(k, 0.0f);
+}
 
 const FwModuleClass fw_midi_cv_class = {
     "MIDI-CV", FW_MCV_NUM_IN, FW_MCV_NUM_OUT, FW_MCV_NUM_PARAMS, NULL, k_out, k_params, kb_reset, kb_process,

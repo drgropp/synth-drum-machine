@@ -350,9 +350,22 @@ models' levels stay within 2.3 dB of each other.
 | TREM RATE / TREM DEPTH | tremolo: REED level, TINE auto-pan (equal power) |
 | LEVEL | output level |
 | CHANNEL / LISTEN | see above |
+| BEND | pitch bend range, 0 – 12 semitones (default ±2) |
+| MOD DEST | what the mod wheel (CC 1) adds to: TREM DEPTH (default), DRIVE, TONE or VIBRATO (±½ semitone at full wheel, at TREM RATE). The panel shows the choice |
 
 Velocity shortens the hammer's contact (brighter: more upper partials),
 louder attack noise and a bigger swing at the pickup (more bark / growl).
+**Bend and the wheel.** Pitch bend bends every sounding voice (and the
+next ones) by up to ±`BEND` semitones. It glides between MIDI's steps
+(5 ms), and each voice is retuned every 8 samples with its waveform
+carrying on, so there's no zipper and no click. TINE's level stays the
+same bent up or down. The mod wheel glides too (10 ms) and adds on top of
+its destination's knob, up to the knob's top: TREM DEPTH 0.3 with the wheel
+at 0.4 plays like TREM DEPTH 0.7. Both follow `CHANNEL` (PLAY or OWN). When
+PLAY switches away from an instrument, its bend and wheel glide back to
+rest along with its notes (SYNTH too), so nothing is left bent. CC 121
+(reset all controllers) does the same, and lifts the pedal.
+
 The sustain pedal is CC 64; CC 123 lets go of the keys (the pedal still
 holds them), CC 120 damps everything. A 13th note steals a voice (a
 released one, the quietest, else the oldest), which fades out over 5 ms
@@ -372,8 +385,8 @@ is then a matter of cables, like any other signal:
 
 | Module | Outputs | MIDI it uses |
 |---|---|---|
-| **MIDI-CV** (the KEYBOARD panel) | `pitch` (1 V/oct + bend), `gate`, `retrig` (pulse on each new note), `vel` (0–10 V), `mod` (wheel, 0–10 V), `bend` (±5 V) | notes, pitch bend (± `BEND` semitones), CC 1, CC 120/123 on its `CHANNEL` (0 = omni; default 1), while PLAY is SYNTH (or `LISTEN` OWN) |
-| **EPIANO** | `l`, `r` (audio) | notes, CC 64 / 120 / 123 on its `CHANNEL` (0 = any, the default), while PLAY is EPIANO (or `LISTEN` OWN). See [Instruments](#instruments-play-and-epiano) |
+| **MIDI-CV** (the KEYBOARD panel) | `pitch` (1 V/oct + bend), `gate`, `retrig` (pulse on each new note), `vel` (0–10 V), `mod` (wheel, 0–10 V), `bend` (±5 V) | notes, pitch bend (± `BEND` semitones), CC 1, CC 120/121/123 on its `CHANNEL` (0 = omni; default 1), while PLAY is SYNTH (or `LISTEN` OWN); bend and the wheel return to rest when PLAY switches away |
+| **EPIANO** | `l`, `r` (audio) | notes, pitch bend (± `BEND` semitones), CC 1 (to `MOD DEST`), CC 64 / 120 / 121 / 123 on its `CHANNEL` (0 = any, the default), while PLAY is EPIANO (or `LISTEN` OWN). See [Instruments](#instruments-play-and-epiano) |
 | **MIDI-TRIG** (KICK NOTE) | `trig` (2 ms pulse), `accent` (velocity, 0–10 V) | its `NOTE` (default 36) on its `CHANNEL` (default 10). It *claims* that note: other MIDI modules don't see it. Its `trig` / `accent` inputs are passed through, so the clock and the note can share one kick |
 | **PADS** | `trig1-8` (2 ms pulse), `acc1-8` (velocity, 0–10 V) | each of its 16 pads has a note (GM drums by default) on its `CHANNEL` (default 10, 0 = any), claimed like MIDI-TRIG's; right-click a pad to MIDI learn it. See [PADS](#pads) |
 | **CLOCK** | `clock` (quarter notes), `16th` (16th notes, for the sequencers), `reset` (pulse on start), `run` (10 V while running), `accent` (downbeat CV) | with `MIDI SYNC` on: Clock, Start, Stop, Continue. Tempo from the clock, beats locked to every 24th tick; with no clock for 0.5 s it returns to its own `RUN` / `BPM` |
@@ -794,7 +807,7 @@ re-renders the visible panels once.
 | `tests/test_rack_ui.c` | Panel layouts, hit-testing at six zoom levels, no-overlap layout (random drags), cable drag rules, undo / redo sequences (also while rendering), browser search, positions through `.fwp`, pad note |
 | `tests/test_movement.c` | LFO frequency and shapes, clock sync, divider ratios, S&H, quantizer with built-in and file scales |
 | `tests/test_seq.c` | Sequencers against CLOCK: sample-accurate steps, swing, ratchets, slide, seeded probability, pattern switch at the bar, lengths and directions, MIDI clock Start / Stop / Continue |
-| `tests/test_epiano.c` | EPIANO: the two models differ (spectra of the same notes, threshold 6 dB mean / 3 dB least; each model's character: REED's odd bark, dark sustain, thick middle; TINE's ping, pure sustain, growl, long decay), MODEL reaches the engine (edit, undo, patch load) and the header, pitch A0–C8 both models, velocity -> brightness and drive, sustain, click-free stealing and restrike, no DC, tremolo, CPU at 12 voices; PLAY switching with notes held, LISTEN OWN, learned PLAY buttons, PLAY in the patch |
+| `tests/test_epiano.c` | EPIANO: pitch bend (range 2/7/12 st both ways and models, glide of a coarse bend, no click on a full jump, channel, CC 121), the mod wheel (each destination, knob + wheel = knob, glide), bend and wheel on both instruments and their reset when PLAY switches (LISTEN OWN kept); the two models differ (spectra of the same notes, threshold 6 dB mean / 3 dB least; each model's character: REED's odd bark, dark sustain, thick middle; TINE's ping, pure sustain, growl, long decay), MODEL reaches the engine (edit, undo, patch load) and the header, pitch A0–C8 both models, velocity -> brightness and drive, sustain, click-free stealing and restrike, no DC, tremolo, CPU at 12 voices; PLAY switching with notes held, LISTEN OWN, learned PLAY buttons, PLAY in the patch |
 | `tests/test_drums.c` | SNARE and HAT: levels, accent, timing, no DC, click-free choke, manual hits |
 | `tests/test_pads.c` | PADS: click / key velocity, keypad layout, MIDI note mapping, channel, claiming, learn + undo, the pad menu, note repeat timing against the clock (every rate, two tempos, to the sample), live record quantize (swing, skip-once), recording without a PADS clock, one undo step per record pass, pad labels |
 | `tests/test_steps.c` | Step grid hit-testing, click / drag / menu edits and their undo, playhead, sequencer data through `.fwp` |

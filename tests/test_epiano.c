@@ -18,6 +18,8 @@
 #include "midi/midi_cv.h"
 #include "midi/midi_learn.h"
 #include "midi/midi_router.h"
+#include "rack/edit.h"
+#include "rack/view.h"
 #include "test.h"
 #include "tu_engine.h"
 
@@ -290,11 +292,17 @@ void test_epiano_no_dc(void) {
         static const int chord[] = {36, 48, 55, 60, 64, 67};
         for (int k = 0; k < 6; ++k) fw_epiano_note_on(&g_ep, chord[k], 127);
         render(&g_ep, 0, SR * 3);
-        double mean_l = 0.0, mean_r = 0.0;
-        for (int i = SR; i < 3 * SR; ++i) mean_l += g_l[i], mean_r += g_r[i];
-        mean_l /= 2 * SR, mean_r /= 2 * SR;
+        // DC = the Hann-weighted mean over 1-3 s (a plain mean lets the
+        // decaying tones themselves leak in at ~0.1-0.3% of their level).
+        double mean_l = 0.0, mean_r = 0.0, wsum = 0.0;
+        for (int i = SR; i < 3 * SR; ++i) {
+            const double w = 0.5 - 0.5 * cos(2.0 * 3.14159265358979323846 * (i - SR) / (2.0 * SR));
+            mean_l += w * g_l[i], mean_r += w * g_r[i], wsum += w;
+        }
+        mean_l /= wsum, mean_r /= wsum;
         const double level = rms(g_l + SR, 2 * SR);
-        CHECK(fabs(mean_l) < 0.002 * level && fabs(mean_r) < 0.002 * level && level > 0.5);
+        // (level > 0.2 V: still sounding 1-3 s in; REED rings shorter than TINE)
+        CHECK(fabs(mean_l) < 0.002 * level && fabs(mean_r) < 0.002 * level && level > 0.2);
         printf("    %s DC, 6-note chord at full drive: mean %.5f V / %.5f V (rms %.2f V)\n", model ? "TINE" : "REED",
                mean_l, mean_r, level);
     }
@@ -460,4 +468,324 @@ void test_instrument_switching(void) {
     // An older patch (no play line) plays the SYNTH.
     CHECK(fw_patch_load_classic(&g_e) == 0 && fw_midi_router_play(&g_e.router) == &fw_midi_cv_class);
     printf("    PLAY: SYNTH <-> EPIANO with notes held (released at the next block, no step), LISTEN OWN, learned buttons, in the patch\n");
+}
+
+// ---------------------------------------------------------------- the two models, by ear
+
+// In-place radix-2 FFT (n a power of two).
+static void fft(double* re, double* im, int n) {
+    for (int i = 1, j = 0; i < n; ++i) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            double t = re[i]; re[i] = re[j]; re[j] = t;
+            t = im[i]; im[i] = im[j]; im[j] = t;
+        }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        const double a = -2.0 * 3.14159265358979323846 / len;
+        for (int i = 0; i < n; i += len)
+            for (int k = 0; k < len / 2; ++k) {
+                const double wr = cos(a * k), wi = sin(a * k);
+                const double xr = re[i + k + len / 2] * wr - im[i + k + len / 2] * wi;
+                const double xi = re[i + k + len / 2] * wi + im[i + k + len / 2] * wr;
+                re[i + k + len / 2] = re[i + k] - xr, im[i + k + len / 2] = im[i + k] - xi;
+                re[i + k] += xr, im[i + k] += xi;
+            }
+    }
+}
+
+#define FFT_N 16384
+static double g_re[FFT_N], g_im[FFT_N];
+
+// Power spectrum (Hann) of x[at .. at + n), n <= FFT_N (zero-padded); g_re holds |X|^2.
+static void power(const float* x, int at, int n) {
+    for (int i = 0; i < FFT_N; ++i) {
+        g_re[i] = i < n ? x[at + i] * (0.5 - 0.5 * cos(2.0 * 3.14159265358979323846 * i / (n - 1))) : 0.0;
+        g_im[i] = 0.0;
+    }
+    fft(g_re, g_im, FFT_N);
+    for (int i = 0; i <= FFT_N / 2; ++i) g_re[i] = g_re[i] * g_re[i] + g_im[i] * g_im[i];
+}
+
+// Energy between f1 and f2 Hz in the last power().
+static double band(double f1, double f2) {
+    double s = 0.0;
+    for (int i = (int)ceil(f1 * FFT_N / SR); i <= (int)(f2 * FFT_N / SR) && i <= FFT_N / 2; ++i) s += g_re[i];
+    return s;
+}
+
+#define N_BANDS 22 // third octaves relative to the pitch: f0 x 0.5 .. x 64 (timbre, not pitch)
+// Third-octave levels around multiples of f0, in dB relative to the
+// segment's total (loudness matched); bands above 16 kHz count as silent.
+static void profile(const float* x, int at, int n, double f0, double* db) {
+    power(x, at, n);
+    double e[N_BANDS], tot = 1e-30;
+    for (int b = 0; b < N_BANDS; ++b) {
+        const double fc = f0 * pow(2.0, (b - 3) / 3.0);
+        e[b] = fc > 16000.0 ? 0.0 : band(fc * pow(2.0, -1.0 / 6.0), fc * pow(2.0, 1.0 / 6.0));
+        tot += e[b];
+    }
+    for (int b = 0; b < N_BANDS; ++b) db[b] = 10.0 * log10(e[b] / tot + 1e-12);
+}
+
+// Mean |dB difference| over the bands that matter (above -50 dB in either).
+static double profile_distance(const double* a, const double* b) {
+    double s = 0.0;
+    int k = 0;
+    for (int i = 0; i < N_BANDS; ++i)
+        if (a[i] > -50.0 || b[i] > -50.0) s += fabs(fmax(a[i], -60.0) - fmax(b[i], -60.0)), ++k;
+    return k ? s / k : 0.0;
+}
+
+// One note, default knobs, 2.5 s (0.6 s held); left channel in g_l.
+static void play_note(int model, int note, int vel) {
+    fresh(model);
+    fw_epiano_note_on(&g_ep, note, vel);
+    render(&g_ep, 0, SR * 6 / 10);
+    fw_epiano_note_off(&g_ep, note);
+    render(&g_ep, SR * 6 / 10, SR * 19 / 10);
+}
+
+// Harmonic h's energy (+/- a quarter tone) in the last power().
+static double harm(double f0, int h) { return band(h * f0 * 0.97, h * f0 * 1.03); }
+
+#define ATTACK_N (SR * 8 / 100) // 0 .. 80 ms: the strike
+#define BODY_AT (SR * 15 / 100) // 150 .. 490 ms: the sustain
+#define BODY_N 16384
+
+// The same notes on both models: their spectra must differ clearly. The
+// distance is the mean difference of loudness-matched third-octave levels
+// (dB), attack and sustain each; THRESHOLD: >= 6 dB on average over the
+// notes, and no single note/segment under 3 dB. (For scale: the same model
+// one semitone apart measures about 1-2 dB; a pure sine vs a square wave of
+// the same pitch about 15 dB.)
+void test_epiano_models_differ(void) {
+    static const int notes[] = {40, 52, 60, 67, 76};
+    static const int vels[] = {50, 120};
+    double sum = 0.0, worst = 1e9, lvl[2] = {0, 0};
+    int k = 0;
+    for (size_t ni = 0; ni < sizeof notes / sizeof *notes; ++ni)
+        for (size_t vi = 0; vi < 2; ++vi) {
+            double pa[2][N_BANDS], pb[2][N_BANDS];
+            play_note(FW_EP_MODEL_REED, notes[ni], vels[vi]);
+            lvl[0] += rms(g_l, SR);
+            const double f0 = note_hz(notes[ni]);
+            profile(g_l, 0, ATTACK_N, f0, pa[0]);
+            profile(g_l, BODY_AT, BODY_N, f0, pa[1]);
+            play_note(FW_EP_MODEL_TINE, notes[ni], vels[vi]);
+            lvl[1] += rms(g_l, SR);
+            profile(g_l, 0, ATTACK_N, f0, pb[0]);
+            profile(g_l, BODY_AT, BODY_N, f0, pb[1]);
+            printf("      note %d vel %3d: attack %.1f dB, sustain %.1f dB\n", notes[ni], vels[vi],
+                   profile_distance(pa[0], pb[0]), profile_distance(pa[1], pb[1]));
+            for (int s = 0; s < 2; ++s) {
+                const double d = profile_distance(pa[s], pb[s]);
+                sum += d, ++k;
+                worst = fmin(worst, d);
+            }
+        }
+    // Calibration: one model a semitone apart must read as close.
+    double c1[N_BANDS], c2[N_BANDS];
+    play_note(FW_EP_MODEL_TINE, 60, 100);
+    profile(g_l, BODY_AT, BODY_N, note_hz(60), c1);
+    play_note(FW_EP_MODEL_TINE, 61, 100);
+    profile(g_l, BODY_AT, BODY_N, note_hz(61), c2);
+    const double same = profile_distance(c1, c2);
+    printf("    REED vs TINE spectra: mean %.1f dB, least %.1f dB (need >= 6 / 3); TINE C4 vs C#4: %.1f dB\n",
+           sum / k, worst, same);
+    // Not just a level difference: the same notes come out about as loud (within 4 dB).
+    const double ldb = 20.0 * log10(lvl[0] / lvl[1]);
+    printf("    level REED vs TINE over the same notes (first second): %+.1f dB\n", ldb);
+    CHECK(fabs(ldb) < 4.0);
+    CHECK(sum / k >= 6.0);
+    CHECK(worst >= 3.0);
+    CHECK(same < 3.0);
+}
+
+// Energy of the last power() above f Hz over the total.
+static double share_above(double f) { return band(f, SR / 2.0) / (band(20.0, SR / 2.0) + 1e-30); }
+static double dbr(double r) { return 10.0 * log10(r + 1e-30); }
+
+// The character each model is meant to have, by ear:
+//   REED: odd-harmonic bark when hard, percussive attack, dark-going sustain,
+//         thick midrange;
+//   TINE: a high ping in the attack (even soft), a pure sustain that growls
+//         when hard, a long decay.
+void test_epiano_model_character(void) {
+    const int note = 52; // E3
+    const double f0 = note_hz(note);
+    // REED hard: odd harmonics over even in the attack.
+    play_note(FW_EP_MODEL_REED, note, 120);
+    power(g_l, 0, ATTACK_N);
+    const double odd = harm(f0, 3) + harm(f0, 5) + harm(f0, 7), even = harm(f0, 2) + harm(f0, 4) + harm(f0, 6);
+    const double odd_even = dbr(odd / even), reed_h3 = dbr(harm(f0, 3) / harm(f0, 1));
+    const double reed_top_attack = share_above(2500.0);
+    power(g_l, BODY_AT, BODY_N);
+    const double reed_top_body = share_above(2500.0);
+
+    // TINE soft: the ping (partials from x5 up) in the attack, a pure body.
+    play_note(FW_EP_MODEL_TINE, note, 50);
+    power(g_l, 0, ATTACK_N);
+    const double tine_ping = share_above(5.0 * f0);
+    power(g_l, BODY_AT, BODY_N);
+    double tine_soft_h = 0.0;
+    for (int h = 2; h <= 8; ++h) tine_soft_h += harm(f0, h);
+    tine_soft_h /= harm(f0, 1);
+
+    play_note(FW_EP_MODEL_REED, note, 50);
+    power(g_l, 0, ATTACK_N);
+    const double reed_ping = share_above(5.0 * f0);
+    power(g_l, BODY_AT, BODY_N);
+    double reed_soft_h = 0.0;
+    for (int h = 2; h <= 8; ++h) reed_soft_h += harm(f0, h);
+    reed_soft_h /= harm(f0, 1);
+    // TINE hard: the growl (harmonics in the body, hard over soft).
+    play_note(FW_EP_MODEL_TINE, note, 127);
+    power(g_l, BODY_AT, BODY_N);
+    double tine_hard_h = 0.0;
+    for (int h = 2; h <= 8; ++h) tine_hard_h += harm(f0, h);
+    tine_hard_h /= harm(f0, 1);
+    // Midrange: C3's sustain (velocity 100), harmonics 2-6 (260 Hz - 790 Hz) over the fundamental.
+    double mid[2];
+    for (int model = 0; model < 2; ++model) {
+        play_note(model, 48, 100);
+        power(g_l, BODY_AT, BODY_N);
+        double h26 = 0.0;
+        for (int h = 2; h <= 6; ++h) h26 += harm(note_hz(48), h);
+        mid[model] = dbr(h26 / harm(note_hz(48), 1));
+    }
+    // Decay with the key held: level 2.0-2.5 s against 0.1-0.3 s.
+    double fall[2];
+    for (int model = 0; model < 2; ++model) {
+        fresh(model);
+        fw_epiano_note_on(&g_ep, 60, 100);
+        render(&g_ep, 0, SR * 5 / 2);
+        fall[model] = 20.0 * log10(rms(g_l + 2 * SR, SR / 2) / rms(g_l + SR / 10, SR / 5));
+    }
+    printf("    REED hard: odd/even harmonics %+.1f dB, H3 %+.1f dB re H1; top (>2.5 kHz) %.1f dB attack -> %.1f dB "
+           "sustain; C3 sustain H2-H6 re H1 %.1f dB (TINE %.1f dB)\n",
+           odd_even, reed_h3, dbr(reed_top_attack), dbr(reed_top_body), mid[0], mid[1]);
+    printf("    TINE: ping (x5 and up) in a soft attack %.1f dB (REED %.1f dB); body harmonics soft %.1f%% (REED %.1f%%), "
+           "hard %.1f%%\n",
+           dbr(tine_ping), dbr(reed_ping), 100.0 * tine_soft_h, 100.0 * reed_soft_h, 100.0 * tine_hard_h);
+    printf("    decay, key held, C4: 2 s later REED %.1f dB, TINE %.1f dB\n", fall[0], fall[1]);
+    CHECK(odd_even > 6.0 && reed_h3 > -20.0);      // REED barks in odd harmonics
+    CHECK(dbr(reed_top_body) < dbr(reed_top_attack) - 10.0); // ... and its sustain goes dark
+    CHECK(mid[0] > mid[1] + 4.0);                  // ... with a thicker middle
+    CHECK(dbr(tine_ping) > dbr(reed_ping) + 6.0);   // TINE pings, even soft
+    CHECK(tine_soft_h < 0.5 * reed_soft_h && tine_soft_h < 0.05); // a pure sustain when soft
+    CHECK(tine_hard_h > 5.0 * tine_soft_h);        // ... that growls when hard
+    CHECK(fall[1] > fall[0] + 6.0);                // TINE rings longer
+}
+
+// ---------------------------------------------------------------- MODEL reaches the audio engine
+
+static float g_cap[SR];
+
+// Play C4 (velocity 100) through the router on the engine, capture 0.34 s
+// of the engine's left output after the first 150 ms, then let go and wait
+// until it is silent. Returns the model the sounding voice used.
+static const FwEpModel* engine_note(FwEpiano* ep) {
+    tu_route(&g_e, fw_midi_note_on(1, 60, 100));
+    const FwEpModel* used = NULL;
+    const int skip = BODY_AT / FW_BLOCK, take = BODY_N / FW_BLOCK;
+    for (int b = 0; b < skip + take; ++b) {
+        fw_engine_render(&g_e, g_st, FW_BLOCK);
+        if (b >= skip) // what is heard: the engine's output (left), EPIANO -> OUTPUT
+            for (int i = 0; i < FW_BLOCK; ++i) g_cap[(b - skip) * FW_BLOCK + i] = g_st[2 * i];
+        for (int i = 0; i < FW_EP_SLOTS && !used; ++i)
+            if (ep->slot[i].active && ep->slot[i].note == 60) used = ep->slot[i].model;
+    }
+    tu_route(&g_e, fw_midi_note_off(1, 60));
+    for (int b = 0; b < 400 && fw_epiano_voices(ep) > 0; ++b) fw_engine_render(&g_e, g_st, FW_BLOCK);
+    for (int b = 0; b < 40; ++b) fw_engine_render(&g_e, g_st, FW_BLOCK); // the fades too
+    return used;
+}
+
+// Which model the captured sound is: distance of its spectrum to each
+// model's own (rendered directly); returns REED/TINE or -1 if unclear.
+static int sounds_like(void) {
+    double cap[N_BANDS], ref[2][N_BANDS];
+    profile(g_cap, 0, BODY_N, note_hz(60), cap);
+    for (int model = 0; model < 2; ++model) {
+        play_note(model, 60, 100);
+        profile(g_l, BODY_AT, BODY_N, note_hz(60), ref[model]);
+    }
+    const double d0 = profile_distance(cap, ref[0]), d1 = profile_distance(cap, ref[1]);
+    return d0 + 3.0 < d1 ? FW_EP_MODEL_REED : d1 + 3.0 < d0 ? FW_EP_MODEL_TINE : -1;
+}
+
+static FwEpiano* node_epiano(int* id) {
+    for (int i = 0; i < g_e.graph.n_nodes; ++i) {
+        FwNode* n = g_e.graph.node[i];
+        if (n->m && n->m->cls == &fw_epiano_class) {
+            if (id) *id = n->id;
+            return (FwEpiano*)n->m;
+        }
+    }
+    return NULL;
+}
+
+static const char* node_tag(int id) {
+    const FwNode* n = fw_graph_node(&g_e.graph, id);
+    const FwPanelLayout* lay = n ? rk_panel(n->type) : NULL;
+    return lay && lay->tag ? lay->tag(n->m) : "";
+}
+
+// The MODEL switch, moved the way the panel moves it (an edit with undo),
+// changes what the engine plays and what the panel's header says; and the
+// model a patch was saved with is the one it plays after loading.
+void test_epiano_model_reaches_engine(void) {
+    tu_engine_empty(&g_e, SR);
+    int id = fw_graph_add(&g_e.graph, "EPIANO", NULL, 0, 2, 0, 0);
+    const int out = fw_graph_add(&g_e.graph, "OUTPUT", NULL, 20, 2, 0, 0);
+    CHECK(fw_graph_connect_named(&g_e.graph, id, "l", out, "l") == 0 && fw_graph_connect_named(&g_e.graph, id, "r", out, "r") == 0);
+    fw_engine_pump(&g_e);
+    tu_adopt(&g_e);
+    FwEpiano* ep = node_epiano(&id);
+    CHECK(ep != NULL);
+    if (!ep) return;
+    fw_midi_router_set_play(&g_e.router, &fw_epiano_class);
+    static RkEdit ed;
+    rk_edit_init(&ed, &g_e.graph, &g_e.router.learn);
+
+    // Default: TINE.
+    CHECK(engine_note(ep) == &fw_ep_model_tine && sounds_like() == FW_EP_MODEL_TINE);
+    CHECK(strcmp(node_tag(id), "TINE") == 0);
+    // Switch to REED as the panel does: the next note is REED, by its sound too.
+    rk_edit_param_set(&ed, id, FW_EP_P_MODEL, 0.0f);
+    rk_edit_param_end(&ed);
+    CHECK(strcmp(node_tag(id), "REED") == 0);
+    CHECK(engine_note(ep) == &fw_ep_model_reed && sounds_like() == FW_EP_MODEL_REED);
+    // Undo: back to TINE.
+    const char* what = NULL;
+    CHECK(rk_edit_undo(&ed, &what) == 0);
+    CHECK(strcmp(node_tag(id), "TINE") == 0 && engine_note(ep) == &fw_ep_model_tine);
+    CHECK(rk_edit_redo(&ed, &what) == 0 && strcmp(node_tag(id), "REED") == 0);
+
+    // Patches, both ways: saved REED loads REED, saved TINE loads TINE.
+    for (int want = 0; want < 2; ++want) {
+        fw_param_set_value(&ep->m.params[FW_EP_P_MODEL], (float)want);
+        char* text = fw_patch_save_text(&g_e);
+        CHECK(text != NULL);
+        if (!text) break;
+        fw_param_set_value(&ep->m.params[FW_EP_P_MODEL], (float)!want); // the live one differs
+        FwPatchLoadInfo info;
+        CHECK(fw_patch_load_text(&g_e, text, &info) == 0 && info.skipped == 0);
+        fw_free(text);
+        tu_adopt(&g_e);
+        ep = node_epiano(&id);
+        CHECK(ep != NULL);
+        if (!ep) break;
+        fw_midi_router_set_play(&g_e.router, &fw_epiano_class);
+        CHECK(lroundf(fw_param_target_value(&ep->m.params[FW_EP_P_MODEL])) == want);
+        CHECK(strcmp(node_tag(id), want ? "TINE" : "REED") == 0);
+        const FwEpModel* used = engine_note(ep);
+        CHECK(used == (want ? &fw_ep_model_tine : &fw_ep_model_reed) && sounds_like() == want);
+    }
+    rk_edit_free(&ed);
+    fw_engine_free(&g_e);
+    printf("    MODEL switch -> engine: edit, undo / redo, patch save + load (both models): voice model, sound and header agree\n");
 }

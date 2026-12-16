@@ -317,19 +317,31 @@ mode; EPIANO's defaults to 0 = any.
 **EPIANO** is a physically modeled electric piano: no samples, 12 voices,
 stereo out (`l`, `r`). Two models behind the same knobs (`MODEL` switch):
 
-- **REED**: a struck steel reed (a cantilever: overtones at x6.27 and
-  x17.55, short-lived) read by an electrostatic pickup, whose output follows
-  1 / gap: steep as the reed swings toward the plate, flat as it swings
-  away. Played hard, that asymmetry is the bark.
-- **TINE**: a struck tine on a tone bar ringing at one pitch (the tine's
-  share dies fast, the bar's rings on: a two-stage decay), the bar's own
-  overtone (x2.76) and the tine's bell (x6.27), read by an electromagnetic
-  pickup: the voltage is the change of an offset, saturating magnetic flux,
-  bell-like when soft and growling when driven.
+- **REED**: warm, thick and percussive. A felt-struck steel reed (a
+  cantilever: its fundamental loses part of its energy at once, a short
+  metallic tick at x6.27) in an electrostatic pickup comb. The pickup's
+  response is symmetric and saturating, so a hard hit squares the
+  waveform off: an odd-harmonic **bark**. Softer hits keep a reedy edge, and
+  the 1 / gap offset adds warmth (2nd harmonic). The preamp and speaker add
+  a midrange bump (700 Hz) and a top that opens with velocity, so the sustain
+  goes dark as the note dies. Shorter decay than TINE.
+- **TINE**: bell-like and round. A tine on a tone bar: a clear high **ping**
+  (the tine's own modes at x6.27 and x17.55, struck by its hard tip, so it
+  is there even when played softly) over a nearly pure, long sustain (the
+  bar holds its energy: two-stage decay). The electromagnetic pickup reads
+  the change of a saturating flux, clean when soft; played hard the swing
+  runs into the saturation and the tone **growls** (that drive rises with
+  velocity squared). A scooped midrange (−10 dB at 550 Hz) keeps it glassy.
+
+The two are voiced to differ by ear and are tested for it (see
+`tests/test_epiano.c`). The same notes on each, loudness-matched: the
+spectra differ by 11 dB on average (third-octave bands relative to the
+pitch, attack and sustain), and at least 3.6 dB on every note tested. The
+models' levels stay within 2.3 dB of each other.
 
 | Knob | What it does |
 |---|---|
-| MODEL | REED / TINE (a new note uses the model; ringing notes keep theirs) |
+| MODEL | REED / TINE: the panel header shows which (a new note uses the model; ringing notes keep theirs) |
 | TONE | lowpass, 900 Hz – 18 kHz |
 | DRIVE | how hard the pickup is driven: REED's bark, TINE's growl |
 | DECAY | ring time, x0.25 – x2 (low notes ring longest) |
@@ -782,7 +794,7 @@ re-renders the visible panels once.
 | `tests/test_rack_ui.c` | Panel layouts, hit-testing at six zoom levels, no-overlap layout (random drags), cable drag rules, undo / redo sequences (also while rendering), browser search, positions through `.fwp`, pad note |
 | `tests/test_movement.c` | LFO frequency and shapes, clock sync, divider ratios, S&H, quantizer with built-in and file scales |
 | `tests/test_seq.c` | Sequencers against CLOCK: sample-accurate steps, swing, ratchets, slide, seeded probability, pattern switch at the bar, lengths and directions, MIDI clock Start / Stop / Continue |
-| `tests/test_epiano.c` | EPIANO: pitch A0–C8 both models, velocity -> brightness and drive, sustain, click-free stealing and restrike, no DC, tremolo, CPU at 12 voices; PLAY switching with notes held, LISTEN OWN, learned PLAY buttons, PLAY in the patch |
+| `tests/test_epiano.c` | EPIANO: the two models differ (spectra of the same notes, threshold 6 dB mean / 3 dB least; each model's character: REED's odd bark, dark sustain, thick middle; TINE's ping, pure sustain, growl, long decay), MODEL reaches the engine (edit, undo, patch load) and the header, pitch A0–C8 both models, velocity -> brightness and drive, sustain, click-free stealing and restrike, no DC, tremolo, CPU at 12 voices; PLAY switching with notes held, LISTEN OWN, learned PLAY buttons, PLAY in the patch |
 | `tests/test_drums.c` | SNARE and HAT: levels, accent, timing, no DC, click-free choke, manual hits |
 | `tests/test_pads.c` | PADS: click / key velocity, keypad layout, MIDI note mapping, channel, claiming, learn + undo, the pad menu, note repeat timing against the clock (every rate, two tempos, to the sample), live record quantize (swing, skip-once), recording without a PADS clock, one undo step per record pass, pad labels |
 | `tests/test_steps.c` | Step grid hit-testing, click / drag / menu edits and their undo, playhead, sequencer data through `.fwp` |

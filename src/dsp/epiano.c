@@ -206,7 +206,8 @@ static void render_slot(FwEpSlot* s, float* out, int n2) {
             v->noise_lp *= 0.99f;
             if (fabsf(v->noise_lp) < 1e-9f) v->noise_lp = 0.0f; // no denormals
         }
-        y += v->noise_lp;
+        y = fw_ep_voice(v, y + v->noise_lp); // the model's voicing (pickup circuit, amp)
+        if (fabsf(v->lp_z) < 1e-20f) v->lp_z = v->eq_z1 = v->eq_z2 = 0.0f; // no denormals
         if (s->fading) {
             y *= 0.5f + 0.5f * cosf(FW_PI * fw_minf(s->fade, 1.0f));
             s->fade += s->fade_step;

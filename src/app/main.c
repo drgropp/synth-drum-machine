@@ -101,6 +101,16 @@ static FwMidiCv* first_midi_cv(void) {
     return n ? (FwMidiCv*)n->m : NULL;
 }
 
+// The model of the newest voice sounding on an EPIANO (smoke run).
+static const char* smoke_last_model(const FwNode* n) {
+    if (!n) return "-";
+    const FwEpiano* e = (const FwEpiano*)n->m;
+    const FwEpSlot* best = NULL;
+    for (int i = 0; i < FW_EP_SLOTS; ++i)
+        if (e->slot[i].active && (!best || e->slot[i].age > best->age)) best = &e->slot[i];
+    return best && best->model ? best->model->name : "none";
+}
+
 static uint64_t patch_hash(void) {
     const int play = fw_instrument_index(fw_midi_router_play(&g_engine.router));
     return rk_patch_hash(&g_engine.graph, &g_engine.router.learn) ^ (uint64_t)(play + 1) * 0x9E3779B97F4A7C15ull;
@@ -872,7 +882,7 @@ int main(void) {
                 FwNode* en = fw_graph_node(g, eid);
                 if (en) rk_view_fit(&r->view, rk_node_rect(en), 1.6f);
             }
-            for (int k = 0; k < 3; ++k) a->key_down[k == 0 ? 0 : k == 1 ? 4 : 7] = frame >= 161 && frame < 172; // C3 E3 G3
+            for (int k = 0; k < 3; ++k) a->key_down[k == 0 ? 0 : k == 1 ? 4 : 7] = (frame >= 161 && frame < 165) || (frame >= 166 && frame < 172); // C3 E3 G3, again after the MODEL flip
             if (frame == 172) step_play(a, -1); // back to SYNTH
             if (frame == 80) { // drag a new cable from the VCF's lp output (scripted pointer)
                 FwNode* vcf = fw_graph_find_type(g, "VCF");
@@ -1006,10 +1016,20 @@ int main(void) {
                            fw_pads_hits((FwPads*)pn->m, 1), fw_pads_last_velocity((FwPads*)pn->m, 1),
                            fw_pads_hits((FwPads*)pn->m, 12), fw_pads_learning((FwPads*)pn->m) + 1);
             }
+            if (frame == 165) { // flip MODEL to REED the way the panel switch does (after its art was cached as TINE)
+                FwNode* en = fw_graph_find_type(&g_engine.graph, "EPIANO");
+                if (en) {
+                    rk_edit_param_set(&a->rack.edit, en->id, FW_EP_P_MODEL, 0.0f);
+                    rk_edit_param_end(&a->rack.edit);
+                }
+            }
             if (frame == 168) TakeScreenshot(TextFormat("%s-epiano.png", shot_base));
             if (frame == 169) {
                 FwNode* en = fw_graph_find_type(&g_engine.graph, "EPIANO");
                 FwMidiCv* kb = first_midi_cv();
+                printf("smoke: EPIANO MODEL switch -> %s, header tag %s, last voice model %s\n",
+                       en ? (fw_param_get_norm(&en->m->params[FW_EP_P_MODEL]) > 0.5f ? "TINE" : "REED") : "-",
+                       en ? fw_epiano_model((FwEpiano*)en->m)->name : "-", smoke_last_model(en));
                 printf("smoke: PLAY %s, chord on the keys: EPIANO %u note-ons, %d voices (the test player's notes too), "
                        "synth note %d (-1 silent, -2 none in the patch)\n",
                        fw_midi_router_play(&g_engine.router)->instrument,

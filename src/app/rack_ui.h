@@ -42,7 +42,8 @@ typedef struct {
     RenderTexture2D rt;
     float zoom;
     int w, h;
-    bool seen; // visible this frame
+    bool seen;    // visible this frame
+    char tag[24]; // the panel tag it was drawn with (EPIANO: the model): redrawn when it changes
 } RackCache;
 
 typedef struct {

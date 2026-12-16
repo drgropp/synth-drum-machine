@@ -23,7 +23,7 @@
 
 #include <stdint.h>
 
-#define FW_EP_MODES 4
+#define FW_EP_MODES 5
 
 // The knobs as a model reads them (smoothed, 0..1 unless noted).
 typedef struct {
@@ -44,6 +44,11 @@ typedef struct {
     float w0;                                // fundamental step (radians / sample)
     float prev;                              // pickup memory (TINE: last flux)
     float noise, noise_decay, noise_lp, noise_coef; // attack noise: level, decay, lowpass
+    // Voicing: what the pickup's circuit and the instrument's amp do to its
+    // signal, per model (REED: a midrange bump and a dark top; TINE: a scoop).
+    // A peaking biquad (TDF-II) then a one-pole lowpass (lp_c = 1: none).
+    float eq_b0, eq_b1, eq_b2, eq_a1, eq_a2, eq_z1, eq_z2;
+    float lp_c, lp_z;
     uint32_t rng;
     float freq;
 } FwEpVoice;
@@ -63,5 +68,15 @@ extern const FwEpModel fw_ep_model_tine; // struck tine + tone bar, electromagne
 float fw_ep_decay_r(float t60, float rate);                 // per-sample factor for -60 dB in t60 s
 float fw_ep_hammer_weight(float freq, float contact_s);     // contact spectrum: 1 at DC, falling above 1/contact
 void fw_ep_set_mode(FwEpVoice* v, int k, float freq, float amp, float t60, float t60_damped, float rate);
+// The voicing: a peak / dip of gain_db at freq (width q), then a lowpass at lp_hz (0 = none).
+void fw_ep_set_voicing(FwEpVoice* v, float rate, float freq, float gain_db, float q, float lp_hz);
+// ... applied to one 2x-rate sample (the host calls it after the pickup).
+static inline float fw_ep_voice(FwEpVoice* v, float x) {
+    const float y = v->eq_b0 * x + v->eq_z1;
+    v->eq_z1 = v->eq_b1 * x - v->eq_a1 * y + v->eq_z2;
+    v->eq_z2 = v->eq_b2 * x - v->eq_a2 * y;
+    v->lp_z += v->lp_c * (y - v->lp_z);
+    return v->lp_z;
+}
 
 #endif

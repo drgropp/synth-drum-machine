@@ -265,7 +265,12 @@ static RackCache* cache_for(RackUi* r, const FwNode* n) {
     }
     c->seen = true;
     const float zoom = r->view.zoom;
-    if (c->rt.id && c->zoom == zoom) return c;
+    // The tag (a model name) follows a switch: the cached art must too.
+    const FwPanelLayout* lay = rk_panel(n->type);
+    const char* tag = lay->tag ? lay->tag(n->m) : "";
+    const bool tag_same = strncmp(c->tag, tag, sizeof c->tag - 1) == 0;
+    if (c->rt.id && c->zoom == zoom && tag_same) return c;
+    snprintf(c->tag, sizeof c->tag, "%s", tag);
     const int ss = 2; // supersampled (there's no MSAA): smooth edges and text
     const float s = zoom * (float)ss;
     const int w = (int)ceilf(rk_panel(n->type)->hp * FW_HP_PX * s), h = (int)ceilf(FW_PANEL_H * s);

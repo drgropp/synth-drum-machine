@@ -25,6 +25,7 @@
 #include "engine/engine.h"
 #include "engine/patch_file.h"
 #include "engine/registry.h"
+#include "io/patch_list.h"
 #include "midi/midi_cv.h"
 #include "midi/midi_learn.h"
 #include "midi/pads.h"
@@ -42,7 +43,8 @@
 #define TOP_H 44
 #define STATUS_H 18
 #define PIANO_H 100
-#define MAX_FILES 64
+#define MAX_FILES 256 // .fwp files the LOAD dialog lists (patches/ and its subfolders)
+#define LOAD_ROWS 22  // rows the LOAD dialog shows at once (the wheel scrolls the rest)
 #define PERIOD_FRAMES 256 // 5.3 ms at 48 kHz
 #define FW_KB_NOTES 25    // on-screen / computer keyboard: C3..C5
 #define KB_BASE_NOTE 48   // MIDI note of its lowest key (C3)
@@ -85,8 +87,9 @@ typedef struct {
     uint64_t saved_hash; // rk_patch_hash() when last loaded / saved
     bool persist;        // false in smoke mode
     Modal modal;
-    char files[MAX_FILES][256];
+    FwPatchEntry files[MAX_FILES]; // the LOAD list, in sections (io/patch_list.h)
     int n_files;
+    int load_scroll;
     char save_name[48];
 
     // Debug list of the graph (F12).
@@ -296,7 +299,8 @@ static void load_builtin(App* a, int i) {
 
 static void save_patch(App* a, const char* path) {
     if (!a->persist) return;
-    if (!DirectoryExists(a->patch_dir)) MakeDirectory(a->patch_dir);
+    const char* dir = GetDirectoryPath(path);
+    if (dir[0] && !DirectoryExists(dir)) MakeDirectory(dir); // patches/mine/ on the first save
     if (fw_patch_save_file(&g_engine, path) != 0) {
         snprintf(a->status, sizeof a->status, "Could not save %.500s", path);
         return;
@@ -306,12 +310,24 @@ static void save_patch(App* a, const char* path) {
     snprintf(a->status, sizeof a->status, "Saved %.500s", path);
 }
 
+// SAVE / Ctrl+S: in place for a patch from a subfolder of patches/, else
+// into patches/mine/ under its name (io/patch_list.h): the shipped patches
+// are never overwritten, the user's land in the backed-up folder.
+static void save_current(App* a) {
+    char path[600];
+    fw_patch_save_target(a->patch_dir, a->patch_path, path, sizeof path);
+    save_patch(a, path);
+}
+
 static void open_load(App* a) {
     a->n_files = 0;
+    a->load_scroll = 0;
     if (DirectoryExists(a->patch_dir)) {
-        FilePathList list = LoadDirectoryFilesEx(a->patch_dir, ".fwp", false);
-        for (unsigned i = 0; i < list.count && a->n_files < MAX_FILES; ++i)
-            snprintf(a->files[a->n_files++], sizeof a->files[0], "%s", list.paths[i]);
+        FilePathList list = LoadDirectoryFilesEx(a->patch_dir, ".fwp", true); // subfolders too
+        static const char* paths[MAX_FILES];
+        const int n = list.count < MAX_FILES ? (int)list.count : MAX_FILES;
+        for (int i = 0; i < n; ++i) paths[i] = list.paths[i];
+        a->n_files = fw_patch_list_build(a->patch_dir, paths, n, a->files, MAX_FILES);
         UnloadDirectoryFiles(list);
     }
     a->modal = MODAL_LOAD;
@@ -323,58 +339,106 @@ static void open_save_as(App* a) {
     a->modal = MODAL_SAVE_AS;
 }
 
+// The LOAD list as rows: a header per section (patches/, mine/, other
+// subfolders, built-in), then its patches.
+typedef struct {
+    int file;    // index into a->files, or -1
+    int builtin; // built-in patch index, or -1 (both -1: a section header)
+    char header[300];
+} LoadRow;
+
+static int load_rows(const App* a, LoadRow* rows, int max) {
+    int n = 0;
+    for (int i = 0; i < a->n_files && n < max; ++i) {
+        const char* sec = a->files[i].section;
+        if (i == 0 || strcmp(sec, a->files[i - 1].section) != 0) {
+            LoadRow* h = &rows[n++];
+            h->file = h->builtin = -1;
+            if (!sec[0]) snprintf(h->header, sizeof h->header, "patches/");
+            else if (strcmp(sec, FW_PATCH_MINE_DIR) == 0)
+                snprintf(h->header, sizeof h->header, "mine/   (your patches: SAVE puts them here)");
+            else snprintf(h->header, sizeof h->header, "%.250s/", sec);
+            if (n >= max) break;
+        }
+        rows[n].file = i, rows[n].builtin = -1, rows[n].header[0] = 0;
+        ++n;
+    }
+    if (n < max) {
+        rows[n].file = rows[n].builtin = -1;
+        snprintf(rows[n++].header, sizeof rows[0].header, "built-in");
+    }
+    for (int i = 0; i < fw_patch_builtin_count() && n < max; ++i) {
+        rows[n].file = -1, rows[n].builtin = i, rows[n].header[0] = 0;
+        ++n;
+    }
+    return n;
+}
+
 // Modal dialogs: a list of patches to load, or a name to save as.
 static void draw_modal(App* a) {
     if (a->modal == MODAL_NONE) return;
     ui_set_blocked(false);
     DrawRectangle(0, 0, WIN_W, WIN_H, Fade(BLACK, 0.55f));
     const bool loading = a->modal == MODAL_LOAD;
-    const int n_files = a->n_files > 12 ? 12 : a->n_files, n_builtin = fw_patch_builtin_count();
-    const int rows = (n_files ? n_files : 1) + n_builtin;
-    const float h = loading ? 90.0f + (float)rows * 22.0f : 130.0f;
-    const Rectangle r = {WIN_W / 2.0f - 220, 140, 440, h};
+    static LoadRow rows[MAX_FILES + 64];
+    const int n_rows = loading ? load_rows(a, rows, MAX_FILES + 64) : 0;
+    const int visible = n_rows < LOAD_ROWS ? n_rows : LOAD_ROWS;
+    const float h = loading ? 90.0f + (float)visible * 22.0f : 130.0f;
+    const Rectangle r = {WIN_W / 2.0f - 220, 120, 440, h};
     DrawRectangleRounded(r, 0.04f, 6, UI_PANEL);
     DrawRectangleRoundedLinesEx(r, 0.04f, 6, 1.0f, UI_PANEL_EDGE);
     DrawText(loading ? "LOAD PATCH" : "SAVE PATCH AS", (int)r.x + 16, (int)r.y + 14, 10, UI_TEXT);
-    DrawText(TextFormat("in %s/", a->patch_dir), (int)r.x + 120, (int)r.y + 14, 10, UI_TEXT_DIM);
+    DrawText(TextFormat(loading ? "from %s/" : "into %s/" FW_PATCH_MINE_DIR "/", a->patch_dir), (int)r.x + 120,
+             (int)r.y + 14, 10, UI_TEXT_DIM);
     const Rectangle cancel = {r.x + r.width - 96, r.y + r.height - 34, 80, 22};
     if (ui_button_small(cancel, "CANCEL", (Color){44, 48, 46, 255}, UI_TEXT) || IsKeyPressed(KEY_ESCAPE)) {
         a->modal = MODAL_NONE;
         return;
     }
     if (loading) {
-        if (a->n_files == 0) DrawText("no .fwp files here", (int)r.x + 16, (int)r.y + 40, 10, UI_TEXT_DIM);
+        // Scrolling: the wheel (the rack is blocked while the dialog is open).
+        const int max_scroll = n_rows - visible;
+        const float wheel = GetMouseWheelMove();
+        if (wheel != 0.0f) a->load_scroll += wheel > 0 ? -3 : 3;
+        if (a->load_scroll > max_scroll) a->load_scroll = max_scroll;
+        if (a->load_scroll < 0) a->load_scroll = 0;
+        if (a->n_files == 0)
+            DrawText("no .fwp files in the patch folder", (int)r.x + 200, (int)r.y + 40, 10, UI_TEXT_DIM);
         if (patch_hash() != a->saved_hash)
             DrawText("unsaved changes to the current patch will be lost", (int)r.x + 16, (int)(r.y + r.height - 28), 10,
                      UI_WARN);
-        for (int i = 0; i < n_files; ++i) {
-            const Rectangle row = {r.x + 12, r.y + 36 + i * 22.0f, r.width - 24, 20};
-            const bool over = CheckCollisionPointRec(GetMousePosition(), row);
-            DrawRectangleRec(row, over ? (Color){48, 52, 70, 255} : (Color){24, 27, 25, 255});
-            DrawText(GetFileName(a->files[i]), (int)row.x + 8, (int)row.y + 5, 10, UI_TEXT);
-            if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-                char path[256];
-                snprintf(path, sizeof path, "%s", a->files[i]);
-                a->modal = MODAL_NONE;
-                load_patch(a, path);
-                return;
+        if (max_scroll > 0)
+            DrawText(TextFormat("%d-%d of %d (wheel)", a->load_scroll + 1, a->load_scroll + visible, n_rows),
+                     (int)(r.x + r.width - 120), (int)r.y + 14, 10, UI_TEXT_DIM);
+        for (int k = 0; k < visible; ++k) {
+            const LoadRow* row = &rows[a->load_scroll + k];
+            const Rectangle rr = {r.x + 12, r.y + 36 + k * 22.0f, r.width - 24, 20};
+            if (row->file < 0 && row->builtin < 0) { // a section header
+                DrawText(row->header, (int)rr.x + 2, (int)rr.y + 7, 10, UI_FERN);
+                continue;
             }
-        }
-        // The built-in patches, always there (even with no patch folder).
-        for (int i = 0; i < n_builtin; ++i) {
-            const Rectangle row = {r.x + 12, r.y + 36 + ((n_files ? n_files : 1) + i) * 22.0f, r.width - 24, 20};
-            const bool over = CheckCollisionPointRec(GetMousePosition(), row);
-            DrawRectangleRec(row, over ? (Color){48, 52, 70, 255} : (Color){30, 34, 44, 255});
-            DrawText(TextFormat("built-in: %s", fw_patch_builtin_name(i)), (int)row.x + 8, (int)row.y + 5, 10, UI_TEXT_DIM);
+            const bool over = CheckCollisionPointRec(GetMousePosition(), rr);
+            const bool builtin = row->builtin >= 0;
+            DrawRectangleRec(rr, over      ? (Color){48, 52, 70, 255}
+                                 : builtin ? (Color){30, 34, 44, 255}
+                                           : (Color){24, 27, 25, 255});
+            const char* text = builtin ? fw_patch_builtin_name(row->builtin) : a->files[row->file].name;
+            DrawText(text, (int)rr.x + 16, (int)rr.y + 5, 10, builtin ? UI_TEXT_DIM : UI_TEXT);
             if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
                 a->modal = MODAL_NONE;
-                load_builtin(a, i);
+                if (builtin) {
+                    load_builtin(a, row->builtin);
+                } else {
+                    char path[FW_PATCH_LIST_PATH];
+                    snprintf(path, sizeof path, "%s", a->files[row->file].path);
+                    load_patch(a, path);
+                }
                 return;
             }
         }
         return;
     }
-    // Save as: letters, digits, space, - and _.
+// Save as: letters, digits, space, - and _.
     for (int c = GetCharPressed(); c; c = GetCharPressed()) {
         const size_t len = strlen(a->save_name);
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' ||
@@ -393,7 +457,7 @@ static void draw_modal(App* a) {
     const Rectangle ok = {r.x + r.width - 184, r.y + r.height - 34, 80, 22};
     if ((ui_button_small(ok, "SAVE", (Color){48, 52, 76, 255}, UI_TEXT) || IsKeyPressed(KEY_ENTER)) && a->save_name[0]) {
         char path[600];
-        snprintf(path, sizeof path, "%.500s/%.40s.fwp", a->patch_dir, a->save_name);
+        fw_patch_save_as_target(a->patch_dir, a->save_name, path, sizeof path);
         a->modal = MODAL_NONE;
         save_patch(a, path);
     }
@@ -537,7 +601,7 @@ static void draw_top_bar(App* a) {
     if (ui_button_small((Rectangle){x, by, 54, bh}, "LOAD", fill, UI_TEXT)) open_load(a);
     x += 60;
     if (ui_button_small((Rectangle){x, by, 54, bh}, "SAVE", fill, a->persist ? UI_TEXT : UI_TEXT_DIM))
-        save_patch(a, a->patch_path);
+        save_current(a);
     x += 60;
     if (ui_button_small((Rectangle){x, by, 66, bh}, "SAVE AS", fill, a->persist ? UI_TEXT : UI_TEXT_DIM)) open_save_as(a);
     x += 74;
@@ -755,14 +819,16 @@ int main(void) {
         const char* alt = TextFormat("%s../%s", GetApplicationDirectory(), FW_PATCH_DIR);
         if (DirectoryExists(alt)) snprintf(a->patch_dir, sizeof a->patch_dir, "%s", alt);
     }
-    snprintf(a->patch_path, sizeof a->patch_path, "%.500s/default.fwp", a->patch_dir);
+    // The user's own default (saved from the default patch) wins over the shipped one.
+    snprintf(a->patch_path, sizeof a->patch_path, "%.480s/" FW_PATCH_MINE_DIR "/default.fwp", a->patch_dir);
+    if (!FileExists(a->patch_path)) snprintf(a->patch_path, sizeof a->patch_path, "%.500s/default.fwp", a->patch_dir);
     FwPatchLoadInfo info;
     int version = FW_PATCH_VERSION;
     if (bench) {
         build_bench_patch(bench);
     } else if (fw_patch_load_file(&g_engine, a->patch_path, &info) != 0) {
         fw_patch_load_default(&g_engine);
-        snprintf(a->status, sizeof a->status, "%.400s not found: playing the built-in default (SAVE writes it)",
+        snprintf(a->status, sizeof a->status, "%.400s not found: playing the built-in default (SAVE writes it to mine/)",
                  a->patch_path);
     } else {
         version = info.version;
@@ -820,7 +886,7 @@ int main(void) {
         if (!typing && !picker && !menu) {
             const bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
             const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
-            if (ctrl && IsKeyPressed(KEY_S)) shift ? open_save_as(a) : save_patch(a, a->patch_path);
+            if (ctrl && IsKeyPressed(KEY_S)) shift ? open_save_as(a) : save_current(a);
             if (ctrl && IsKeyPressed(KEY_O)) open_load(a);
             if (ctrl && IsKeyPressed(KEY_R)) toggle_record(a);
             if (IsKeyPressed(KEY_F2)) a->show_piano = !a->show_piano;
@@ -1074,6 +1140,12 @@ int main(void) {
                 rack_ui_fit(&a->rack);
             }
             if (frame == 186) send_ui(fw_midi_note_on(midi_ui_synth_channel(&a->midi), 57, 110)); // once it's playing
+            if (frame == 188) open_load(a); // the LOAD dialog's sections
+            if (frame == 191) {
+                TakeScreenshot(TextFormat("%s-load.png", shot_base));
+                printf("smoke: LOAD lists %d patch files (patches/ and its subfolders)\n", a->n_files);
+                a->modal = MODAL_NONE;
+            }
             if (frame == 200) {
                 TakeScreenshot(TextFormat("%s-synclead.png", shot_base));
                 FwMidiCv* kb = first_midi_cv();

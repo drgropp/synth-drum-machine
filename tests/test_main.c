@@ -90,6 +90,7 @@ int g_failures = 0;
     X(test_patch_default_file)           \
     X(test_patch_keys_and_drums)         \
     X(test_patch_sync_lead)               \
+    X(test_patch_list)                    \
     X(test_patch_round_trip)             \
     X(test_patch_malformed)              \
     X(test_patch_load_while_playing)     \

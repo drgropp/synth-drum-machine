@@ -36,9 +36,17 @@ The exe is statically linked and can be run from anywhere. Recordings go to
 `./recordings/` relative to the current directory. Patches are read from and
 saved to `./patches/` (or `patches/` next to the exe's folder, which is what
 `make run` finds); at start Fernwire loads `patches/default.fwp`, or its
-built-in copy of it if that file is missing. LOAD lists the `.fwp` files
-there and, below them, the built-in patches (*default*, *keys and
-drums* and *sync lead*), which load even without the folder.
+built-in copy of it if that file is missing (`patches/mine/default.fwp`, if
+there, wins: your own saved default). LOAD lists the `.fwp` files in
+sections: `patches/` itself (the shipped patches), `patches/mine/` (yours),
+every other subfolder of `patches/` (A–Z, nested ones too), then the
+built-in patches (*default*, *keys and drums* and *sync lead*), which load
+even without the folder; the wheel scrolls a long list.
+
+**Your patches live in `patches/mine/`.** SAVE AS always writes there.
+SAVE (Ctrl+S) saves a patch loaded from a subfolder in place; a shipped
+patch from `patches/` itself or a built-in is saved to `patches/mine/`
+under its name instead, so the shipped files are never overwritten.
 
 Smoke test of the live app (opens the window and audio device with the
 default beat playing, plays notes and a kick through the MIDI path,
@@ -52,7 +60,8 @@ it all, saves four screenshots (`build/smoke.png` mid cable drag,
 `build/smoke-browser.png` with the module browser searching "seq",
 `build/smoke-graph.png` with the F12 graph list, `build/smoke-steps.png`
 zoomed on the sequencers with a step menu open; last, it loads the built-in
-sync lead, plays a note and saves `build/smoke-synclead.png`) and exits; it never
+sync lead, plays a note and saves `build/smoke-synclead.png`; and
+`build/smoke-load.png` shows the LOAD dialog's sections) and exits; it never
 touches the MIDI settings file or `patches/`):
 
 ```sh
@@ -840,6 +849,7 @@ re-renders the visible panels once.
 | `scales/*.scl` | Scale files the QUANTIZER offers (dorian, just major, blues, 19-EDO) |
 | `src/io/wav_writer.h/.c` | 24-bit PCM WAV writer with TPDF dither |
 | `src/io/recorder.h/.c` | Real-time-safe recorder: audio thread → ring → WAV file on the UI thread |
+| `src/io/patch_list.h/.c` | The LOAD dialog's sections (patches/, mine/, other subfolders) and where SAVE / SAVE AS write |
 | `src/io/midi_settings.h/.c` | This computer's settings as a plain text file: the MIDI device, the quality |
 | `src/io/midi_conn.h/.c` | The MIDI input connection: wanted device by name, real state and label, reconnect polling (ports through a function table; a fake in the tests) |
 | `src/midi/midi.h/.c` | MIDI message types, decoding (vel-0 note-on = off, 14-bit bend), constructors, monitor text |
@@ -863,7 +873,8 @@ re-renders the visible panels once.
 | `src/rack/edit.h/.c` | Rack edits as undoable steps: add, delete, duplicate, reset, move, knob gestures, the cable drag state machine and cable colours, patch hash, pad note |
 | `src/rack/browser.h/.c` | Module browser search: words over name, label, category and description, ranked |
 | `src/rack/steps.h/.c` | Step grids: cell geometry, what a cell shows, the playhead, click / drag painting and the step menus as undoable data edits |
-| `patches/default.fwp` | The default patch, loaded at start |
+| `patches/default.fwp` | The default patch, loaded at start (unless `patches/mine/default.fwp` exists) |
+| `patches/mine/*.fwp` | The user's own patches (where SAVE / SAVE AS write) |
 | `patches/keys-and-drums.fwp` | The second built-in patch: MIDI keyboard on the bass voice, drums from the sequencer |
 | `patches/keys-and-drums-original.fwp` | The same patch as first patched by hand, kept for its sound (MIDI-CV gate also into a MIXER, right channel only) |
 | `src/rack/jack_info.h/.c` | The jack tooltip's text: where a jack's cables go (module + jack) |
@@ -895,6 +906,7 @@ re-renders the visible panels once.
 | `tests/null_scenario.h` | The fixed MIDI scenario shared by the null test and its reference generator |
 | `tests/data/null_ref_m3.f32` | Milestone-3 output for that scenario (raw float32) |
 | `tests/test_graph.c` | Null test vs milestone 3, registry, topological order, feedback delay, normalling, cable crossfades, live edits without clicks, two-phase removal, live edits from a second thread (no audio-thread allocation), CPU with 30 modules |
+| `tests/test_patch_list.c` | LOAD sections and order (mixed separators, nested folders, non-patches left out) and the SAVE / SAVE AS targets |
 | `tests/test_patch_file.c` | Default patch file, save/load round trip, malformed files, loading while playing (crossfade, held notes and clock carried over), the sync lead (wiring, plays from MIDI in the master's pitch, the sweep moves the timbre) |
 | `tests/test_output.c` | Limiter curve, oversampler passband/stopband, DC blocker, metering, limiter aliasing |
 | `tests/test_io.c` | WAV format/bytes, dither bounds, recorder, default patch + engine integration |

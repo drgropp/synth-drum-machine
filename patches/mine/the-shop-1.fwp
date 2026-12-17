@@ -1,0 +1,291 @@
+fernwire-patch 2
+# Fernwire patch. Plain text: edit freely ('#' = comment).
+# module <id> <TYPE> <x> <y> "<label>" [seed=<hex>]   (x = HP column, y = rack row)
+# param <id> "<PARAM>" <value>
+# cable <from id> <output> <to id> <input>
+# map <channel> <cc> <id> "<PARAM>"   (MIDI learn; id "play": the PLAY buttons NEXT / PREV)
+# play <INSTRUMENT>   (what the keyboard plays: SYNTH, EPIANO ...)
+# data <id> <first word> <hex words...>   (step patterns, scales; see the module's header)
+
+play SYNTH
+
+module 1 "STEP SEQ" 0 0 "BASS SEQ" seed=0x5E0
+module 2 QUANTIZER 26 0 "QUANTIZER"
+module 3 VCO 34 0 "VCO" seed=0xF3A11
+module 4 VCF 44 0 "VCF"
+module 5 ADSR 54 0 "FILTER ENV"
+module 6 ADSR 62 0 "AMP ENV"
+module 7 VCA 70 0 "VCA"
+module 8 CLOCK 0 1 "CLOCK"
+module 9 "DRUM SEQ" 8 1 "DRUMS" seed=0xD5E
+module 10 KICK 36 1 "KICK" seed=0xB00D
+module 11 SNARE 76 1 "SNARE" seed=0x5A7E
+module 12 HAT 96 1 "HAT" seed=0x4A7
+module 13 MIXER 116 1 "DRUM MIX"
+module 14 MIX 92 0 "MIX"
+module 15 OUTPUT 144 0 "OUTPUT"
+module 21 MIDI-CV 76 0 "MIDI-CV"
+module 22 MIXER 84 0 "MIXER"
+module 24 KICK 56 1 "KICK" seed=0x36FC9EF4
+module 25 SNARE 86 1 "SNARE" seed=0xD533C316
+module 26 HAT 106 1 "HAT" seed=0x736AE6F0
+module 27 PADS 118 0 "PADS"
+module 29 MIXER 110 0 "DRUM MIX"
+module 30 MIX 98 0 "MIX"
+module 31 MIX 104 0 "MIX"
+module 34 EPIANO 124 1 "EPIANO"
+module 35 OUTPUT 142 1 "OUTPUT"
+
+# BASS SEQ
+param 1 "LENGTH" 16
+param 1 "DIRECTION" 0
+param 1 "GATE" 0.45
+param 1 "SLIDE" 0.07
+param 1 "PATTERN" 0
+data 1 0 000641C0 00064040 000642CC 000640C0 000640C7 00064040 000640C0 000640C5
+data 1 8 000641C0 00064040 000642CC 000640C7 000640C4 00064040 000640C2 000644C0
+data 1 16 000641C0 00064040 00064043 000640CC 000642CA 000640C7 00064040 000641C5
+data 1 24 000640C0 000320CC 00064040 000642C7 000640C5 00064043 000648C2 000640BB
+data 1 32 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0
+data 1 40 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0
+data 1 48 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0
+data 1 56 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0 000640C0
+
+# QUANTIZER
+param 2 "ROOT" 0
+param 2 "TRANSPOSE" 0
+data 2 0 00000007 44960000 00000000 43480000 43C80000 43FA0000 442F0000 44610000
+data 2 8 44898000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+data 2 16 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+data 2 24 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+data 2 32 00000000 00000000 6F6A616D 00000072 00000000 00000000 00000000 00000000
+data 2 40 00000000 00000000
+
+# VCO
+param 3 "COARSE" -24
+param 3 "FINE" -7.62939e-06
+param 3 "PW" 0.5
+param 3 "PWM" 0
+param 3 "FM" 0
+param 3 "DRIFT" 3
+
+# VCF
+param 4 "CUTOFF" 320
+param 4 "RES" 0.45
+param 4 "CV AMT" 0.5
+param 4 "KEYTRK" 0.5
+param 4 "MOD AMT" 0.3
+
+# FILTER ENV
+param 5 "ATTACK" 0.002
+param 5 "DECAY" 0.22
+param 5 "SUSTAIN" 0.1
+param 5 "RELEASE" 0.2
+
+# AMP ENV
+param 6 "ATTACK" 0.003
+param 6 "DECAY" 0.3
+param 6 "SUSTAIN" 0.6
+param 6 "RELEASE" 0.12
+
+# VCA
+param 7 "GAIN" 0
+param 7 "RESP" 0.5
+param 7 "VEL AMT" 0.3
+
+# CLOCK
+param 8 "RUN" 0
+param 8 "BPM" 124
+param 8 "MIDI SYNC" 1
+
+# DRUMS
+param 9 "SWING" 0.56
+param 9 "PATTERN" 0
+data 9 0 00011111 00001010 04441555 00004000 00000000 00000000 01015911 10109010
+data 9 8 04443FFF 40004000 00000000 00000000 00000000 00000000 00000000 00000000
+data 9 16 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+data 9 24 0000640F 0000640F 0000640F 0000640F 0000640F 0000640F
+
+# KICK
+param 10 "PITCH" 48
+param 10 "P DEPTH" 2.2
+param 10 "P CURVE" 0.55
+param 10 "P DECAY" 0.055
+param 10 "ATTACK" 0.0003
+param 10 "HOLD" 0.03
+param 10 "LENGTH" 0.45
+param 10 "PHASE" 0
+param 10 "TRS LVL" 0.35
+param 10 "TRS DEC" 0.008
+param 10 "TRS TONE" 3500
+param 10 "DRIVE" 0.2
+param 10 "ACCENT" 0.6
+param 10 "LEVEL" 1
+
+# SNARE
+param 11 "TUNE" 121.211
+param 11 "TONE" 0.55
+param 11 "BODY" 0.14
+param 11 "SNAP" 0.54042
+param 11 "COLOR" 1413.42
+param 11 "DRIVE" 0
+param 11 "ACCENT" 0.6
+param 11 "LEVEL" 0.75
+
+# HAT
+param 12 "TUNE" 410
+param 12 "TONE" 8500
+param 12 "CLOSED" 0.05
+param 12 "OPEN" 0.5
+param 12 "DRIVE" 0.1
+param 12 "ACCENT" 0.6
+param 12 "LEVEL" 0.55
+
+# DRUM MIX
+param 13 "LEVEL 1" 1
+param 13 "LEVEL 2" 1
+param 13 "LEVEL 3" 0.8
+param 13 "LEVEL 4" 0
+param 13 "MASTER" 1
+
+# MIX
+param 14 "SYNTH" 0.8
+param 14 "KICK" 1
+
+# OUTPUT
+param 15 "LEVEL" 1
+
+# MIDI-CV
+param 21 "OCTAVE" 0
+param 21 "GLIDE" 0
+param 21 "RETRIG" 1
+param 21 "BEND" 2
+param 21 "CHANNEL" 1
+param 21 "LISTEN" 0
+
+# MIXER
+param 22 "LEVEL 1" 0.163658
+param 22 "LEVEL 2" 0.232148
+param 22 "LEVEL 3" 0
+param 22 "LEVEL 4" 0
+param 22 "MASTER" 1
+
+# KICK
+param 24 "PITCH" 48
+param 24 "P DEPTH" 2.2
+param 24 "P CURVE" 0.55
+param 24 "P DECAY" 0.055
+param 24 "ATTACK" 0.0003
+param 24 "HOLD" 0.03
+param 24 "LENGTH" 0.45
+param 24 "PHASE" 0
+param 24 "TRS LVL" 0.35
+param 24 "TRS DEC" 0.008
+param 24 "TRS TONE" 2654.08
+param 24 "DRIVE" 0.25
+param 24 "ACCENT" 0.6
+param 24 "LEVEL" 1
+
+# SNARE
+param 25 "TUNE" 125.486
+param 25 "TONE" 0.655
+param 25 "BODY" 0.6
+param 25 "SNAP" 0.22
+param 25 "COLOR" 1231.04
+param 25 "DRIVE" 0.15
+param 25 "ACCENT" 0.6
+param 25 "LEVEL" 0.75
+
+# HAT
+param 26 "TUNE" 454.923
+param 26 "TONE" 8500
+param 26 "CLOSED" 0.0982963
+param 26 "OPEN" 0.5
+param 26 "DRIVE" 0.1
+param 26 "ACCENT" 0.6
+param 26 "LEVEL" 0.849383
+
+# PADS
+param 27 "CHANNEL" 10
+param 27 "KEY VEL" 100
+param 27 "REPEAT" 0
+param 27 "RECORD" 0
+param 27 "QUANTIZE" 1
+data 27 0 00000124 00000226 0000032A 0000042E 00000527 00000625 00000029 0000002D
+data 27 8 00000030 00000032 00000031 00000033 0000002C 00000038 00000036 00000028
+
+# DRUM MIX
+param 29 "LEVEL 1" 0.691922
+param 29 "LEVEL 2" 0.714794
+param 29 "LEVEL 3" 0.8
+param 29 "LEVEL 4" 0
+param 29 "MASTER" 1
+
+# MIX
+param 30 "SYNTH" 0.8
+param 30 "KICK" 1
+
+# MIX
+param 31 "SYNTH" 0.8
+param 31 "KICK" 1
+
+# EPIANO
+param 34 "MODEL" 0
+param 34 "TONE" 0.65
+param 34 "DRIVE" 0.3
+param 34 "DECAY" 0.43
+param 34 "HAMMER" 0.5
+param 34 "SPREAD" 0.2
+param 34 "TREM RATE" 4.5
+param 34 "TREM DEPTH" 0
+param 34 "LEVEL" 0.7
+param 34 "CHANNEL" 0
+param 34 "LISTEN" 1
+param 34 "BEND" 2
+param 34 "MOD DEST" 0
+
+# OUTPUT
+param 35 "LEVEL" 1
+
+cable 8 16th 1 clock
+cable 8 reset 1 reset
+cable 1 pitch 2 in
+cable 21 pitch 3 pitch
+cable 3 saw 4 in
+cable 5 env 4 cv
+cable 21 pitch 4 pitch
+cable 21 gate 5 gate
+cable 21 retrig 5 trig
+cable 21 gate 6 gate
+cable 21 retrig 6 trig
+cable 4 lp 7 in
+cable 6 env 7 cv
+cable 21 vel 7 vel
+cable 8 16th 9 clock
+cable 8 reset 9 reset
+cable 9 trig1 10 trig
+cable 9 acc1 10 accent
+cable 9 trig2 11 trig
+cable 9 acc2 11 accent
+cable 9 trig3 12 closed
+cable 9 trig4 12 open
+cable 9 acc3 12 accent
+cable 11 out 13 in1
+cable 12 out 13 in2
+cable 7 out 13 in3
+cable 13 out 14 synth
+cable 10 out 14 kick
+cable 22 out 15 l
+cable 29 out 15 r
+cable 14 out 22 in2
+cable 27 trig1 24 trig
+cable 27 trig2 25 trig
+cable 27 trig3 26 closed
+cable 27 trig4 26 open
+cable 30 out 29 in1
+cable 25 out 29 in2
+cable 26 out 29 in3
+cable 31 out 29 in4
+cable 24 out 30 kick
+cable 34 l 35 l
+cable 34 r 35 r

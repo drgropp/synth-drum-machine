@@ -178,8 +178,10 @@ void test_rack_hit_zoom(void) {
         CHECK(rk_jack_world(vco, 0, 0, &jw) == 0); // VCO pitch input
         const RkVec js = rk_to_screen(&v, jw);
         const float r_screen = fmaxf((FW_JACK_R + 4.0f) * v.zoom, RK_MIN_HIT_PX);
-        const RkHit in_h = rk_hit(g, &v, (RkVec){js.x + r_screen * 0.9f, js.y});
-        const RkHit out_h = rk_hit(g, &v, (RkVec){js.x + r_screen * 1.1f + 0.5f, js.y});
+        // (Probed downwards: the next jack in the VCO's 4-column row is only
+        // 36 px away, closer than a 6 px circle at zoom 0.25; nearest wins.)
+        const RkHit in_h = rk_hit(g, &v, (RkVec){js.x, js.y + r_screen * 0.9f});
+        const RkHit out_h = rk_hit(g, &v, (RkVec){js.x, js.y + r_screen * 1.1f + 0.5f});
         CHECK(in_h.kind == RK_HIT_JACK && in_h.node == 2 && in_h.port == 0 && !in_h.is_out);
         CHECK(!(out_h.kind == RK_HIT_JACK && out_h.node == 2 && out_h.port == 0 && !out_h.is_out));
     }
@@ -618,10 +620,10 @@ void test_rack_positions_fwp(void) {
     rk_edit_move_end(&e);
     CHECK(rk_layout_ok(g));
     char* text = fw_patch_save_text(&g_ra);
-    CHECK(text && strstr(text, "fernwire-patch 2") && strstr(text, "module 2 VCO 8 1 \"VCO\""));
+    CHECK(text && strstr(text, "fernwire-patch 3") && strstr(text, "module 2 VCO 8 1 \"VCO\""));
     tu_engine_empty(&g_rb, 48000);
     FwPatchLoadInfo info;
-    CHECK(fw_patch_load_text(&g_rb, text, &info) == 0 && info.skipped == 0 && info.version == 2);
+    CHECK(fw_patch_load_text(&g_rb, text, &info) == 0 && info.skipped == 0 && info.version == 3);
     int same = count_live(&g_rb.graph) == count_live(g);
     for (int i = 0; i < g->n_nodes; ++i) {
         const FwNode* a = g->node[i];

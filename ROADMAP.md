@@ -95,9 +95,30 @@ Each milestone ends with all tests passing and a commit.
 - `patches/default.fwp` opens with a working beat: CLOCK -> DRUM SEQ ->
   KICK, SNARE, HAT, and STEP SEQ -> QUANTIZER -> the synth voice.
 
-## 6. Character  (current)
-- Analog drift everywhere, ladder filter, multi-model kick.
-- Oversampling options, delay / chorus / reverb.
+## 6a. Synth character  ✅
+- **LADDER** (new): 4-pole transistor-ladder-style lowpass, zero-delay
+  feedback with a soft nonlinearity in every stage, oversampled. CUTOFF,
+  RES (self-oscillates at the top and tracks 1V/oct, playable as a sine),
+  DRIVE, BASS compensation, 2-pole / 4-pole, cutoff CV + keytrack. Stable
+  under audio-rate cutoff modulation at full resonance.
+- **VCF**: a DRIVE knob (an oversampled nonlinear mode), 0 by default, so
+  older patches sound the same.
+- **VCO**: wider band-limited corrections (BLEP for saw / pulse steps,
+  BLAMP for triangle corners), hard and soft SYNC inputs anti-aliased at
+  the sync point, and a through-zero-safe linear FM input beside the
+  exponential FM.
+- **ANALOG**: each VCO, VCF, LADDER, VCA and MIXER gets its own fixed
+  part tolerances (from its seed, saved in the patch) plus slow drift, one
+  ANALOG knob per module (0 = clean, default low). VCA and MIXER saturate
+  softly when driven hot, oversampled.
+- **Quality**: ECO (2x) / HIGH (4x) oversampling, saved in the settings
+  of this computer.
+- Built-in **sync lead** patch: VCO hard sync swept by an LFO -> LADDER ->
+  VCA, played from MIDI.
+
+## 6b. Kick models + effects  (next)
+- Multi-model kick.
+- Delay / chorus / reverb.
 
 ## 7. Polyphony + instrument-lab link
 - Polyphonic voices.

@@ -160,6 +160,61 @@ const char* const fw_classic_patch_text =
     "cable 11 out 12 kick\n"
     "cable 12 out 13 l\n";
 
+// Milestone 6a's demo: the classic sync lead. A MASTER VCO's saw hard-syncs
+// a SLAVE VCO an octave up whose pitch an LFO sweeps (the master sets the
+// note, the slave's sweep the screaming timbre), into the LADDER with
+// resonance and drive, into a VCA. Played from MIDI or the computer keys.
+const char* const fw_sync_lead_patch_text =
+    "fernwire-patch 3\n"
+    "# Sync lead: MASTER VCO saw -> SLAVE VCO hard sync, its pitch swept by an LFO,\n"
+    "# -> LADDER (resonance, drive) -> VCA. Play it from MIDI or the computer keys.\n"
+    "play SYNTH\n"
+    "module 1 MIDI-CV 0 0 \"KEYBOARD\"\n"
+    "module 2 VCO 8 0 \"MASTER\" seed=0x5A17\n"
+    "module 3 LFO 18 0 \"SWEEP\" seed=0x5EEB\n"
+    "module 4 VCO 26 0 \"SLAVE\" seed=0x5A18\n"
+    "module 5 LADDER 36 0 \"LADDER\" seed=0x1AD5\n"
+    "module 6 ADSR 46 0 \"FILTER ENV\"\n"
+    "module 7 ADSR 54 0 \"AMP ENV\"\n"
+    "module 8 VCA 62 0 \"VCA\" seed=0x7CA5\n"
+    "module 9 OUTPUT 0 1 \"OUTPUT\"\n"
+    "param 1 GLIDE 0.03\n"
+    "param 3 RATE 0.35\n"
+    "param 3 SHAPE 1\n"
+    "param 4 COARSE 12\n"
+    "param 4 FM 0.25\n"
+    "param 5 CUTOFF 700\n"
+    "param 5 RES 0.62\n"
+    "param 5 DRIVE 0.35\n"
+    "param 5 BASS 1\n"
+    "param 5 \"CV AMT\" 0.4\n"
+    "param 5 KEYTRK 0.5\n"
+    "param 6 ATTACK 0.002\n"
+    "param 6 DECAY 0.45\n"
+    "param 6 SUSTAIN 0.35\n"
+    "param 6 RELEASE 0.3\n"
+    "param 7 ATTACK 0.003\n"
+    "param 7 DECAY 0.3\n"
+    "param 7 SUSTAIN 0.8\n"
+    "param 7 RELEASE 0.25\n"
+    "param 8 \"VEL AMT\" 0.4\n"
+    "param 9 LEVEL 0.75\n"
+    "cable 1 pitch 2 pitch\n"
+    "cable 1 pitch 4 pitch\n"
+    "cable 2 saw 4 sync\n"
+    "cable 3 out 4 fm\n"
+    "cable 4 saw 5 in\n"
+    "cable 1 pitch 5 pitch\n"
+    "cable 6 env 5 cv\n"
+    "cable 1 gate 6 gate\n"
+    "cable 1 retrig 6 trig\n"
+    "cable 1 gate 7 gate\n"
+    "cable 1 retrig 7 trig\n"
+    "cable 5 out 8 in\n"
+    "cable 7 env 8 cv\n"
+    "cable 1 vel 8 vel\n"
+    "cable 8 out 9 l\n";
+
 // ---------------------------------------------------------------- parsing
 
 #define MAX_TOK 16 // a data line: "data", id, first, 8 words
@@ -443,6 +498,15 @@ int fw_patch_load_text(FwEngine* e, const char* text, FwPatchLoadInfo* info) {
     fw_midi_router_set_play(&e->router, NULL); // SYNTH unless the patch says otherwise
     c.pass = 2;
     for_lines(text, line_pass2, &c);
+    if (info->version < 3) // made before the ANALOG knobs: keep it exact
+        for (int i = 0; i < e->graph.n_nodes; ++i) {
+            FwModule* m = e->graph.node[i]->m;
+            for (int k = 0; m && k < m->cls->n_params; ++k)
+                if (strcmp(m->cls->params[k].name, "ANALOG") == 0) {
+                    fw_param_set_value(&m->params[k], 0.0f);
+                    fw_param_snap(&m->params[k]);
+                }
+        }
     c.pass = 3;
     for_lines(text, line_pass2, &c);
     if (info->version > FW_PATCH_VERSION && !info->first_bad)
@@ -592,6 +656,7 @@ static const struct {
 } k_builtins[] = {
     {"default (the beat)", &fw_default_patch_text},
     {"keys and drums", &fw_keys_drums_patch_text},
+    {"sync lead", &fw_sync_lead_patch_text},
 };
 
 int fw_patch_builtin_count(void) { return (int)(sizeof k_builtins / sizeof k_builtins[0]); }

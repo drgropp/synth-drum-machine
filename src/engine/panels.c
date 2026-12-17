@@ -1,4 +1,4 @@
-// Panel layouts of the 12 modules (see engine/panel.h). Indices are the
+// Panel layouts of the modules (see engine/panel.h). Indices are the
 // modules' param / port order; test_panel_layouts checks that every param
 // and port appears exactly once, inside the panel, and that no two widgets
 // overlap.
@@ -11,6 +11,11 @@
 #include "dsp/drum_seq.h"
 #include "dsp/hat.h"
 #include "dsp/kick.h"
+#include "dsp/ladder.h"
+#include "dsp/mixer.h"
+#include "dsp/vca.h"
+#include "dsp/vcf.h"
+#include "dsp/vco.h"
 #include "dsp/lfo.h"
 #include "dsp/snare.h"
 #include "dsp/step_seq.h"
@@ -104,9 +109,12 @@ LAYOUT(fw_panel_clock, 8, NULL);
 // ---------------------------------------------------------------- sources
 
 static const FwPanelWidget fw_panel_vco_w[] = {
-    KNOB(28, 72, 0),   KNOB(75, 72, 1),   KNOB(122, 72, 2),  // COARSE, FINE, PW
-    SKNOB(28, 142, 3), SKNOB(75, 142, 4), SKNOB(122, 142, 5), // PWM, FM, DRIFT
-    IN(28, 230, 0),    IN(75, 230, 1),    IN(122, 230, 2),   // pitch, fm, pwm
+    KNOB(28, 64, FW_VCO_P_COARSE), KNOB(75, 64, FW_VCO_P_FINE), KNOB(122, 64, FW_VCO_P_PW),
+    SKNOB(21, 124, FW_VCO_P_PWM),  SKNOB(57, 124, FW_VCO_P_FM),  SKNOB(93, 124, FW_VCO_P_LINFM),
+    SKNOB(129, 124, FW_VCO_P_DRIFT),
+    IN(21, 186, FW_VCO_IN_PITCH),  IN(57, 186, FW_VCO_IN_FM),    IN(93, 186, FW_VCO_IN_PWM),
+    IN(129, 186, FW_VCO_IN_LIN),
+    IN(21, 244, FW_VCO_IN_SYNC),   IN(57, 244, FW_VCO_IN_SOFT),  SKNOB(122, 244, FW_VCO_P_ANALOG),
     OUT(21, 340, 0),   OUT(57, 340, 1),   OUT(93, 340, 2),  OUT(129, 340, 3), // saw, pulse, tri, sine
 };
 LAYOUT(fw_panel_vco, 10, NULL);
@@ -124,14 +132,15 @@ static const FwPanelWidget fw_panel_mixer_w[] = {
     SKNOB(36, 122, 1), IN(88, 122, 1),
     SKNOB(36, 178, 2), IN(88, 178, 2),
     SKNOB(36, 234, 3), IN(88, 234, 3),
-    KNOB(36, 316, 4),  OUT(88, 330, 0), // MASTER, out
+    KNOB(36, 316, 4),  OUT(88, 340, 0), // MASTER, out
+    SKNOB(88, 280, FW_MIX_P_ANALOG),
 };
 LAYOUT(fw_panel_mixer, 8, NULL);
 
 static const FwPanelWidget fw_panel_vcf_w[] = {
-    KNOB(50, 76, 0),   KNOB(112, 76, 1),                      // CUTOFF, RES
-    SKNOB(28, 150, 2), SKNOB(75, 150, 3), SKNOB(122, 150, 4), // CV AMT, KEYTRK, MOD AMT
-    IN(22, 236, 0),    IN(58, 236, 1),    IN(94, 236, 2),  IN(130, 236, 3), // in, cv, pitch, mod
+    KNOB(28, 70, FW_VCF_P_CUTOFF), KNOB(75, 70, FW_VCF_P_RES), KNOB(122, 70, FW_VCF_P_DRIVE),
+    SKNOB(21, 140, 2), SKNOB(57, 140, 3), SKNOB(93, 140, 4), SKNOB(129, 140, FW_VCF_P_ANALOG), // CV AMT, KEYTRK, MOD AMT
+    IN(22, 230, 0),    IN(58, 230, 1),    IN(94, 230, 2),  IN(130, 230, 3), // in, cv, pitch, mod
     OUT(28, 340, 0),   OUT(75, 340, 1),   OUT(122, 340, 2), // lp, bp, hp
 };
 LAYOUT(fw_panel_vcf, 10, NULL);
@@ -140,9 +149,18 @@ static const FwPanelWidget fw_panel_vca_w[] = {
     KNOB(45, 72, 0),                       // GAIN
     SKNOB(27, 140, 1), SKNOB(63, 140, 2),  // RESP, VEL AMT
     IN(27, 222, 0),    IN(63, 222, 1),     // in, cv
-    IN(27, 284, 2),                        // vel
+    IN(27, 284, 2),    SKNOB(63, 280, FW_VCA_P_ANALOG), // vel, ANALOG
     OUT(45, 352, 0),
 };
+
+static const FwPanelWidget fw_panel_ladder_w[] = {
+    KNOB(28, 64, FW_LAD_P_CUTOFF),     KNOB(75, 64, FW_LAD_P_RES),       KNOB(122, 64, FW_LAD_P_DRIVE),
+    SKNOB(28, 128, FW_LAD_P_CV_AMT),   SKNOB(75, 128, FW_LAD_P_KEYTRACK), SKNOB(122, 128, FW_LAD_P_ANALOG),
+    SWITCH(45, 186, FW_LAD_P_BASS),    SWITCH(105, 186, FW_LAD_P_POLES),
+    IN(28, 250, FW_LAD_IN_AUDIO),      IN(75, 250, FW_LAD_IN_CV),        IN(122, 250, FW_LAD_IN_PITCH),
+    OUT(75, 340, FW_LAD_OUT),
+};
+LAYOUT(fw_panel_ladder, 10, NULL);
 LAYOUT(fw_panel_vca, 6, NULL);
 
 static const FwPanelWidget fw_panel_mix_w[] = {

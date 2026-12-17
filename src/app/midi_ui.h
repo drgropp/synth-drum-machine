@@ -61,6 +61,8 @@ typedef struct {
 // always saved to config_dir.
 void midi_ui_init(MidiUi* m, FwEngine* e, bool persist, const char* config_dir, const char* const* legacy_dirs);
 void midi_ui_shutdown(MidiUi* m);
+// Write the settings file now (the MIDI device, the quality setting).
+void midi_ui_save_settings(MidiUi* m);
 
 void midi_ui_rescan(MidiUi* m);
 int midi_ui_connect(MidiUi* m, int port);              // by list row: FW_MIDI_OPEN_*

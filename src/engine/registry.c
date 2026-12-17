@@ -22,6 +22,7 @@
 #include "dsp/vcf.h"
 #include "dsp/vco.h"
 #include "engine/alloc.h"
+#include "dsp/ladder.h"
 #include "midi/midi_cv.h"
 #include "midi/midi_trig.h"
 #include "midi/pads.h"
@@ -31,10 +32,20 @@ static void i_midi_trig(FwModule* m, const char* l, float sr, uint32_t s) { (voi
 static void i_clock(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_clock_init((FwClock*)m, l, sr); }
 static void i_vco(FwModule* m, const char* l, float sr, uint32_t s) { fw_vco_init((FwVco*)m, l, sr, s); }
 static void i_noise(FwModule* m, const char* l, float sr, uint32_t s) { fw_noise_init((FwNoise*)m, l, sr, s); }
-static void i_mixer(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_mixer_init((FwMixer*)m, l, sr); }
+static void i_mixer(FwModule* m, const char* l, float sr, uint32_t s) {
+    fw_mixer_init((FwMixer*)m, l, sr);
+    fw_mixer_seed((FwMixer*)m, s);
+}
 static void i_adsr(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_adsr_init((FwAdsr*)m, l, sr); }
-static void i_vcf(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_vcf_init((FwVcf*)m, l, sr); }
-static void i_vca(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_vca_init((FwVca*)m, l, sr); }
+static void i_vcf(FwModule* m, const char* l, float sr, uint32_t s) {
+    fw_vcf_init((FwVcf*)m, l, sr);
+    fw_vcf_seed((FwVcf*)m, s);
+}
+static void i_ladder(FwModule* m, const char* l, float sr, uint32_t s) { fw_ladder_init((FwLadder*)m, l, sr, s); }
+static void i_vca(FwModule* m, const char* l, float sr, uint32_t s) {
+    fw_vca_init((FwVca*)m, l, sr);
+    fw_vca_seed((FwVca*)m, s);
+}
 static void i_kick(FwModule* m, const char* l, float sr, uint32_t s) {
     fw_kick_init((FwKick*)m, l, sr, &fw_kick_model_classic, s);
 }
@@ -73,10 +84,13 @@ static const FwModuleType k_types[] = {
     {"VCO", &fw_vco_class, sizeof(FwVco), i_vco, 0xF3A11u, FW_CAT_SOURCE, 0xE07A5F, "VCO",
      "Oscillator: saw, pulse, triangle, sine", &fw_panel_vco},
     {"NOISE", &fw_noise_class, sizeof(FwNoise), i_noise, 0x5EEDu, FW_CAT_SOURCE, 0xE07A5F, "NOISE", "White and pink noise", &fw_panel_noise},
-    {"MIXER", &fw_mixer_class, sizeof(FwMixer), i_mixer, 0, FW_CAT_SHAPE, 0x81B29A, "MIXER", "Four-input mixer", &fw_panel_mixer},
+    {"MIXER", &fw_mixer_class, sizeof(FwMixer), i_mixer, 0x313Cu, FW_CAT_SHAPE, 0x81B29A, "MIXER", "Four-input mixer", &fw_panel_mixer},
     {"ADSR", &fw_adsr_class, sizeof(FwAdsr), i_adsr, 0, FW_CAT_MOD, 0xE0B05A, "ENV", "Envelope generator", &fw_panel_adsr},
-    {"VCF", &fw_vcf_class, sizeof(FwVcf), i_vcf, 0, FW_CAT_SHAPE, 0x81B29A, "VCF", "Resonant state-variable filter: low, band and high pass", &fw_panel_vcf},
-    {"VCA", &fw_vca_class, sizeof(FwVca), i_vca, 0, FW_CAT_SHAPE, 0x81B29A, "VCA", "Amplifier with velocity", &fw_panel_vca},
+    {"VCF", &fw_vcf_class, sizeof(FwVcf), i_vcf, 0xF117u, FW_CAT_SHAPE, 0x81B29A, "VCF",
+     "Resonant state-variable filter: low, band and high pass, with drive", &fw_panel_vcf},
+    {"LADDER", &fw_ladder_class, sizeof(FwLadder), i_ladder, 0x1ADDu, FW_CAT_SHAPE, 0x81B29A, "LADDER",
+     "4-pole transistor-ladder-style lowpass: drive, self-oscillation you can play, bass compensation", &fw_panel_ladder},
+    {"VCA", &fw_vca_class, sizeof(FwVca), i_vca, 0x7CAu, FW_CAT_SHAPE, 0x81B29A, "VCA", "Amplifier with velocity", &fw_panel_vca},
     {"KICK", &fw_kick_class, sizeof(FwKick), i_kick, 0xB00Du, FW_CAT_DRUM, 0xD65A8C, "KICK", "Kick drum", &fw_panel_kick},
     {"SNARE", &fw_snare_class, sizeof(FwSnare), i_snare, 0x5A7Eu, FW_CAT_DRUM, 0xD65A8C, "SNARE", "Snare drum", &fw_panel_snare},
     {"HAT", &fw_hat_class, sizeof(FwHat), i_hat, 0x4A7u, FW_CAT_DRUM, 0xD65A8C, "HAT", "Closed and open hi-hat with choke",

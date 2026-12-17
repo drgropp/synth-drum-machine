@@ -10,6 +10,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 
 #define FW_PI 3.14159265358979323846f
 #define FW_TWO_PI 6.28318530717958647692f
@@ -73,6 +74,21 @@ static inline float fw_sin2pi(float t) {
 static inline float fw_tan_pi(float x) {
     const float a = FW_PI * x;
     return fw_sin_core(a) / fw_sin_core(0.5f * FW_PI - a);
+}
+
+// 1 / sqrt(1 + x), x >= 0: no division, no sqrt (a bit-level first guess and
+// two Newton steps). Relative error < 5e-6. Deterministic.
+static inline float fw_rsqrt1p(float x) {
+    const float y = 1.0f + x;
+    uint32_t i;
+    memcpy(&i, &y, sizeof i);
+    i = 0x5F3759DFu - (i >> 1);
+    float r;
+    memcpy(&r, &i, sizeof r);
+    const float h = 0.5f * y;
+    r = r * (1.5f - h * r * r);
+    r = r * (1.5f - h * r * r);
+    return r;
 }
 
 // tanh(x). Abs error < 2e-7, odd, monotonic.

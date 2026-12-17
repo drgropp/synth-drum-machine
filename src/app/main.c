@@ -20,6 +20,7 @@
 #include "dsp/drum_seq.h"
 #include "dsp/epiano.h"
 #include "dsp/kick.h"
+#include "dsp/quality.h"
 #include "engine/alloc.h"
 #include "engine/engine.h"
 #include "engine/patch_file.h"
@@ -281,13 +282,13 @@ static void load_patch(App* a, const char* path) {
 // A built-in patch (the LOAD dialog's last rows). SAVE then writes it to
 // its file in the patch folder.
 static void load_builtin(App* a, int i) {
-    static const char* const files[] = {"default.fwp", "keys-and-drums.fwp"};
+    static const char* const files[] = {"default.fwp", "keys-and-drums.fwp", "sync-lead.fwp"};
     FwPatchLoadInfo info;
     if (fw_patch_load_text(&g_engine, fw_patch_builtin_text(i), &info) != 0) {
         snprintf(a->status, sizeof a->status, "Could not load the built-in patch: %s", info.problem);
         return;
     }
-    snprintf(a->patch_path, sizeof a->patch_path, "%.400s/%s", a->patch_dir, i < 2 ? files[i] : "builtin.fwp");
+    snprintf(a->patch_path, sizeof a->patch_path, "%.400s/%s", a->patch_dir, i < 3 ? files[i] : "builtin.fwp");
     after_load(a, info.version);
     snprintf(a->status, sizeof a->status, "Loaded the built-in \"%s\": %d modules, %d cables", fw_patch_builtin_name(i),
              info.modules, info.cables);
@@ -577,6 +578,21 @@ static void draw_top_bar(App* a) {
     DrawRectangle((int)(bar.x + bar.width * fminf(a->cpu_peak, 1.0f)) - 1, (int)bar.y, 2, (int)bar.height, UI_TEXT);
     DrawText(TextFormat("%2.0f%%", avg * 100.0f), (int)(bar.x + bar.width + 6), 16, 10, UI_TEXT);
     x += 120;
+
+    // Quality: ECO (2x oversampling) / HIGH (4x), this computer's setting.
+    {
+        const bool high = fw_quality() == FW_QUALITY_HIGH;
+        if (ui_button_small((Rectangle){x, by, 46, bh}, high ? "HIGH" : "ECO", high ? (Color){52, 66, 52, 255} : fill,
+                            high ? UI_FERN : UI_TEXT)) {
+            fw_quality_set(high ? FW_QUALITY_ECO : FW_QUALITY_HIGH);
+            midi_ui_save_settings(&a->midi);
+            snprintf(a->status, sizeof a->status, "%s",
+                     fw_quality() == FW_QUALITY_HIGH
+                         ? "Quality HIGH: 4x oversampling, the VCO's wider anti-aliasing (more CPU)"
+                         : "Quality ECO: 2x oversampling, the VCO's light anti-aliasing (less CPU)");
+        }
+        x += 54;
+    }
 
     // Latency: the device buffer (and MIDI is played one period later).
     const int period = fw_audio_period_frames();
@@ -1053,6 +1069,19 @@ int main(void) {
                        "audio thread: %ld\n",
                        g_engine.graph.n_nodes, g_engine.graph.n_cables, rk_layout_ok(&g_engine.graph) ? "ok" : "OVERLAP",
                        a->rack.edit.undo.n_undo, a->cpu_avg * 100.0f, fw_alloc_audio_violations());
+                // Last: the built-in sync lead, played from the MIDI path.
+                load_builtin(a, 2);
+                rack_ui_fit(&a->rack);
+            }
+            if (frame == 186) send_ui(fw_midi_note_on(midi_ui_synth_channel(&a->midi), 57, 110)); // once it's playing
+            if (frame == 200) {
+                TakeScreenshot(TextFormat("%s-synclead.png", shot_base));
+                FwMidiCv* kb = first_midi_cv();
+                printf("smoke: %s | quality %s | synth note %d | layout %s | audio CPU %.0f%% | allocations on the audio "
+                       "thread: %ld\n",
+                       a->status, fw_quality_name(fw_quality()), kb ? fw_midi_cv_sounding(kb) : -2,
+                       rk_layout_ok(&g_engine.graph) ? "ok" : "OVERLAP", a->cpu_avg * 100.0f, fw_alloc_audio_violations());
+                send_ui(fw_midi_note_off(midi_ui_synth_channel(&a->midi), 57));
                 break;
             }
         }

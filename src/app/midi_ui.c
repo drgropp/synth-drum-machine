@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "dsp/clock.h"
+#include "dsp/quality.h"
 #include "io/midi_settings.h"
 #include "platform/midi_in.h"
 
@@ -110,8 +111,10 @@ void midi_ui_label(const MidiUi* m, char* buf, int len) { fw_midi_conn_label(&m-
 
 static void save(MidiUi* m) {
     m->saved_changes = m->conn.changes;
-    if (m->persist) fw_midi_settings_save(m->path, m->conn.want);
+    if (m->persist) fw_midi_settings_save(m->path, m->conn.want, fw_quality_name(fw_quality()));
 }
+
+void midi_ui_save_settings(MidiUi* m) { save(m); }
 
 void midi_ui_init(MidiUi* m, FwEngine* e, bool persist, const char* config_dir, const char* const* legacy_dirs) {
     memset(m, 0, sizeof *m);
@@ -119,16 +122,20 @@ void midi_ui_init(MidiUi* m, FwEngine* e, bool persist, const char* config_dir, 
     m->persist = persist;
     snprintf(m->path, sizeof m->path, "%s%s", config_dir ? config_dir : "", FW_MIDI_SETTINGS_FILE);
     char device[FW_MIDI_CONN_NAME] = "";
-    if (persist && fw_midi_settings_load(m->path, device, sizeof device) != 0) {
+    char quality[16] = "";
+    if (persist && fw_midi_settings_load(m->path, device, sizeof device, quality, sizeof quality) != 0) {
         // First run with the per-user file: take the device an older copy remembered.
         for (int i = 0; legacy_dirs && legacy_dirs[i] && !device[0]; ++i) {
             char old[600];
             snprintf(old, sizeof old, "%s%s", legacy_dirs[i], FW_MIDI_SETTINGS_FILE);
-            if (fw_midi_settings_load(old, device, sizeof device) == 0 && strcmp(device, FW_MIDI_TEST_PLAYER_NAME) == 0)
+            if (fw_midi_settings_load(old, device, sizeof device, NULL, 0) == 0 &&
+                strcmp(device, FW_MIDI_TEST_PLAYER_NAME) == 0)
                 device[0] = '\0'; // a test run, not a keyboard: keep looking
         }
         if (device[0]) m->saved_changes = (unsigned)-1; // write it to the new place
     }
+    FwQuality q;
+    if (persist && fw_quality_parse(quality, &q) == 0) fw_quality_set(q); // this computer's choice
     const FwMidiPortApi api = {e, api_count, api_name, api_open, api_close, api_lost};
     fw_midi_conn_init(&m->conn, api, device); // remembered even if it isn't plugged in now
     const int i = fw_midi_conn_find(&m->conn, device);

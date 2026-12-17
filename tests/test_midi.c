@@ -18,6 +18,7 @@
 #include "io/midi_settings.h"
 #include "midi/midi_demo.h"
 #include "midi/midi_parser.h"
+#include "dsp/quality.h"
 #include "test.h"
 #include "test_util.h"
 
@@ -275,6 +276,8 @@ void test_vca_velocity_vcf_mod(void) {
 
     FwVca v;
     fw_vca_init(&v, NULL, SR);
+    fw_param_set_value(&v.m.params[FW_VCA_P_ANALOG], 0.0f);
+    fw_param_snap(&v.m.params[FW_VCA_P_ANALOG]);
     TestSrc in, cv, vel;
     tsrc_fill(&in, 1.0f);
     tsrc_fill(&cv, 10.0f);
@@ -576,18 +579,23 @@ void test_midi_learn_settings(void) {
     CHECK(ok == FW_LEARN_MAX);
     CHECK(fw_learn_set(&r->learn, 5, 0, 17, 1) == -1 && fw_learn_set(&r->learn, 5, 0, 1, 128) == -1);
 
-    // Settings file: the device only (milestone 3 lines are ignored).
-    CHECK(fw_midi_settings_save("build/test_midi_settings.txt", "My Keys 2") == 0);
-    char dev[128] = "x";
-    CHECK(fw_midi_settings_load("build/test_midi_settings.txt", dev, sizeof dev) == 0);
-    CHECK(strcmp(dev, "My Keys 2") == 0);
+    // Settings file: the device and the quality (milestone 3 lines are ignored).
+    CHECK(fw_midi_settings_save("build/test_midi_settings.txt", "My Keys 2", "ECO") == 0);
+    char dev[128] = "x", qual[16] = "x";
+    CHECK(fw_midi_settings_load("build/test_midi_settings.txt", dev, sizeof dev, qual, sizeof qual) == 0);
+    CHECK(strcmp(dev, "My Keys 2") == 0 && strcmp(qual, "ECO") == 0);
+    FwQuality q = FW_QUALITY_HIGH;
+    CHECK(fw_quality_parse(qual, &q) == 0 && q == FW_QUALITY_ECO);
+    CHECK(fw_quality_parse("high", &q) == 0 && q == FW_QUALITY_HIGH && fw_quality_parse("ultra", &q) == -1);
+    CHECK(fw_midi_settings_save("build/test_midi_settings.txt", "My Keys 2", NULL) == 0); // no quality line
+    CHECK(fw_midi_settings_load("build/test_midi_settings.txt", dev, sizeof dev, qual, sizeof qual) == 0 && qual[0] == 0);
     FILE* f = fopen("build/test_midi_junk.txt", "w");
     fprintf(f, "# hello\n\n  synth_channel 99  \nbogus line\nmap 1 7 NOPE / LEVEL\ndevice   Old Keys  # note\n"
                "devices nope\n");
     fclose(f);
-    CHECK(fw_midi_settings_load("build/test_midi_junk.txt", dev, sizeof dev) == 0);
+    CHECK(fw_midi_settings_load("build/test_midi_junk.txt", dev, sizeof dev, NULL, 0) == 0);
     CHECK(strcmp(dev, "Old Keys") == 0);
-    CHECK(fw_midi_settings_load("build/does-not-exist.txt", dev, sizeof dev) == -1);
+    CHECK(fw_midi_settings_load("build/does-not-exist.txt", dev, sizeof dev, NULL, 0) == -1);
 }
 
 // ------------------------------------------------------------------ engine: timing and full patch

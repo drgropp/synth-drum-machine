@@ -21,7 +21,9 @@
 
 #include "engine/engine.h"
 
-#define FW_PATCH_VERSION 2 // 2: x / y are the rack position (HP column, row); 1: 4a pixel positions
+#define FW_PATCH_VERSION 3 // 3: ANALOG knobs (6a); 2: x / y are the rack position (HP column, row); 1: 4a pixel positions
+// A patch older than 3 has no ANALOG lines: it loads with every ANALOG at 0
+// (exact, as it was made), not at the knob's default.
 #define FW_PATCH_DIR "patches"
 #define FW_PATCH_DEFAULT_FILE "patches/default.fwp"
 
@@ -56,7 +58,11 @@ int fw_patch_load_classic(FwEngine* e);
 // played by a MIDI keyboard.
 extern const char* const fw_keys_drums_patch_text;
 #define FW_PATCH_KEYS_DRUMS_FILE "patches/keys-and-drums.fwp"
-// The built-in patches, for the LOAD dialog: 0 = default, 1 = keys and drums.
+// Milestone 6a's demo: a hard-sync lead (VCO -> VCO sync swept by an LFO ->
+// LADDER -> VCA), played from MIDI.
+extern const char* const fw_sync_lead_patch_text;
+// The built-in patches, for the LOAD dialog: 0 = default, 1 = keys and
+// drums, 2 = sync lead.
 int fw_patch_builtin_count(void);
 const char* fw_patch_builtin_name(int i); // NULL if out of range
 const char* fw_patch_builtin_text(int i);

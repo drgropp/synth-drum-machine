@@ -41,4 +41,55 @@ float fw_os_down(FwOversampler2x* os, const float in2[2]);
 // The full direct-form kernel (normalized to unity DC gain), for tests.
 const float* fw_os_kernel(void);
 
+// ---------------------------------------------------------------- 2x or 4x
+//
+// For the 6a stages (LADDER, VCF drive, VCA / MIXER saturation): a lighter
+// first half-band than the 2x above (63 taps, Kaiser beta 8: flat to 20 kHz,
+// -80 dB from 28 kHz; half the work and half the latency), and for 4x a
+// second, short half-band (31 taps, Kaiser beta 7) between 2x and 4x: there
+// the wanted band (< 24 kHz) is far below that stage's Nyquist (96 kHz), so
+// a short filter suffices. Latency, round trip: 2x 31 samples (0.65 ms),
+// 4x 38.5 samples (0.8 ms) at the base rate.
+//
+// The factor can change between calls (fw_osn_set_factor): the second stage
+// starts from silence then, a click-sized transient at most (the quality
+// setting is changed rarely).
+
+#define FW_OSA_TAPS 63                     // 4k + 3
+#define FW_OSA_PHASE ((FW_OSA_TAPS + 1) / 2) // 32
+#define FW_OSA_DELAY ((FW_OSA_TAPS - 1) / 4) // 15
+#define FW_OSA_KAISER_BETA 8.0
+#define FW_OS2_TAPS 31                     // 4k + 3
+#define FW_OS2_PHASE ((FW_OS2_TAPS + 1) / 2) // 16
+#define FW_OS2_DELAY ((FW_OS2_TAPS - 1) / 4) // 7
+#define FW_OS2_KAISER_BETA 7.0
+#define FW_OS_MAX_FACTOR 4
+
+typedef struct {
+    float hist[FW_OS2_PHASE * 2];
+    int pos;
+} FwFirLine2;
+
+typedef struct {
+    float hist[FW_OSA_PHASE * 2];
+    int pos;
+} FwFirLineA;
+
+typedef struct {
+    FwFirLineA a_up, a_down_a, a_down_b; // 1x <-> 2x
+    FwFirLine2 b_up;             // 2x -> 4x interpolator (fed both 2x samples in turn)
+    FwFirLine2 b_down_a, b_down_b;
+    int factor;                  // 2 or 4
+} FwOversampler;
+
+void fw_osn_init(FwOversampler* os, int factor);
+void fw_osn_set_factor(FwOversampler* os, int factor); // resets the second stage if it changes
+// One base-rate sample in, `factor` oversampled samples out (oldest first).
+void fw_osn_up(FwOversampler* os, float x, float* out);
+// `factor` oversampled samples in, one base-rate sample out.
+float fw_osn_down(FwOversampler* os, const float* in);
+// The stages' kernels (FW_OSA_TAPS / FW_OS2_TAPS, unity DC gain), for tests.
+const float* fw_osa_kernel(void);
+const float* fw_os2_kernel(void);
+
 #endif

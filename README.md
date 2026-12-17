@@ -22,6 +22,7 @@ make test      # build and run all unit tests (no window, no audio device)
 make           # build build/fernwire.exe
 make run       # build and start build/fernwire.exe
 make verify    # clean-room check: rebuild everything in build/verify, run the tests, link the app
+build/fernwire_tests.exe ladder   # (after make test) only the tests whose name contains "ladder"
 make RAYLIB_PATH=D:/path/to/raylib/src   # if raylib lives elsewhere
 ```
 
@@ -36,8 +37,8 @@ The exe is statically linked and can be run from anywhere. Recordings go to
 saved to `./patches/` (or `patches/` next to the exe's folder, which is what
 `make run` finds); at start Fernwire loads `patches/default.fwp`, or its
 built-in copy of it if that file is missing. LOAD lists the `.fwp` files
-there and, below them, the built-in patches (*default* and *keys and
-drums*), which load even without the folder.
+there and, below them, the built-in patches (*default*, *keys and
+drums* and *sync lead*), which load even without the folder.
 
 Smoke test of the live app (opens the window and audio device with the
 default beat playing, plays notes and a kick through the MIDI path,
@@ -50,7 +51,8 @@ row is pushed aside, and drags a cable with a scripted pointer. It records
 it all, saves four screenshots (`build/smoke.png` mid cable drag,
 `build/smoke-browser.png` with the module browser searching "seq",
 `build/smoke-graph.png` with the F12 graph list, `build/smoke-steps.png`
-zoomed on the sequencers with a step menu open) and exits; it never
+zoomed on the sequencers with a step menu open; last, it loads the built-in
+sync lead, plays a note and saves `build/smoke-synclead.png`) and exits; it never
 touches the MIDI settings file or `patches/`):
 
 ```sh
@@ -126,7 +128,8 @@ own style; no panel art, names or code are taken from any product (see
 
 **Top bar:** LOAD, SAVE, SAVE AS, REC (with the recording time), CPU (the
 audio callback's render time as a share of its period, average bar and
-peak tick), latency (the device buffer; MIDI plays one period later), the
+peak tick), quality ECO / HIGH (see Synth character), latency (the device
+buffer; MIDI plays one period later), the
 MIDI device picker (ports, RESCAN, CONNECT / DISCONNECT, clock status, the
 monitor), KEYS, cable opacity, zoom (− / % / + and FIT) and the patch name.
 
@@ -141,6 +144,85 @@ after plugging it back in too. DISCONNECT forgets it.
 
 The keyboard is mono with last-note priority. RETRIG on means every new
 key restarts the envelopes; with it off, legato playing doesn't.
+
+## Synth character (milestone 6a)
+
+**LADDER** (10 HP, SHAPE): a 4-pole transistor-ladder-style lowpass of
+Fernwire's own design. Four one-pole stages, each with a soft algebraic
+saturation (its slope taken from the stage's last output, so the loop is
+still solved in closed form: zero-delay feedback, no unit delay in the
+resonance path), all of it oversampled (see Quality). Inputs `in`, `cv`
+(cutoff, CV AMT oct/V), `pitch` (KEYTRK). Knobs CUTOFF, RES, DRIVE (input
+level into the stages: clean to growling), CV AMT, KEYTRK, ANALOG;
+switches BASS (feeds the input up by the resonance amount so lows survive
+high RES) and POLES (2-POLE taps the second stage: 12 dB/oct). At the top
+of RES it self-oscillates into a sine; with KEYTRK at 100% and a MIDI-CV
+pitch, it plays in tune (+5.6 cents at ECO, +2.1 cents at HIGH, worst over
+5 octaves). A 1 V jump retunes it within a cent. It stays finite and below
+14 V at full resonance with audio-rate cutoff modulation.
+
+**VCO:** new inputs `sync` (hard sync: the phase restarts on each rising
+crossing of 0.5 V of the master), `soft` (soft sync: a restart only near
+the end or start of the cycle, which locks a slightly sharp slave), `lin`
+(linear FM: through zero, the phase can run backwards and stays
+band-limited) with its LIN FM knob, and ANALOG. The jumps and corners of
+the waveforms, the sync restarts included, are corrected at their exact
+sub-sample time by band-limited step (BLEP) and ramp (BLAMP: triangle
+corners) residuals. HIGH uses a 6-sample Kaiser-windowed kernel (2 samples
+of delay), ECO the 2-sample polynomial one (the sound of earlier versions).
+Measured at D7 (2349 Hz), aliases below the fundamental:
+
+| | all aliases, ECO → HIGH | below 15 kHz, ECO → HIGH |
+|---|---|---|
+| saw | 16.0 → 21.5 dB | 27.4 → 63.8 dB |
+| pulse | 15.1 → 19.6 dB | 26.0 → 67.1 dB |
+| triangle | 12.2 → 16.4 dB | 23.7 → 67.4 dB |
+| hard sync (vs naive sync) | 14.4 → 18.3 dB better | 24.9 → 56.9 dB better |
+
+HIGH is also brighter at the top (saw at 14.1 kHz −2.5 → −0.8 dB).
+
+**VCF:** a DRIVE knob. At 0 (the default, and older patches) it is the
+same clean filter as before. Above 0, the filter runs oversampled with
+saturation at its input and soft compression of its resonance, crossfaded
+in over 10 ms; back at 0 it is the clean filter again, sample for sample.
+
+**ANALOG** (VCO, VCF, LADDER, VCA, MIXER): every module gets its own fixed
+part tolerances, derived from its seed (saved in the patch as
+`seed=0x..`), so a patch always sounds the same and two VCOs never match
+exactly; plus a slow drift (0.25 Hz). The ANALOG knob scales both: 0 is
+perfectly clean, the default for new modules is 15%. At full: VCO tuning
+±8 cents, 1 V/oct scale ±0.4%, pulse width ±3%, drift ±6 cents; VCF and
+LADDER cutoff ±60 cents, damping / resonance ±3–5%, drift ±15 cents; VCA
+gain ±0.5 dB, mixer levels ±0.3 dB. The VCA (above 10 V) and the MIXER
+(above 12 V) then saturate softly like circuits running out of headroom,
+oversampled. Patches saved before 6a load with ANALOG at 0 everywhere, so
+they sound as they did.
+
+**Quality** (top bar, ECO / HIGH): the oversampling of the 6a nonlinear
+stages (LADDER, VCF drive, VCA / MIXER saturation: 2x at ECO, 4x at HIGH)
+and the VCO's correction kernel. HIGH is the default; the choice is saved
+in this computer's settings file. The kick, drums and EPIANO keep their
+own fixed 2x. With ANALOG at 0 and quality ECO, the default and classic
+patches render bit-identically to milestone 5. The oversamplers add
+delay: about 31 samples (0.65 ms) at 2x, 38 (0.8 ms) at 4x.
+
+CPU per module on this laptop (A8-7410, % of one core, cold):
+
+| module | ECO | HIGH |
+|---|---|---|
+| VCO | 1.2–1.7 | 1.7–2.5 |
+| VCO, sync patched | 1.5–1.9 | 1.7–2.1 |
+| VCF, DRIVE 0 | 1.1–1.2 | 1.1–1.2 |
+| VCF, DRIVE 0.5 | 3.1–4.0 | 4.5–4.9 |
+| LADDER | 3.0–3.2 | 4.8–5.6 |
+| VCA, ANALOG 0 / 0.15 | 0.6–0.8 / 1.3–1.4 | 0.7–0.8 / 1.9–2.0 |
+| MIXER, ANALOG 0 / 0.15 | 0.5–0.6 / 1.1–1.4 | 0.5–0.6 / 1.7–2.0 |
+
+**Sync lead** (built-in patch, LOAD → *sync lead*): KEYBOARD → MASTER VCO,
+whose saw hard-syncs a SLAVE VCO an octave up; an LFO slowly sweeps the
+slave's pitch (FM), so the timbre screams and moves while the note stays
+the master's. Then LADDER (RES 0.62, DRIVE, BASS on, filter envelope,
+keytracking) → VCA (amp envelope, velocity) → OUTPUT.
 
 ## The kick
 
@@ -489,7 +571,7 @@ follows `L`.
 Plain text, one item per line, `#` starts a comment:
 
 ```
-fernwire-patch 2
+fernwire-patch 3
 module 7 VCF 30 0 "VCF"                    # id, type, x (HP column), y (rack row), label [seed=0x..]
 param 7 "CUTOFF" 400                       # value in the param's units
 cable 1 pitch 7 pitch                      # from id, output -> to id, input
@@ -529,6 +611,9 @@ and CLOCK.
 Version-1 files (4a) stored pixel positions of the temporary UI: they still
 load, and their modules are laid out in rows in file order. After any load,
 overlapping or off-grid positions are fixed (snapped, then pushed right).
+Version 3 (6a) adds the ANALOG knobs: a file older than version 3 loads
+with every ANALOG at 0 (the sound it was saved with), and the seeds the
+part tolerances come from are saved on the module lines.
 
 ## Architecture
 
@@ -719,13 +804,18 @@ re-renders the visible panels once.
 | `src/dsp/spsc_ring.h/.c` | Lock-free single-producer/single-consumer ring (ported from instrument-lab) |
 | `src/dsp/polyblep.h` | PolyBLEP and PolyBLAMP band-limiting residuals |
 | `src/dsp/drift.h/.c` | Smooth random wander for analog drift (ported from instrument-lab) |
-| `src/dsp/vco.h/.c` | VCO: saw, pulse+PWM, triangle, sine; 1 V/oct, coarse/fine, expo FM, drift |
-| `src/dsp/vcf.h/.c` | VCF: TPT state-variable resonant filter (LP/BP/HP), cutoff CV, keytracking |
+| `src/dsp/vco.h/.c` | VCO: saw, pulse+PWM, triangle, sine; 1 V/oct, coarse/fine, expo + through-zero linear FM, hard / soft sync, event-timed BLEP/BLAMP corrections, drift, ANALOG |
+| `src/dsp/vcf.h/.c` | VCF: TPT state-variable resonant filter (LP/BP/HP), cutoff CV, keytracking, oversampled DRIVE mode, ANALOG |
+| `src/dsp/ladder.h/.c` | LADDER: 4-pole ladder-style lowpass, ZDF with per-stage saturation, oversampled; RES to self-oscillation, DRIVE, BASS, 2/4 poles, CV, keytrack, ANALOG |
+| `src/dsp/blep.h/.c` | Band-limited step / ramp residual tables (6-sample Kaiser kernel; the 2-sample polynomial one for ECO) |
+| `src/dsp/analog.h/.c` | ANALOG: per-module part tolerances from the seed, slow drift, the shared knob |
+| `src/dsp/saturator.h/.c` | Oversampled soft saturation with exact bypass at 0 and a click-free fade (VCA, MIXER) |
+| `src/dsp/quality.h/.c` | Global ECO / HIGH quality: oversampling factor, names, parsing |
 | `src/dsp/adsr.h/.c` | ADSR: analog-style exponential envelope with gate + retrigger inputs |
-| `src/dsp/vca.h/.c` | VCA: gain knob + CV, linear-to-exponential response blend |
-| `src/dsp/mixer.h/.c` | 4-input mixer with per-channel and master levels |
+| `src/dsp/vca.h/.c` | VCA: gain knob + CV, linear-to-exponential response blend, ANALOG (gain tolerance, headroom saturation) |
+| `src/dsp/mixer.h/.c` | 4-input mixer with per-channel and master levels, ANALOG (level tolerances, headroom saturation) |
 | `src/dsp/noise.h/.c` | White and pink noise source |
-| `src/dsp/oversample.h/.c` | 2x polyphase half-band up/down sampler for nonlinear stages |
+| `src/dsp/oversample.h/.c` | 2x polyphase half-band up/down sampler for nonlinear stages; the 2x / 4x two-stage oversampler of the 6a stages |
 | `src/dsp/output.h/.c` | Output stage: volts → full scale, DC blocker, oversampled soft limiter, peak meters |
 | `src/dsp/kick_model.h` | Kick model interface (param snapshot + voice init/trigger/render table) |
 | `src/dsp/kick_model_classic.c` | CLASSIC kick model: phase-reset sine body, curved pitch sweep, attack/hold/decay, click + noise transient |
@@ -750,7 +840,7 @@ re-renders the visible panels once.
 | `scales/*.scl` | Scale files the QUANTIZER offers (dorian, just major, blues, 19-EDO) |
 | `src/io/wav_writer.h/.c` | 24-bit PCM WAV writer with TPDF dither |
 | `src/io/recorder.h/.c` | Real-time-safe recorder: audio thread → ring → WAV file on the UI thread |
-| `src/io/midi_settings.h/.c` | The MIDI device as a plain text settings file |
+| `src/io/midi_settings.h/.c` | This computer's settings as a plain text file: the MIDI device, the quality |
 | `src/io/midi_conn.h/.c` | The MIDI input connection: wanted device by name, real state and label, reconnect polling (ports through a function table; a fake in the tests) |
 | `src/midi/midi.h/.c` | MIDI message types, decoding (vel-0 note-on = off, 14-bit bend), constructors, monitor text |
 | `src/midi/midi_parser.h/.c` | Byte-stream parser: running status, realtime anywhere, sysex skipped, Windows packed messages |
@@ -765,8 +855,8 @@ re-renders the visible panels once.
 | `src/engine/registry.h/.c` | Module type registry: create/destroy, category, colour, default label, description |
 | `src/engine/graph.h/.c` | Patch graph (modules, cables), topological sort with feedback, plan compile and lock-free hand-off, two-phase removal, garbage return |
 | `src/engine/engine.h/.c` | Render callback: plan adoption with load crossfade, sub-blocks, cable crossfades, feedback history, MIDI events at their sample, recorder |
-| `src/engine/patch_file.h/.c` | `.fwp` patch text format (version 2: rack positions): save (atomic rename), tolerant load, the built-in default patch |
-| `src/engine/panel.h`, `src/engine/panels.c` | Panel layout data (HP width, knobs, jacks, lights, labels, meter, pads, step grids, scale box) for all 20 modules, referenced from the registry |
+| `src/engine/patch_file.h/.c` | `.fwp` patch text format (version 3: rack positions, ANALOG): save (atomic rename), tolerant load, the built-in patches (default, keys and drums, sync lead) |
+| `src/engine/panel.h`, `src/engine/panels.c` | Panel layout data (HP width, knobs, jacks, lights, labels, meter, pads, step grids, scale box) for every module, referenced from the registry |
 | `src/rack/view.h/.c` | Rack view: world ↔ screen, zoom around a point, fit, panel geometry (incl. generated layouts), hit-testing |
 | `src/rack/layout.h/.c` | Grid snapping, no-overlap placement (push neighbours aside), insert, layout check / fix, packing into rows |
 | `src/rack/undo.h/.c` | Undo / redo history: module add/remove snapshots, cable, param and move actions, id remapping |
@@ -786,21 +876,26 @@ re-renders the visible panels once.
 | `src/app/midi_ui.h/.c` | MIDI device picker (ports, monitor, clock status), learn menu and knob badges, device autosave |
 | `src/app/rack_ui.h/.c` | The rack: cached panel textures, moving parts, cable layer, drag / pan / zoom / knob / pad input, module browser and menu |
 | `src/app/fastdraw.h/.c` | Batched triangle circles, rings, lines and cable curves; the large multi-buffered render batch |
-| `src/app/main.c` | App: top bar (Load / Save / Save As, REC, CPU, latency, MIDI, keys, cable opacity), status line, piano strip, keys / piano / pad as MIDI messages, F12 graph list, smoke and frame-time modes |
+| `src/app/main.c` | App: top bar (Load / Save / Save As, REC, CPU, quality, latency, MIDI, keys, cable opacity), status line, piano strip, keys / piano / pad as MIDI messages, F12 graph list, smoke and frame-time modes |
 | `tools/make_null_ref_m3.c` | Generates the null-test reference from the milestone-3 sources (not built by default) |
 | `tests/test.h` | Minimal CHECK / CHECK_NEAR test macros |
 | `tests/test_util.h/.c` | Test helpers: render a module, RMS/peak/DFT, sine-gain measurement |
 | `tests/test_main.c` | Test runner listing every test |
 | `tests/test_core.c` | Fast math accuracy, params/smoothing, ring, module interface, rack, drift |
-| `tests/test_vco.c` | VCO pitch accuracy, 1 V/oct, levels, PW/PWM, measured anti-aliasing, extremes, drift |
+| `tests/test_vco.c` | VCO pitch accuracy, 1 V/oct, levels, PW/PWM, measured anti-aliasing at ECO and HIGH, hard / soft sync anti-aliasing and locking, linear FM through zero, extremes, drift |
 | `tests/test_vcf.c` | VCF frequency response, resonance peak, cutoff CV + keytracking, stability torture |
+| `tests/test_ladder.c` | LADDER self-oscillation pitch tracking over 5 octaves (cents), response (slopes, BASS, 2-pole), stability at full resonance under audio-rate modulation, drive aliasing at 1x / 2x / 4x |
+| `tests/test_analog.c` | Null test with ANALOG 0 at ECO; tolerances reproduced from the patch file (seeds, reload, a changed seed); VCO tuning and drift vs the knob; VCF DRIVE (harmonics, aliasing, click-free fade back to clean); VCA / MIXER saturation and its aliasing |
+| `tests/test_osn.c` | The 2x / 4x oversampler: passband, folds, latency |
+| `tests/test_cpu6a.c` | CPU per module at ECO and HIGH |
+| `tests/test_robust6a.c` | VCO and LADDER under extreme / random inputs: bounded, finite |
 | `tests/test_env.c` | ADSR stage timing, retrigger, smoothed sustain; VCA; mixer; noise spectrum |
 | `tests/test_midi_cv.c` | MIDI-CV: last-note priority, voltages, octave, retrig, glide, bend output |
 | `tests/tu_engine.h/.c` | Test helpers for engines with patches: default/empty patch, module by label, route MIDI |
 | `tests/null_scenario.h` | The fixed MIDI scenario shared by the null test and its reference generator |
 | `tests/data/null_ref_m3.f32` | Milestone-3 output for that scenario (raw float32) |
 | `tests/test_graph.c` | Null test vs milestone 3, registry, topological order, feedback delay, normalling, cable crossfades, live edits without clicks, two-phase removal, live edits from a second thread (no audio-thread allocation), CPU with 30 modules |
-| `tests/test_patch_file.c` | Default patch file, save/load round trip, malformed files, loading while playing (crossfade, held notes and clock carried over) |
+| `tests/test_patch_file.c` | Default patch file, save/load round trip, malformed files, loading while playing (crossfade, held notes and clock carried over), the sync lead (wiring, plays from MIDI in the master's pitch, the sweep moves the timbre) |
 | `tests/test_output.c` | Limiter curve, oversampler passband/stopband, DC blocker, metering, limiter aliasing |
 | `tests/test_io.c` | WAV format/bytes, dither bounds, recorder, default patch + engine integration |
 | `tests/test_kick.c` | Kick pitch sweep/timing/curve, amp shape, accent, DC, clicks at trigger/retrigger, drive aliasing, level vs limiter, CPU; CLOCK; MIX bus |
@@ -811,4 +906,4 @@ re-renders the visible panels once.
 | `tests/test_drums.c` | SNARE and HAT: levels, accent, timing, no DC, click-free choke, manual hits |
 | `tests/test_pads.c` | PADS: click / key velocity, keypad layout, MIDI note mapping, channel, claiming, learn + undo, the pad menu, note repeat timing against the clock (every rate, two tempos, to the sample), live record quantize (swing, skip-once), recording without a PADS clock, one undo step per record pass, pad labels |
 | `tests/test_steps.c` | Step grid hit-testing, click / drag / menu edits and their undo, playhead, sequencer data through `.fwp` |
-| `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, MIDI-TRIG, router, learn by module id, settings round trip, fake MIDI device through the default patch |
+| `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, MIDI-TRIG, router, learn by module id, settings round trip (device, quality), fake MIDI device through the default patch |

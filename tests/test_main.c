@@ -1,6 +1,8 @@
 // Test runner: every test is listed here and run in order.
+// fernwire_tests [word]: only the tests whose name contains the word.
 
 #include <stdio.h>
+#include <string.h>
 
 #include "test.h"
 
@@ -19,6 +21,20 @@ int g_failures = 0;
     X(test_vco_pitch)                     \
     X(test_vco_levels_and_shapes)         \
     X(test_vco_antialiasing)              \
+    X(test_vco_sync)                      \
+    X(test_vco_linear_fm)                 \
+    X(test_analog_null)                   \
+    X(test_analog_tolerances_from_patch)  \
+    X(test_analog_vco_tuning_and_drift)   \
+    X(test_vcf_drive)                     \
+    X(test_vca_mixer_saturation)          \
+    X(test_oversampler_factors)           \
+    X(test_ladder_self_osc_tracking)      \
+    X(test_ladder_response)               \
+    X(test_ladder_stability)              \
+    X(test_ladder_drive_aliasing)         \
+    X(test_cpu_per_module)                \
+    X(test_6a_robustness)                 \
     X(test_vco_extremes)                  \
     X(test_vco_drift)                     \
     X(test_vcf_response)                  \
@@ -73,6 +89,7 @@ int g_failures = 0;
     X(test_midi_trig)                    \
     X(test_patch_default_file)           \
     X(test_patch_keys_and_drums)         \
+    X(test_patch_sync_lead)               \
     X(test_patch_round_trip)             \
     X(test_patch_malformed)              \
     X(test_patch_load_while_playing)     \
@@ -132,11 +149,13 @@ int g_failures = 0;
 #define DECLARE(name) void name(void);
 TESTS(DECLARE)
 
-int main(void) {
+int main(int argc, char** argv) {
     setvbuf(stdout, NULL, _IONBF, 0); // a crash still shows which test it was in
     int failed_tests = 0, total = 0;
+    const char* only = argc > 1 ? argv[1] : NULL;
 #define RUN(name)                                                     \
     do {                                                              \
+        if (only && !strstr(#name, only)) break;                      \
         int before = g_failures;                                      \
         printf("%s\n", #name);                                        \
         name();                                                       \

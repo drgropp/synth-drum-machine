@@ -153,6 +153,7 @@ void test_vca(void) {
 
     FwVca v;
     fw_vca_init(&v, NULL, (float)SR);
+    set_snap(&v.m, FW_VCA_P_ANALOG, 0.0f); // the clean VCA (ANALOG: test_analog.c)
     TestSrc in, cv;
     tsrc_fill(&in, 3.0f);
     v.m.in[FW_VCA_IN_AUDIO] = in.buf;
@@ -172,6 +173,7 @@ void test_vca(void) {
 void test_mixer(void) {
     FwMixer x;
     fw_mixer_init(&x, NULL, (float)SR);
+    set_snap(&x.m, FW_MIX_P_ANALOG, 0.0f);
     TestSrc s[4];
     for (int i = 0; i < 4; ++i) {
         tsrc_fill(&s[i], (float)(i + 1)); // 1, 2, 3, 4 V

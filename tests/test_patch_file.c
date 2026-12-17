@@ -335,8 +335,8 @@ void test_patch_keys_and_drums(void) {
     fw_free(a);
     fw_free(b);
     CHECK(same_patch(&g_kd, &g_kf));
-    CHECK(fw_patch_builtin_count() == 2 && fw_patch_builtin_text(1) == fw_keys_drums_patch_text &&
-          fw_patch_builtin_text(0) == fw_default_patch_text && fw_patch_builtin_name(2) == NULL);
+    CHECK(fw_patch_builtin_count() == 3 && fw_patch_builtin_text(1) == fw_keys_drums_patch_text &&
+          fw_patch_builtin_text(0) == fw_default_patch_text && fw_patch_builtin_name(3) == NULL);
     tu_adopt(&g_kd);
     FwEngine* e = &g_kd;
 
@@ -415,4 +415,82 @@ void test_patch_keys_and_drums(void) {
     CHECK(tail < 1e-3f);
     printf("    keys-and-drums: file = built-in; 7 MIDI-CV cables, all to the voice; drums as the default; key held: voice peak %.2f\n",
            held);
+}
+
+// ---------------------------------------------------------------- the sync lead (milestone 6a)
+
+static FwEngine g_sl;
+
+// Spectral centroid of one channel of interleaved stereo (Hz), by DFT bins.
+static double centroid(const float* st, int n) {
+    double num = 0.0, den = 0.0;
+    for (int k = 1; k < 120; ++k) {
+        const double f = k * 100.0;
+        double re = 0.0, im = 0.0;
+        for (int i = 0; i < n; ++i) {
+            const double w = 0.5 - 0.5 * cos(2.0 * 3.14159265358979323846 * i / n);
+            re += w * st[2 * i] * cos(2.0 * 3.14159265358979323846 * f * i / 48000.0);
+            im += w * st[2 * i] * sin(2.0 * 3.14159265358979323846 * f * i / 48000.0);
+        }
+        const double m = sqrt(re * re + im * im);
+        num += f * m, den += m;
+    }
+    return num / (den + 1e-30);
+}
+
+void test_patch_sync_lead(void) {
+    FwPatchLoadInfo info;
+    tu_engine_empty(&g_sl, 48000);
+    CHECK(fw_patch_load_text(&g_sl, fw_sync_lead_patch_text, &info) == 0 && info.skipped == 0 && info.version == 3);
+    CHECK(info.modules == 9 && info.cables == 15);
+    CHECK(fw_patch_builtin_count() == 3 && fw_patch_builtin_text(2) == fw_sync_lead_patch_text);
+    tu_adopt(&g_sl);
+    FwEngine* e = &g_sl;
+    // The wiring: the master's saw syncs the slave, the LFO sweeps it, through the LADDER.
+    CHECK(strcmp(source_of(e, "MASTER", "pitch"), "KEYBOARD pitch") == 0);
+    CHECK(strcmp(source_of(e, "SLAVE", "sync"), "MASTER saw") == 0);
+    CHECK(strcmp(source_of(e, "SLAVE", "fm"), "SWEEP out") == 0);
+    CHECK(strcmp(source_of(e, "LADDER", "in"), "SLAVE saw") == 0);
+    CHECK(strcmp(source_of(e, "VCA", "in"), "LADDER out") == 0);
+    CHECK(fw_midi_router_play(&e->router) == fw_instrument_find("SYNTH")->cls);
+    // Silent until played; a MIDI note plays it.
+    const int n = 48000;
+    float* st = (float*)fw_alloc(sizeof(float) * 2 * n);
+    for (int t = 0; t < n / 4; t += 500) fw_engine_render(e, st + 2 * t, 500);
+    CHECK(tu_peak(st, n / 2) < 1e-4);
+    const FwNode* slave = fw_graph_node(&e->graph, tu_id(e, "SLAVE")); // (the engine sets patched as it plays)
+    CHECK(slave && (slave->m->patched & (1u << FW_VCO_IN_SYNC)) && (slave->m->patched & (1u << FW_VCO_IN_FM)));
+    tu_route(e, fw_midi_note_on(1, 57, 110));
+    for (int t = 0; t < n; t += 500) fw_engine_render(e, st + 2 * t, 500); // 96 blocks of 500
+    CHECK(tu_all_finite(st, 2 * n));
+    const double peak = tu_peak(st, 2 * n);
+    // The sweep: the timbre moves while the note holds (the LFO is ~3 s a cycle).
+    const double c1 = centroid(st + 2 * 12000, 2048), c2 = centroid(st + 2 * 40000, 2048);
+    // The pitch is the master's (A3, 220 Hz) whatever the slave does: every
+    // strong partial is a harmonic of 220 Hz, and 220 Hz itself is there.
+    double best_f = 0.0, best = 0.0, at220 = 0.0;
+    for (double f = 150.0; f < 1200.0; f += 1.0) {
+        double re = 0.0, im = 0.0;
+        for (int i = 0; i < 8192; ++i) {
+            const float x = st[2 * (20000 + i)];
+            re += x * cos(2.0 * 3.14159265358979323846 * f * i / 48000.0);
+            im += x * sin(2.0 * 3.14159265358979323846 * f * i / 48000.0);
+        }
+        const double m = re * re + im * im;
+        if (m > best) best = m, best_f = f;
+        if (f == 220.0) at220 = m;
+    }
+    const double harm = best_f / 220.0;
+    tu_route(e, fw_midi_note_off(1, 57));
+    for (int t = 0; t < n; t += 500) fw_engine_render(e, st + 2 * t, 500); // 96 blocks of 500
+    const double tail = tu_peak(st + n, n / 2);
+    printf("    sync lead, A3 from MIDI: peak %.2f, strongest partial %.0f Hz (harmonic %.2f of the master's 220 Hz; "
+           "220 Hz itself %.1f dB below it), brightness %.0f Hz -> %.0f Hz as the sweep moves; released: %.5f\n",
+           peak, best_f, harm, 10.0 * log10(best / (at220 + 1e-30)), c1, c2, tail);
+    CHECK(peak > 0.05 && peak < 1.0);
+    CHECK(fabs(harm - round(harm)) < 0.015 && at220 > best * 1e-3);
+    CHECK(fabs(c1 - c2) > 0.1 * fmin(c1, c2));
+    CHECK(tail < 1e-3);
+    fw_free(st);
+    fw_engine_free(&g_sl);
 }

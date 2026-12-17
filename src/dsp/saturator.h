@@ -1,0 +1,25 @@
+#ifndef FW_SATURATOR_H
+#define FW_SATURATOR_H
+// Soft saturation where an analog circuit would clip (the VCA at high gain,
+// the MIXER at hot levels), oversampled (ECO 2x, HIGH 4x: dsp/quality.h).
+//
+//   y = x + amount * (R * c(x / R) - x),   c(v) = v / sqrt(1 + v^2)
+//
+// R is the circuit's headroom in volts (about -1 dB at R / 2 with amount 1).
+// amount 0 is an exact bypass (no latency). Above 0 the block runs through
+// the oversampler, 1.3-1.5 ms late: moving amount off 0 or back crossfades
+// over 10 ms.
+
+#include "dsp/oversample.h"
+
+typedef struct {
+    FwOversampler os;
+    float fade; // 0 = dry, 1 = saturated
+    int on;
+} FwSat;
+
+void fw_sat_init(FwSat* s);
+// In place over a block of n samples (amount constant for the block).
+void fw_sat_block(FwSat* s, float* x, int n, float amount, float range_v, float sample_rate);
+
+#endif

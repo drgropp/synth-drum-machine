@@ -3,9 +3,21 @@
 #include <math.h>
 
 #include "dsp/dsp_math.h"
+#include "dsp/quality.h"
 
 #define K_MAX 2.0f   // res 0: Q = 0.5
 #define K_MIN 0.02f  // res 1: Q = 50, rings for a long time but never blows up
+
+#define DRIVE_GAIN 15.0f  // DRIVE 1: the input x16 into the saturator ...
+#define SAT_V 0.12f       // ... whose knee sits at 1 / SAT_V = 8.3 V (at DRIVE 0+)
+#define RES_COMP 0.15f    // damping widens with the band-pass level (per volt)
+#define FADE_MS 10.0f
+#define BLEND_DRIVE 0.1f  // from DRIVE 0 to this, the saturation blends in
+
+// ANALOG at full:
+#define AN_CUT_CT 60.0f   // cutoff offset
+#define AN_RES 0.05f      // damping offset (5%)
+#define AN_DRIFT_CT 15.0f
 
 static const FwPortDesc k_in[FW_VCF_NUM_IN] = {
     {"in", FW_PORT_AUDIO, 0.0f, 0},
@@ -24,6 +36,8 @@ static const FwParamDesc k_params[FW_VCF_NUM_PARAMS] = {
     {"CV AMT", "oct/V", -1.0f, 1.0f, 0.0f, FW_CURVE_LINEAR, 15.0f},
     {"KEYTRK", "%", 0.0f, 1.0f, 0.0f, FW_CURVE_LINEAR, 15.0f},
     {"MOD AMT", "oct/V", -1.0f, 1.0f, 0.3f, FW_CURVE_LINEAR, 15.0f},
+    {"DRIVE", "%", 0.0f, 1.0f, 0.0f, FW_CURVE_LINEAR, 15.0f},
+    FW_ANALOG_PARAM,
 };
 
 float fw_vcf_damping(float res) {
@@ -35,6 +49,63 @@ float fw_vcf_damping(float res) {
 static void vcf_reset(FwModule* m) {
     FwVcf* f = (FwVcf*)m;
     f->ic1eq = f->ic2eq = 0.0f;
+    f->d1 = f->d2 = 0.0f;
+    f->fade = 0.0f;
+    f->driving = 0;
+    f->an_drift_from = 0.0f;
+}
+
+static inline float sat(float v) { return v * fw_rsqrt1p(v * v); }
+
+// The driven filter for one base-rate sample: x in volts, g at the base
+// rate's cutoff (prewarped at the oversampled rate here), out lp / bp / hp.
+static void driven(FwVcf* f, float x, float fc, float k, float drive, float sr, float* o) {
+    const int factor = f->force_1x ? 1 : f->os_in.factor;
+    const float rate = sr * (float)factor;
+    const float g = fw_tan_pi(fw_minf(fc / rate, 0.49f));
+    const float gd = 1.0f + DRIVE_GAIN * drive * drive;
+    const float blend = fw_minf(drive * (1.0f / BLEND_DRIVE), 1.0f);
+    const float pre = SAT_V * gd, post = 1.0f / (SAT_V * sqrtf(gd)); // half the drive made up: louder, grittier
+    float up[FW_OS_MAX_FACTOR], lp[FW_OS_MAX_FACTOR], bp[FW_OS_MAX_FACTOR], hp[FW_OS_MAX_FACTOR];
+    if (factor > 1) fw_osn_up(&f->os_in, x, up);
+    else up[0] = x;
+    float ic1 = f->d1, ic2 = f->d2;
+    const float in_trim = sqrtf(k * 0.5f);
+    for (int j = 0; j < factor; ++j) {
+        const float u = up[j] + blend * (sat(up[j] * pre) * post - up[j]);
+        const float kk = k / fw_rsqrt1p((ic1 * RES_COMP) * (ic1 * RES_COMP)); // resonance compression
+        const float a1 = 1.0f / (1.0f + g * (g + kk));
+        const float a2 = g * a1, a3 = g * a2;
+        const float v0 = u * in_trim;
+        const float v3 = v0 - ic2;
+        const float v1 = a1 * ic1 + a2 * v3;
+        const float v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0f * v1 - ic1;
+        ic2 = 2.0f * v2 - ic2;
+        lp[j] = v2;
+        bp[j] = v1;
+        hp[j] = v0 - kk * v1 - v2;
+    }
+    if (!isfinite(ic1) || !isfinite(ic2)) ic1 = ic2 = 0.0f;
+    f->d1 = ic1;
+    f->d2 = ic2;
+    if (factor == 1) {
+        o[0] = lp[0], o[1] = bp[0], o[2] = hp[0];
+        return;
+    }
+    o[0] = fw_osn_down(&f->os_lp, lp);
+    o[1] = fw_osn_down(&f->os_bp, bp);
+    o[2] = fw_osn_down(&f->os_hp, hp);
+}
+
+static void start_driving(FwVcf* f) {
+    const int factor = fw_quality_os_factor(fw_quality());
+    fw_osn_init(&f->os_in, factor);
+    fw_osn_init(&f->os_lp, factor);
+    fw_osn_init(&f->os_bp, factor);
+    fw_osn_init(&f->os_hp, factor);
+    f->d1 = f->d2 = 0.0f;
+    f->driving = 1;
 }
 
 static void vcf_process(FwModule* m, int n) {
@@ -50,6 +121,28 @@ static void vcf_process(FwModule* m, int n) {
     float* hp = m->out[FW_VCF_OUT_HP];
     float ic1 = f->ic1eq, ic2 = f->ic2eq;
 
+    // ANALOG (skipped at 0).
+    const float an = m->params[FW_VCF_P_ANALOG].value;
+    fw_param_advance(&m->params[FW_VCF_P_ANALOG], n);
+    const float ad0 = f->an_drift_from;
+    const float ad1 = an > 0.0f ? fw_analog_drift(&f->analog, (float)n / sr) : 0.0f;
+    f->an_drift_from = ad1;
+
+    // DRIVE: the driven filter runs while DRIVE > 0 or the crossfade is on.
+    // It follows the knob's target: back to the clean filter 10 ms after
+    // DRIVE is set to 0 (the smoothed value may take longer to land).
+    FwParam* pdrive = &m->params[FW_VCF_P_DRIVE];
+    const int on = fw_param_target_value(pdrive) > 0.0f;
+    if (on && !f->driving) start_driving(f);
+    if (f->driving) {
+        const int factor = fw_quality_os_factor(fw_quality());
+        fw_osn_set_factor(&f->os_in, factor);
+        fw_osn_set_factor(&f->os_lp, factor);
+        fw_osn_set_factor(&f->os_bp, factor);
+        fw_osn_set_factor(&f->os_hp, factor);
+    }
+    const float fade_step = 1.0f / (FADE_MS * 0.001f * sr);
+
     for (int s = 0; s < n; ++s) {
         const float cutoff = fw_param_next(&m->params[FW_VCF_P_CUTOFF]);
         const float res = fw_param_next(&m->params[FW_VCF_P_RES]);
@@ -59,10 +152,17 @@ static void vcf_process(FwModule* m, int n) {
 
         float oct = cv[s] * cv_amt + pitch[s] * keytrk + mod[s] * mod_amt;
         oct = fw_clampf(oct, -12.0f, 12.0f);
+        float k_an = 1.0f;
+        if (an > 0.0f) {
+            const float ad = ad0 + (ad1 - ad0) * (float)(s + 1) / (float)n;
+            oct += an * (AN_CUT_CT * f->analog.tol[0] + AN_DRIFT_CT * ad) * (1.0f / 1200.0f);
+            k_an = 1.0f + an * AN_RES * f->analog.tol[1];
+        }
         const float fc = fw_clampf(cutoff * fw_exp2f(oct), 5.0f, max_fc);
 
         const float g = fw_tan_pi(fc / sr);
-        const float k = fw_vcf_damping(res);
+        float k = fw_vcf_damping(res);
+        if (an > 0.0f) k *= k_an;
         const float a1 = 1.0f / (1.0f + g * (g + k));
         const float a2 = g * a1;
         const float a3 = g * a2;
@@ -80,6 +180,20 @@ static void vcf_process(FwModule* m, int n) {
         lp[s] = v2;
         bp[s] = v1;
         hp[s] = v0 - k * v1 - v2;
+
+        if (f->driving) {
+            const float drive = fw_param_next(pdrive);
+            float o[3];
+            driven(f, in[s], fc, k, drive, sr, o);
+            f->fade = on ? fw_minf(f->fade + fade_step, 1.0f) : fw_maxf(f->fade - fade_step, 0.0f);
+            const float w = f->fade;
+            lp[s] += w * (o[0] - lp[s]);
+            bp[s] += w * (o[1] - bp[s]);
+            hp[s] += w * (o[2] - hp[s]);
+            if (w == 0.0f && !on) f->driving = 0;
+        } else {
+            fw_param_next(pdrive);
+        }
     }
     // Flush tiny states to zero (no denormals when the input goes silent).
     if (fabsf(ic1) < 1e-20f) ic1 = 0.0f;
@@ -93,5 +207,9 @@ const FwModuleClass fw_vcf_class = {
 };
 
 void fw_vcf_init(FwVcf* f, const char* label, float sample_rate) {
+    fw_analog_seed(&f->analog, 0);
+    f->force_1x = 0;
     fw_module_init(&f->m, &fw_vcf_class, label, sample_rate);
 }
+
+void fw_vcf_seed(FwVcf* f, uint32_t seed) { fw_analog_seed(&f->analog, seed); }

@@ -18,14 +18,20 @@ static const FwParamDesc k_params[FW_VCA_NUM_PARAMS] = {
     {"GAIN", "%", 0.0f, 1.0f, 0.0f, FW_CURVE_LINEAR, 15.0f},
     {"RESP", "%", 0.0f, 1.0f, 0.5f, FW_CURVE_LINEAR, 15.0f},
     {"VEL AMT", "%", 0.0f, 1.0f, 0.5f, FW_CURVE_LINEAR, 15.0f},
+    FW_ANALOG_PARAM,
 };
+
+#define AN_GAIN 0.0593f // +/-0.5 dB at full ANALOG
 
 float fw_vca_velocity(float v, float amount) {
     v = fw_clampf(v, 0.0f, 1.0f);
     return 1.0f - amount + amount * v * v;
 }
 
-static void vca_reset(FwModule* m) { ((FwVca*)m)->vel_now = 1.0f; }
+static void vca_reset(FwModule* m) {
+    ((FwVca*)m)->vel_now = 1.0f;
+    fw_sat_init(&((FwVca*)m)->sat);
+}
 
 float fw_vca_curve(float x, float response) {
     x = fw_clampf(x, 0.0f, 1.0f);
@@ -48,6 +54,14 @@ static void vca_process(FwModule* m, int n) {
         v->vel_now += (target - v->vel_now) * v->vel_coeff;
         out[s] = in[s] * fw_vca_curve(gain + cv[s] * 0.1f, resp) * fw_vca_velocity(v->vel_now, amt);
     }
+    // ANALOG (skipped at 0).
+    const float an = m->params[FW_VCA_P_ANALOG].value;
+    fw_param_advance(&m->params[FW_VCA_P_ANALOG], n);
+    if (an > 0.0f) {
+        const float g = 1.0f + an * AN_GAIN * v->analog.tol[0];
+        for (int s = 0; s < n; ++s) out[s] *= g;
+    }
+    fw_sat_block(&v->sat, out, n, an, FW_VCA_HEADROOM_V, m->sample_rate);
 }
 
 const FwModuleClass fw_vca_class = {
@@ -56,5 +70,8 @@ const FwModuleClass fw_vca_class = {
 
 void fw_vca_init(FwVca* v, const char* label, float sample_rate) {
     v->vel_coeff = fw_onepole_coeff(0.5f, sample_rate);
+    fw_analog_seed(&v->analog, 0);
     fw_module_init(&v->m, &fw_vca_class, label, sample_rate);
 }
+
+void fw_vca_seed(FwVca* v, uint32_t seed) { fw_analog_seed(&v->analog, seed); }

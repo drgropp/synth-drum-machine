@@ -35,11 +35,14 @@ static const FwParamDesc k_params[FW_VCO_NUM_PARAMS] = {
     FW_ANALOG_PARAM,
 };
 
-// ANALOG at full: these tolerances (each scaled by a fixed random -1..1).
-#define AN_TUNE_CT 8.0f      // tuning offset
-#define AN_SCALE 0.004f      // 1 V/oct scale error (0.4%: 5 cents an octave)
-#define AN_PW 0.03f          // pulse width offset
-#define AN_DRIFT_CT 6.0f     // extra slow drift
+// ANALOG at full (dsp/analog.h). Fixed parts, linear in the knob (each
+// scaled by a fixed random -1..1):
+#define AN_TUNE_CT 12.0f     // tuning offset
+#define AN_SCALE 0.008f      // 1 V/oct scale error (0.8%: 10 cents an octave)
+#define AN_PW 0.06f          // pulse width offset
+// ... and by fw_analog_curve (15%: 8.5%, 50%: 41%):
+#define AN_WANDER_CT 20.0f   // slow drift + flutter, peak
+#define AN_NOTE_CT 10.0f     // per-note scatter, +/-
 
 static void vco_reset(FwModule* m) {
     FwVco* v = (FwVco*)m;
@@ -133,8 +136,18 @@ static inline float edge(float prev, float cur) {
     return f >= 0.0f && f <= 1.0f ? f : 1.0f; // (an infinite input: at the sample)
 }
 
+// ANALOG on one sample's pitch: the 1 V/oct scale error, the part's tuning,
+// the wander (cents) and this note's scatter; and the PW offset.
+static inline void analog_pitch(FwVco* v, float an, float wander_ct, float note_ct, float pitch_in, float* volts,
+                                float* pw_an) {
+    fw_analog_watch_pitch(&v->analog, pitch_in);
+    *volts = *volts * (1.0f + an * AN_SCALE * v->analog.tol[1]) +
+             (an * AN_TUNE_CT * v->analog.tol[0] + wander_ct + note_ct * v->analog.note) * (1.0f / 1200.0f);
+    *pw_an = an * AN_PW * v->analog.tol[2];
+}
+
 static void vco_process_events(FwVco* v, int n, float drift_start, float drift_end, float an, float an_d0,
-                               float an_d1) {
+                               float an_d1, float an_note) {
     FwModule* m = &v->m;
     const float sr = m->sample_rate;
     const float* in_pitch = m->in[FW_VCO_IN_PITCH];
@@ -161,12 +174,7 @@ static void vco_process_events(FwVco* v, int n, float drift_start, float drift_e
         float volts = in_pitch[s] + coarse * (1.0f / 12.0f) + (fine + drift * drift_ct) * (1.0f / 1200.0f) +
                       in_fm[s] * fm_amt;
         float pw_an = 0.0f;
-        if (an > 0.0f) {
-            const float ad = an_d0 + (an_d1 - an_d0) * w;
-            volts = volts * (1.0f + an * AN_SCALE * v->analog.tol[1]) +
-                    an * (AN_TUNE_CT * v->analog.tol[0] + AN_DRIFT_CT * ad) * (1.0f / 1200.0f);
-            pw_an = an * AN_PW * v->analog.tol[2];
-        }
+        if (an > 0.0f) analog_pitch(v, an, an_d0 + (an_d1 - an_d0) * w, an_note, in_pitch[s], &volts, &pw_an);
         float dt = fw_volts_to_hz(volts) / sr;
         dt *= 1.0f + lin_amt * in_lin[s] * (2.0f / FW_AUDIO_V);
         dt = fw_clampf(dt, -MAX_DT, MAX_DT);
@@ -261,9 +269,11 @@ static void vco_process(FwModule* m, int n) {
     // ANALOG (skipped at 0: the arithmetic below is then the pre-6a one).
     const float an = m->params[FW_VCO_P_ANALOG].value;
     fw_param_advance(&m->params[FW_VCO_P_ANALOG], n);
-    const float an_d0 = v->an_drift_from;
-    const float an_d1 = an > 0.0f ? fw_analog_drift(&v->analog, (float)n / sr) : 0.0f;
+    const float an_curve = fw_analog_curve(an);
+    const float an_d0 = v->an_drift_from; // wander, cents
+    const float an_d1 = an > 0.0f ? fw_analog_wander(&v->analog, an, (float)n / sr) * an_curve * AN_WANDER_CT : 0.0f;
     v->an_drift_from = an_d1;
+    const float an_note = an_curve * AN_NOTE_CT;
 
     // Which path: events (sync / linear FM patched, or HIGH quality), or the
     // pre-6a one.
@@ -277,7 +287,7 @@ static void vco_process(FwModule* m, int n) {
         v->pw_prev = -1.0f;
     }
     if (ev) {
-        vco_process_events(v, n, drift_start, drift_end, an, an_d0, an_d1);
+        vco_process_events(v, n, drift_start, drift_end, an, an_d0, an_d1, an_note);
         return;
     }
     fw_param_advance(&m->params[FW_VCO_P_LINFM], n);
@@ -296,12 +306,7 @@ static void vco_process(FwModule* m, int n) {
         float volts = in_pitch[s] + coarse * (1.0f / 12.0f) + (fine + drift * drift_ct) * (1.0f / 1200.0f) +
                       in_fm[s] * fm_amt;
         float pw_an = 0.0f;
-        if (an > 0.0f) {
-            const float ad = an_d0 + (an_d1 - an_d0) * w;
-            volts = volts * (1.0f + an * AN_SCALE * v->analog.tol[1]) +
-                    an * (AN_TUNE_CT * v->analog.tol[0] + AN_DRIFT_CT * ad) * (1.0f / 1200.0f);
-            pw_an = an * AN_PW * v->analog.tol[2];
-        }
+        if (an > 0.0f) analog_pitch(v, an, an_d0 + (an_d1 - an_d0) * w, an_note, in_pitch[s], &volts, &pw_an);
         float dt = fw_volts_to_hz(volts) / sr;
         dt = fw_clampf(dt, 0.0f, MAX_DT);
 

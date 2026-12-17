@@ -195,17 +195,40 @@ same clean filter as before. Above 0, the filter runs oversampled with
 saturation at its input and soft compression of its resonance, crossfaded
 in over 10 ms; back at 0 it is the clean filter again, sample for sample.
 
-**ANALOG** (VCO, VCF, LADDER, VCA, MIXER): every module gets its own fixed
-part tolerances, derived from its seed (saved in the patch as
-`seed=0x..`), so a patch always sounds the same and two VCOs never match
-exactly; plus a slow drift (0.25 Hz). The ANALOG knob scales both: 0 is
-perfectly clean, the default for new modules is 15%. At full: VCO tuning
-±8 cents, 1 V/oct scale ±0.4%, pulse width ±3%, drift ±6 cents; VCF and
-LADDER cutoff ±60 cents, damping / resonance ±3–5%, drift ±15 cents; VCA
-gain ±0.5 dB, mixer levels ±0.3 dB. The VCA (above 10 V) and the MIXER
-(above 12 V) then saturate softly like circuits running out of headroom,
-oversampled. Patches saved before 6a load with ANALOG at 0 everywhere, so
-they sound as they did.
+**ANALOG** (VCO, VCF, LADDER, VCA, MIXER): the imperfections of real
+circuits, one knob per module, 0 = perfectly clean (bit-identical to the
+module without it), 15% for new modules:
+
+- **15%:** a well-kept vintage synth: a cent or so of slow wander, notes
+  about 2 cents apart, barely-there filter and saturation differences.
+- **50%:** warm and alive: audible slow pitch drift, notes several cents
+  apart, filters a little different per module and per note, gentle
+  saturation (VCA at 5 V: 2.6% THD).
+- **100%:** a worn-out old synth: pitch wandering by more than ten cents,
+  and faster; notes scattered by 20+ cents; every filter its own (cutoff
+  ±3.6 semitones per module, ±4 per note); VCA / MIXER saturating early
+  (VCA at 5 V: 10% THD).
+
+The parts: fixed tolerances per module, derived from its seed (saved in
+the patch as `seed=0x..`, so a patch always sounds the same and two VCOs
+never match): VCO tuning ±12 cents, 1 V/oct scale ±0.8%, pulse width ±6%;
+VCF / LADDER cutoff ±3.6 semitones, resonance ±12–20%; VCA gain ±1 dB,
+MIXER levels ±0.8 dB (all at full, linear in the knob). A wander (a slow
+drift, 0.15–0.75 Hz, plus a 5 Hz flutter): VCO pitch ±20 cents, filter
+cutoff ±150 cents. Per-note variation: every new note gets a fresh random
+offset, VCO pitch ±10 cents, filter brightness ±4 semitones; a new note is
+a jump of the module's pitch input, or (filters) a new envelope attack at
+its cv input, so a VCO repeating the same note keeps its offset. Wander and
+per-note depths follow the knob as ANALOG^1.3, so 15% stays subtle. The VCA
+(from 10 V) and the MIXER (from 12 V) saturate softly, oversampled, with
+the headroom falling to 40% at full. Patches saved before 6a load with
+ANALOG at 0 everywhere, so they sound as they did: turn it up per module.
+
+Measured on the classic voice (MIDI-CV → VCO → MIXER → VCF → VCA, 8
+notes and a 3 s held note, against ANALOG 0): note-to-note tuning spread
+2.0 / 10.0 / 25.5 cents, held-note wander 0.5 / 3.5 / 13.5 cents,
+brightness (harmonics above the filter) moving 0.4 / 1.2 / 2.8 dB on
+average and 1.7 / 3.6 / 7.7 dB from note to note, at 15 / 50 / 100%.
 
 **Quality** (top bar, ECO / HIGH): the oversampling of the 6a nonlinear
 stages (LADDER, VCF drive, VCA / MIXER saturation: 2x at ECO, 4x at HIGH)
@@ -817,7 +840,7 @@ re-renders the visible panels once.
 | `src/dsp/vcf.h/.c` | VCF: TPT state-variable resonant filter (LP/BP/HP), cutoff CV, keytracking, oversampled DRIVE mode, ANALOG |
 | `src/dsp/ladder.h/.c` | LADDER: 4-pole ladder-style lowpass, ZDF with per-stage saturation, oversampled; RES to self-oscillation, DRIVE, BASS, 2/4 poles, CV, keytrack, ANALOG |
 | `src/dsp/blep.h/.c` | Band-limited step / ramp residual tables (6-sample Kaiser kernel; the 2-sample polynomial one for ECO) |
-| `src/dsp/analog.h/.c` | ANALOG: per-module part tolerances from the seed, slow drift, the shared knob |
+| `src/dsp/analog.h/.c` | ANALOG: per-module part tolerances from the seed, wander, per-note variation, the knob curve and headroom |
 | `src/dsp/saturator.h/.c` | Oversampled soft saturation with exact bypass at 0 and a click-free fade (VCA, MIXER) |
 | `src/dsp/quality.h/.c` | Global ECO / HIGH quality: oversampling factor, names, parsing |
 | `src/dsp/adsr.h/.c` | ADSR: analog-style exponential envelope with gate + retrigger inputs |
@@ -897,6 +920,7 @@ re-renders the visible panels once.
 | `tests/test_vcf.c` | VCF frequency response, resonance peak, cutoff CV + keytracking, stability torture |
 | `tests/test_ladder.c` | LADDER self-oscillation pitch tracking over 5 octaves (cents), response (slopes, BASS, 2-pole), stability at full resonance under audio-rate modulation, drive aliasing at 1x / 2x / 4x |
 | `tests/test_analog.c` | Null test with ANALOG 0 at ECO; tolerances reproduced from the patch file (seeds, reload, a changed seed); VCO tuning and drift vs the knob; VCF DRIVE (harmonics, aliasing, click-free fade back to clean); VCA / MIXER saturation and its aliasing |
+| `tests/test_analog_ear.c` | ANALOG reaches the engine (panel edit, undo, patch file, pre-6a file) against an untouched twin; by ear: tuning spread, wander and brightness at 15 / 50 / 100% against thresholds |
 | `tests/test_osn.c` | The 2x / 4x oversampler: passband, folds, latency |
 | `tests/test_cpu6a.c` | CPU per module at ECO and HIGH |
 | `tests/test_robust6a.c` | VCO and LADDER under extreme / random inputs: bounded, finite |

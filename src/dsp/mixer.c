@@ -19,7 +19,7 @@ static const FwParamDesc k_params[FW_MIX_NUM_PARAMS] = {
     FW_ANALOG_PARAM,
 };
 
-#define AN_LEVEL 0.0351f // +/-0.3 dB at full ANALOG
+#define AN_LEVEL 0.0965f // +/-0.8 dB at full ANALOG (and the headroom: fw_analog_headroom)
 
 static void mixer_reset(FwModule* m) { fw_sat_init(&((FwMixer*)m)->sat); }
 
@@ -43,7 +43,7 @@ static void mixer_process(FwModule* m, int n) {
             out[s] = sum * fw_param_next(&m->params[FW_MIX_P_MASTER]);
         }
     }
-    fw_sat_block(&x->sat, out, n, an, FW_MIXER_HEADROOM_V, m->sample_rate);
+    fw_sat_block(&x->sat, out, n, an, fw_analog_headroom(FW_MIXER_HEADROOM_V, an), m->sample_rate);
 }
 
 const FwModuleClass fw_mixer_class = {

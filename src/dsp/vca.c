@@ -21,7 +21,7 @@ static const FwParamDesc k_params[FW_VCA_NUM_PARAMS] = {
     FW_ANALOG_PARAM,
 };
 
-#define AN_GAIN 0.0593f // +/-0.5 dB at full ANALOG
+#define AN_GAIN 0.122f // +/-1 dB at full ANALOG (and the headroom: fw_analog_headroom)
 
 float fw_vca_velocity(float v, float amount) {
     v = fw_clampf(v, 0.0f, 1.0f);
@@ -61,7 +61,7 @@ static void vca_process(FwModule* m, int n) {
         const float g = 1.0f + an * AN_GAIN * v->analog.tol[0];
         for (int s = 0; s < n; ++s) out[s] *= g;
     }
-    fw_sat_block(&v->sat, out, n, an, FW_VCA_HEADROOM_V, m->sample_rate);
+    fw_sat_block(&v->sat, out, n, an, fw_analog_headroom(FW_VCA_HEADROOM_V, an), m->sample_rate);
 }
 
 const FwModuleClass fw_vca_class = {

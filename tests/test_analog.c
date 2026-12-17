@@ -202,8 +202,8 @@ void test_analog_vco_tuning_and_drift(void) {
     FwVco v;
     TestSrc p;
     tsrc_fill(&p, 0.0f); // C4
-    // ANALOG 0: exact. ANALOG 1: the part's offset (8 cents x tol0) plus
-    // the 1 V/oct scale error at 0 V (none) and the slow drift (+/-6 cents).
+    // ANALOG 0: exact. ANALOG 1: the part's offset (12 cents x tol0) plus
+    // the 1 V/oct scale error at 0 V (none) and the wander (+/-16 cents).
     double cents[3];
     const float amounts[3] = {0.0f, 0.5f, 1.0f};
     for (int k = 0; k < 3; ++k) {
@@ -214,12 +214,12 @@ void test_analog_vco_tuning_and_drift(void) {
         tu_render(&v.m, FW_VCO_OUT_SINE, y, n, NULL, NULL);
         cents[k] = 1200.0 * log2(zc_hz(y + 1000, n - 1000) / FW_C4_HZ);
     }
-    const double part = 8.0 * v.analog.tol[0];
+    const double part = 12.0 * v.analog.tol[0];
     printf("    VCO ANALOG: tuning off by %+.3f / %+.2f / %+.2f cents at 0 / 0.5 / 1 (this part: %+.2f cents at full, "
            "plus drift)\n", cents[0], cents[1], cents[2], part);
     CHECK(fabs(cents[0]) < 0.05);
-    CHECK(fabs(cents[2] - part) < 6.5);               // the part, within the drift's reach
-    CHECK(fabs(cents[1] - 0.5 * cents[2]) < 3.5);      // half the knob, about half the error
+    CHECK(fabs(cents[2] - part) < 18.0);              // the part, within the wander's reach
+    CHECK(fabs(cents[1]) < fabs(cents[2]) + 6.0);     // half the knob: no more than full
     // The drift: slow (no fast wobble), bounded, and moving.
     fw_vco_init(&v, NULL, NSR, 77);
     tu_set(&v.m, "DRIFT", 0.0f);
@@ -235,8 +235,8 @@ void test_analog_vco_tuning_and_drift(void) {
     }
     printf("    VCO ANALOG drift over 12 s: %+.2f .. %+.2f cents, at most %.2f cents between half-seconds\n", lo, hi,
            worst_step);
-    CHECK(hi - lo > 0.3 && hi - lo < 13.0);
-    CHECK(worst_step < 3.0);
+    CHECK(hi - lo > 3.0 && hi - lo < 40.0); // full knob: an obvious wander, bounded
+    CHECK(worst_step < 20.0);
     free(y);
 }
 
@@ -390,6 +390,21 @@ void test_vca_mixer_saturation(void) {
            FW_ANALOG_DEFAULT, pk[0], pk[1], pk[2], 100 * t[0], 100 * t[1], 100 * t[2]);
     CHECK(t[0] < 1e-4 && fabs(pk[0] - 10.0) < 0.01);
     CHECK(t[1] > 0.002 && t[2] > 0.03 && pk[2] < 8.5);
+    // At a voice's usual level (5 V): gentle at 50%, more at 100%.
+    double t5[3];
+    const float a5[3] = {FW_ANALOG_DEFAULT, 0.5f, 1.0f};
+    for (int k = 0; k < 3; ++k) {
+        fw_vca_init(&v, NULL, NSR);
+        tu_set(&v.m, "GAIN", 1.0f);
+        tu_set(&v.m, "ANALOG", a5[k]);
+        v.m.in[FW_VCA_IN_AUDIO] = in.buf;
+        v.m.in[FW_VCA_IN_CV] = cv.buf;
+        Sine s5 = {&in, 0.0, 1000.0, 5.0};
+        tu_render(&v.m, FW_VCA_OUT_AUDIO, y, n + skip, sine_feed, &s5);
+        t5[k] = thd(y + skip, n, 1000.0);
+    }
+    printf("    VCA, 5 V in, ANALOG 15 / 50 / 100%%: THD %.2f%% / %.2f%% / %.1f%%\n", 100 * t5[0], 100 * t5[1], 100 * t5[2]);
+    CHECK(t5[0] < 0.005 && t5[1] > 0.005 && t5[1] < 0.05 && t5[2] > 2.0 * t5[1]);
     // Oversampled: aliasing vs the same curve at 1x (7 kHz, 10 V, ANALOG 1).
     fw_vca_init(&v, NULL, NSR);
     tu_set(&v.m, "GAIN", 1.0f);
@@ -398,10 +413,11 @@ void test_vca_mixer_saturation(void) {
     v.m.in[FW_VCA_IN_CV] = cv.buf;
     Sine s = {&in, 0.0, 6987.0, 10.0};
     tu_render(&v.m, FW_VCA_OUT_AUDIO, y, n + skip, sine_feed, &s);
-    const float g = 1.0f + 0.0593f * v.analog.tol[0];
+    const float g = 1.0f + 0.122f * v.analog.tol[0];             // the part's gain (vca.c AN_GAIN)
+    const double hr = fw_analog_headroom(FW_VCA_HEADROOM_V, 1.0f); // and the headroom at full
     for (int i = 0; i < n + skip; ++i) {
-        const double x = 10.0 * sin(2.0 * 3.14159265358979323846 * 6987.0 * i / NSR) * g / FW_VCA_HEADROOM_V;
-        z[i] = (float)(FW_VCA_HEADROOM_V * x / sqrt(1.0 + x * x));
+        const double x = 10.0 * sin(2.0 * 3.14159265358979323846 * 6987.0 * i / NSR) * g / hr;
+        z[i] = (float)(hr * x / sqrt(1.0 + x * x));
     }
     const double a_os = alias_db(y + skip, n, 6987.0), a_1x = alias_db(z + skip, n, 6987.0);
     printf("    VCA saturation, 7 kHz at 10 V: audible aliases %.1f dB below the fundamental oversampled (HIGH), "
@@ -424,7 +440,7 @@ void test_vca_mixer_saturation(void) {
     }
     printf("    MIXER, four 4 V inputs: %.3f V at ANALOG 0, %.2f V at ANALOG 1\n", mpk[0], mpk[1]);
     CHECK_NEAR(mpk[0], 16.0, 1e-4);
-    CHECK(mpk[1] < 11.0 && mpk[1] > 8.0);
+    CHECK(mpk[1] < 8.0 && mpk[1] > 3.0); // full knob: the headroom falls to 4.8 V
     free(y);
     free(z);
 }

@@ -14,10 +14,12 @@
 #define FADE_MS 10.0f
 #define BLEND_DRIVE 0.1f  // from DRIVE 0 to this, the saturation blends in
 
-// ANALOG at full:
-#define AN_CUT_CT 60.0f   // cutoff offset
-#define AN_RES 0.05f      // damping offset (5%)
-#define AN_DRIFT_CT 15.0f
+// ANALOG at full (dsp/analog.h). Fixed parts, linear in the knob:
+#define AN_CUT_CT 360.0f  // cutoff offset (+/-3.6 semitones: every filter its own)
+#define AN_RES 0.2f       // damping offset (+/-20%)
+// ... and by fw_analog_curve:
+#define AN_WANDER_CT 150.0f // cutoff wander, peak
+#define AN_NOTE_CT 400.0f   // per-note brightness, +/-
 
 static const FwPortDesc k_in[FW_VCF_NUM_IN] = {
     {"in", FW_PORT_AUDIO, 0.0f, 0},
@@ -124,9 +126,11 @@ static void vcf_process(FwModule* m, int n) {
     // ANALOG (skipped at 0).
     const float an = m->params[FW_VCF_P_ANALOG].value;
     fw_param_advance(&m->params[FW_VCF_P_ANALOG], n);
-    const float ad0 = f->an_drift_from;
-    const float ad1 = an > 0.0f ? fw_analog_drift(&f->analog, (float)n / sr) : 0.0f;
+    const float an_curve = fw_analog_curve(an);
+    const float ad0 = f->an_drift_from; // wander, cents
+    const float ad1 = an > 0.0f ? fw_analog_wander(&f->analog, an, (float)n / sr) * an_curve * AN_WANDER_CT : 0.0f;
     f->an_drift_from = ad1;
+    const float an_note = an_curve * AN_NOTE_CT;
 
     // DRIVE: the driven filter runs while DRIVE > 0 or the crossfade is on.
     // It follows the knob's target: back to the clean filter 10 ms after
@@ -155,7 +159,9 @@ static void vcf_process(FwModule* m, int n) {
         float k_an = 1.0f;
         if (an > 0.0f) {
             const float ad = ad0 + (ad1 - ad0) * (float)(s + 1) / (float)n;
-            oct += an * (AN_CUT_CT * f->analog.tol[0] + AN_DRIFT_CT * ad) * (1.0f / 1200.0f);
+            fw_analog_watch_pitch(&f->analog, pitch[s]); // a new note: a new brightness
+            fw_analog_watch_env(&f->analog, cv[s]);
+            oct += (an * AN_CUT_CT * f->analog.tol[0] + ad + an_note * f->analog.note) * (1.0f / 1200.0f);
             k_an = 1.0f + an * AN_RES * f->analog.tol[1];
         }
         const float fc = fw_clampf(cutoff * fw_exp2f(oct), 5.0f, max_fc);

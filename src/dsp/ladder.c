@@ -105,13 +105,18 @@ static void ladder_process(FwModule* m, int n) {
     const float analog = m->params[FW_LAD_P_ANALOG].value;
     fw_param_advance(&m->params[FW_LAD_P_ANALOG], n);
     float gm[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    float oct_tol = 0.0f, k_tol = 1.0f, drift_to = 0.0f;
+    // At full: cutoff +/-3.6 semitones, resonance +/-12%, stage mismatch
+    // +/-6% (linear in the knob); wander 150 cents and per-note brightness
+    // +/-400 cents (by fw_analog_curve).
+    float oct_tol = 0.0f, k_tol = 1.0f, drift_to = 0.0f, an_note = 0.0f;
     const float drift_from = f->drift_from;
     if (analog > 0.0f) {
-        oct_tol = analog * f->analog.tol[0] * (60.0f / 1200.0f); // +/-60 cents at full
-        k_tol = 1.0f + analog * 0.03f * f->analog.tol[1];
-        for (int i = 0; i < 4; ++i) gm[i] = 1.0f + analog * 0.02f * f->analog.tol[2 + i]; // stage mismatch, +/-2%
-        drift_to = fw_analog_drift(&f->analog, (float)n / sr) * analog * (15.0f / 1200.0f);
+        const float c = fw_analog_curve(analog);
+        oct_tol = analog * f->analog.tol[0] * (360.0f / 1200.0f);
+        k_tol = 1.0f + analog * 0.12f * f->analog.tol[1];
+        for (int i = 0; i < 4; ++i) gm[i] = 1.0f + analog * 0.06f * f->analog.tol[2 + i];
+        drift_to = fw_analog_wander(&f->analog, analog, (float)n / sr) * c * (150.0f / 1200.0f);
+        an_note = c * (400.0f / 1200.0f);
     }
     f->drift_from = drift_to;
 
@@ -124,7 +129,12 @@ static void ladder_process(FwModule* m, int n) {
         const float cv_amt = fw_param_next(&m->params[FW_LAD_P_CV_AMT]);
         const float keytrk = fw_param_next(&m->params[FW_LAD_P_KEYTRACK]);
         const float drift = drift_from + (drift_to - drift_from) * (float)(s + 1) / (float)n;
-        const float oct = fw_clampf(cv[s] * cv_amt + pitch[s] * keytrk, -12.0f, 12.0f) + oct_tol + drift;
+        float oct = fw_clampf(cv[s] * cv_amt + pitch[s] * keytrk, -12.0f, 12.0f) + oct_tol + drift;
+        if (analog > 0.0f) {
+            fw_analog_watch_pitch(&f->analog, pitch[s]); // a new note: a new brightness
+            fw_analog_watch_env(&f->analog, cv[s]);
+            oct += an_note * f->analog.note;
+        }
         const float fc = fw_clampf(cutoff * fw_exp2f(oct), 5.0f, 0.45f * sr);
         const float g1 = fw_tan_pi(fc / rate);
         const float g0 = f->oct_prev < 0.0f ? g1 : f->oct_prev; // (the last sample's g)

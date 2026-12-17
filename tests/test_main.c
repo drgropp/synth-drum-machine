@@ -24,6 +24,8 @@ int g_failures = 0;
     X(test_vco_sync)                      \
     X(test_vco_linear_fm)                 \
     X(test_analog_null)                   \
+    X(test_analog_reaches_engine)         \
+    X(test_analog_by_ear)                 \
     X(test_analog_tolerances_from_patch)  \
     X(test_analog_vco_tuning_and_drift)   \
     X(test_vcf_drive)                     \

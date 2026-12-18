@@ -193,7 +193,7 @@ static void gp_process(FwModule* m, int n) {
 
 const FwModuleClass fw_gamepad_class = {
     "GAMEPAD", FW_GP_NUM_IN, FW_GP_NUM_OUT, FW_GP_NUM_PARAMS, NULL, k_out, k_params, gp_reset, gp_process,
-    fw_gamepad_midi, FW_MODF_GAMEPAD, NULL, 0, 0, NULL, 0, NULL,
+    fw_gamepad_midi, FW_MODF_GAMEPAD, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_gamepad_init(FwGamepad* g, const char* label, float sample_rate) {

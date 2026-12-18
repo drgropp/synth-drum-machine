@@ -314,8 +314,19 @@ static void ladder_process(FwModule* m, int n) {
     const int nch = fw_poly_channels(m);
     for (int c = lf->n_ch; c < nch; ++c) voice_reset(&lf->v[c], c);
     lf->n_ch = nch;
+    // Voice skipping (dsp/module.h): channels nothing will hear are left
+    // as they are, 0 V out.
+    int run[FW_MAX_CHANNELS], nrun = 0;
+    for (int c = 0; c < nch; ++c) {
+        if (nch > 1 && ((m->skip >> c) & 1u)) {
+            memset(fw_out_c(m, FW_LAD_OUT, c), 0, sizeof(float) * (size_t)n);
+            continue;
+        }
+        run[nrun++] = c;
+    }
     if (nch == 1 || lf->force_scalar) { // mono (exactly the pre-7a filter), or tests' plain C
-        for (int c = 0; c < nch; ++c) {
+        for (int r = 0; r < nrun; ++r) {
+            const int c = run[r];
             Prep p;
             voice_prep(&lf->v[c], &kn, m->sample_rate, fw_in_c(m, FW_LAD_IN_AUDIO, c), fw_in_c(m, FW_LAD_IN_CV, c),
                        fw_in_c(m, FW_LAD_IN_PITCH, c), n, &p);
@@ -327,13 +338,13 @@ static void ladder_process(FwModule* m, int n) {
         static _Thread_local FwLadderVoice scratch_v;
         static _Thread_local float scratch_out[FW_BLOCK];
         Prep p[4];
-        for (int c0 = 0; c0 < nch; c0 += 4) {
+        for (int r0 = 0; r0 < nrun; r0 += 4) {
             FwLadderVoice* vv[4];
             const Prep* pp[4];
             float* out[4];
             for (int l = 0; l < 4; ++l) {
-                const int c = c0 + l;
-                if (c < nch) {
+                if (r0 + l < nrun) {
+                    const int c = run[r0 + l];
                     vv[l] = &lf->v[c];
                     voice_prep(vv[l], &kn, m->sample_rate, fw_in_c(m, FW_LAD_IN_AUDIO, c), fw_in_c(m, FW_LAD_IN_CV, c),
                                fw_in_c(m, FW_LAD_IN_PITCH, c), n, &p[l]);
@@ -355,7 +366,7 @@ static void ladder_process(FwModule* m, int n) {
 
 const FwModuleClass fw_ladder_class = {
     "LADDER", FW_LAD_NUM_IN, FW_LAD_NUM_OUT, FW_LAD_NUM_PARAMS, k_in, k_out, k_params, ladder_reset, ladder_process,
-    NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
+    NULL, FW_MODF_POLY | FW_MODF_VOICE, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_ladder_init(FwLadder* f, const char* label, float sample_rate, uint32_t seed) {

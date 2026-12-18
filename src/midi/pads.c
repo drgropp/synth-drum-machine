@@ -252,7 +252,7 @@ static void pads_carry(FwModule* to, const FwModule* from) {
 
 const FwModuleClass fw_pads_class = {
     "PADS", FW_PADS_NUM_IN, FW_PADS_NUM_OUT, FW_PADS_NUM_PARAMS, k_in, k_out, k_params, pads_reset, pads_process,
-    fw_pads_midi, FW_MODF_MIDI_CLAIMS_NOTES | FW_MODF_GAMEPAD, pads_carry, FW_PADS_N, offsetof(FwPads, data), NULL, 0, NULL,
+    fw_pads_midi, FW_MODF_MIDI_CLAIMS_NOTES | FW_MODF_GAMEPAD, pads_carry, FW_PADS_N, offsetof(FwPads, data), NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_pads_init(FwPads* p, const char* label, float sample_rate) {

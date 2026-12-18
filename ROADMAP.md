@@ -154,6 +154,15 @@ Each milestone ends with all tests passing and a commit.
 - Built-in **poly pad** and **unison lead**. Every pre-7a patch renders
   bit-identically (the null test).
 
+## 7a+. Perf pass ✅
+- **VCO SIMD**: four voices per lane group (pitch, frequency, PW and the
+  waveforms on the lanes; sync, threshold crossings and BLEP corrections
+  per voice), bit-identical to its plain C path; `dsp/simd_math.h`.
+- **Voice skipping**: a poly voice whose amp envelope has finished, gate
+  off, is skipped in VCO / MIXER POLY / VCF / LADDER (frozen until its next
+  note) and costs almost nothing in the VCA. The output is the same until a
+  voice wakes; it wakes under an envelope rising from 0, so no click.
+
 ## 7b. Instrument-lab link
 - Link to `../instrument-lab` over MIDI.
 
@@ -217,5 +226,6 @@ MIDI-played, saved in the patch).
 - More drum voices (toms, clap, rim, cymbal) and more models for SNARE and
   HAT, on the same model system as the kick.
 - Hardware port (Daisy / Teensy).
-- More SIMD (7a did LADDER and the analog saturator): the VCO, VCF and
-  DRIVE poly loops; a NEON build (padapp, a Daisy / Teensy pedal).
+- More SIMD (7a did LADDER and the analog saturator, the perf pass the
+  VCO): the VCF and DRIVE poly loops; a NEON build (padapp, a Daisy /
+  Teensy pedal).

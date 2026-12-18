@@ -469,7 +469,7 @@ static void kb_release_all(FwModule* m) {
 
 const FwModuleClass fw_midi_cv_class = {
     "MIDI-CV", FW_MCV_NUM_IN, FW_MCV_NUM_OUT, FW_MCV_NUM_PARAMS, NULL, k_out, k_params, kb_reset, kb_process,
-    fw_midi_cv_midi, FW_MODF_POLY, kb_carry, 0, 0, "SYNTH", FW_MCV_P_LISTEN, kb_release_all,
+    fw_midi_cv_midi, FW_MODF_POLY, kb_carry, 0, 0, "SYNTH", FW_MCV_P_LISTEN, kb_release_all, NULL, NULL,
 };
 
 void fw_midi_cv_init(FwMidiCv* k, const char* label, float sample_rate) {

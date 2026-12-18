@@ -75,6 +75,7 @@ typedef struct {
     FwVcoVoice v[FW_MAX_CHANNELS];
     int n_ch;
     int force_ev; // tests: -1 = choose by quality and patching, else that path
+    int force_scalar; // tests: the plain C poly path even where SIMD is available
     float poly[FW_VCO_NUM_OUT][FW_MAX_CHANNELS - 1][FW_BLOCK];
 } FwVco;
 

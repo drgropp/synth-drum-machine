@@ -89,6 +89,22 @@ static void sat4(FwSat* const s[4], float* const x[4], int n, float amount, floa
     for (int l = 0; l < 4; ++l) s[l]->fade = fl[l];
 }
 
+static int all_zero(const float* x, int n) {
+    for (int i = 0; i < n; ++i)
+        if (x[i] != 0.0f) return 0;
+    return 1;
+}
+
+int fw_sat_idle(const FwSat* s, float amount) {
+    if (!s->on) return amount <= 0.0f;
+    if (amount <= 0.0f || s->fade != 1.0f || s->force_1x) return 0;
+    const FwOversampler* o = &s->os;
+    if (o->factor != fw_quality_os_factor(fw_quality())) return 0;
+    return all_zero(o->a_up.hist, FW_OSA_PHASE * 2) && all_zero(o->a_down_a.hist, FW_OSA_PHASE * 2) &&
+           all_zero(o->a_down_b.hist, FW_OSA_PHASE * 2) && all_zero(o->b_up.hist, FW_OS2_PHASE * 2) &&
+           all_zero(o->b_down_a.hist, FW_OS2_PHASE * 2) && all_zero(o->b_down_b.hist, FW_OS2_PHASE * 2);
+}
+
 void fw_sat_block_poly(FwSat* const* s, float* const* x, int count, int n, float amount, float range_v,
                        float sample_rate) {
     static _Thread_local FwSat scratch;

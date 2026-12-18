@@ -289,7 +289,7 @@ FwPlan* fw_graph_compile(FwGraph* g) {
     for (int i = 0; i < n; ++i) {
         FwPlanEntry* e = &p->entry[pos[i]];
         e->node = g->node[i];
-        for (int k = 0; k < FW_MAX_IN; ++k) e->bind[k] = (FwBinding){NULL, 0, NULL, NULL};
+        for (int k = 0; k < FW_MAX_IN; ++k) e->bind[k] = (FwBinding){NULL, 0, NULL, NULL, -1, -1};
     }
     p->n_fb = 0;
     for (int c = 0; c < g->n_cables; ++c) {
@@ -299,7 +299,8 @@ FwPlan* fw_graph_compile(FwGraph* g) {
         const int fb = pos[s] >= pos[d]; // the source runs later (or is the module itself)
         FwModule* sm = g->node[s]->m;
         p->entry[pos[d]].bind[cb->dst_port] =
-            (FwBinding){sm->out[cb->src_port], fb, sm->poly_out[cb->src_port], sm->poly_out[cb->src_port] ? &sm->out_ch[cb->src_port] : NULL};
+            (FwBinding){sm->out[cb->src_port], fb, sm->poly_out[cb->src_port],
+                        sm->poly_out[cb->src_port] ? &sm->out_ch[cb->src_port] : NULL, pos[s], cb->src_port};
         p->n_fb += fb;
     }
     p->n_out = 0;

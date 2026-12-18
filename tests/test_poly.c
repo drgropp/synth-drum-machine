@@ -21,6 +21,8 @@
 #include "dsp/quality.h"
 #include "dsp/saturator.h"
 #include "dsp/simd.h"
+#include "dsp/simd_math.h"
+#include "dsp/vca.h"
 #include "dsp/vco.h"
 #include "engine/alloc.h"
 #include "engine/registry.h"
@@ -868,13 +870,16 @@ void test_poly_simd_ops(void) {
 // POLY SUM, CHORUS, REVERB) at 1, 8 and 16 voices, every voice sounding: %
 // of one core for the whole engine in real time at 48 kHz, best of three
 // 1-second runs. Also the LADDER alone at 16 voices, SIMD against plain C.
-static double engine_pct(int voices) {
+// The poly pad with `channels` voices, `notes` of them held (from the
+// start: the others have never sounded), voice skipping on or off.
+static double engine_pct(int channels, int notes, int skip) {
     tu_engine_empty(&g_pe, 48000);
     FwPatchLoadInfo info;
     fw_patch_load_text(&g_pe, fw_patch_builtin_text(find_builtin("poly pad")), &info);
-    tu_set(tu_mod(&g_pe, "KEYBOARD"), "CHANNELS", (float)voices);
+    tu_set(tu_mod(&g_pe, "KEYBOARD"), "CHANNELS", (float)channels);
     tu_adopt(&g_pe);
-    for (int i = 0; i < voices; ++i) tu_route(&g_pe, fw_midi_note_on(1, 45 + 2 * i, 90));
+    g_pe.voice_skip = skip;
+    for (int i = 0; i < notes; ++i) tu_route(&g_pe, fw_midi_note_on(1, 45 + 2 * i, 90));
     static float st[2 * 256];
     for (int b = 0; b < 40; ++b) fw_engine_render(&g_pe, st, 256);
     double best = 1e9;
@@ -886,6 +891,31 @@ static double engine_pct(int voices) {
     }
     fw_engine_free(&g_pe);
     return 100.0 * best * 256.0 * (48000 / 256) / 48000.0;
+}
+
+static double vco_pct(int scalar) {
+    static float sig[16][FW_BLOCK];
+    FwModule* mg = mk("MERGE");
+    for (int c = 0; c < 16; ++c) {
+        for (int s = 0; s < FW_BLOCK; ++s) sig[c][s] = 0.1f * (float)c - 0.5f;
+        fw_set_input(mg, c, sig[c]);
+    }
+    set_param(mg, "CHANNELS", 16);
+    FwVco* v = (FwVco*)mk("VCO");
+    v->force_scalar = scalar;
+    fw_connect_poly(mg, 0, &v->m, FW_VCO_IN_PITCH);
+    fw_module_process(mg, FW_BLOCK);
+    fw_poly_refresh(&v->m);
+    double best = 1e9;
+    for (int run = 0; run < 3; ++run) {
+        const clock_t t0 = clock();
+        for (int b = 0; b < 48000 / FW_BLOCK; ++b) fw_module_process(&v->m, FW_BLOCK);
+        const double secs = (double)(clock() - t0) / CLOCKS_PER_SEC;
+        if (secs < best) best = secs;
+    }
+    free(mg);
+    free(v);
+    return 100.0 * best;
 }
 
 static double ladder_pct(int scalar) {
@@ -915,20 +945,257 @@ static double ladder_pct(int scalar) {
 
 void test_poly_cpu_table(void) {
     const FwQuality q0 = fw_quality();
-    const int voices[3] = {1, 8, 16};
-    double pct[2][3], lad[2][2];
+    // channels, notes held, skipping
+    const int row[][3] = {{1, 1, 1}, {8, 8, 1}, {16, 16, 1}, {16, 0, 1}, {16, 4, 1}, {16, 6, 1}, {16, 4, 0}, {16, 6, 0}};
+    const char* name[] = {"1 voice", "8 voices", "16 voices, all sounding", "16 voices, nothing held",
+                          "16 voices, 4 held", "16 voices, 6 held", "16 voices, 4 held, no skip", "16 voices, 6 held, no skip"};
+    enum { NR = sizeof row / sizeof row[0] };
+    double pct[2][NR], lad[2][2], vco[2][2];
     for (int q = 0; q < 2; ++q) {
         fw_quality_set(q ? FW_QUALITY_HIGH : FW_QUALITY_ECO);
-        for (int v = 0; v < 3; ++v) pct[q][v] = engine_pct(voices[v]);
+        for (int r = 0; r < NR; ++r) pct[q][r] = engine_pct(row[r][0], row[r][1], row[r][2]);
         lad[q][0] = ladder_pct(0), lad[q][1] = ladder_pct(1);
+        vco[q][0] = vco_pct(0), vco[q][1] = vco_pct(1);
     }
     fw_quality_set(q0);
     printf("    CPU, %% of one core at 48 kHz (best of 3), %s:      ECO     HIGH\n", FW_SIMD_NAME);
-    for (int v = 0; v < 3; ++v)
-        printf("      poly pad, %2d voice%s sounding               %7.1f%% %7.1f%%\n", voices[v], voices[v] > 1 ? "s" : " ",
-               pct[0][v], pct[1][v]);
+    for (int r = 0; r < NR; ++r) printf("      poly pad, %-30s %7.1f%% %7.1f%%\n", name[r], pct[0][r], pct[1][r]);
     printf("      LADDER alone, 16 voices, %-8s            %7.1f%% %7.1f%%\n", FW_SIMD_NAME, lad[0][0], lad[1][0]);
     printf("      LADDER alone, 16 voices, plain C             %7.1f%% %7.1f%%\n", lad[0][1], lad[1][1]);
-    // A sanity bound only (a busy, hot laptop is slower): 16 voices at ECO fit in real time.
+    printf("      VCO alone, 16 voices, %-8s               %7.1f%% %7.1f%%\n", FW_SIMD_NAME, vco[0][0], vco[1][0]);
+    printf("      VCO alone, 16 voices, plain C                %7.1f%% %7.1f%%\n", vco[0][1], vco[1][1]);
+    // Sanity bounds only (a busy, hot laptop is slower): 16 voices at ECO
+    // fit in real time; 4 of 16 held costs less with skipping than without.
     CHECK(pct[0][2] < 100.0 && pct[0][0] < pct[0][2]);
+    CHECK(pct[0][4] < pct[0][6] && pct[1][4] < pct[1][6]);
+}
+
+// The VCO's SIMD path against its plain C path: ECO (pre-6a), the event path
+// with the ECO kernel (sync, linear FM, fast PWM patched) and HIGH, ANALOG
+// on, 2 / 5 / 8 / 16 voices.
+void test_poly_vco_simd(void) {
+    static float pitch[16][FW_BLOCK], gate[16][FW_BLOCK], sync[16][FW_BLOCK], lin[16][FW_BLOCK], pwm[16][FW_BLOCK];
+    const int chans[] = {2, 5, 8, 16};
+    float worst_all = 0;
+    long events = 0;
+    for (size_t ci = 0; ci < sizeof chans / sizeof *chans; ++ci)
+        for (int path = 0; path < 3; ++path) {
+            const int nch = chans[ci];
+            FwModule* mg[5];
+            for (int k = 0; k < 5; ++k) mg[k] = mk("MERGE"), set_param(mg[k], "CHANNELS", (float)nch);
+            FwVco* a = (FwVco*)mk("VCO");
+            FwVco* b = (FwVco*)mk("VCO");
+            b->force_scalar = 1;
+            a->force_ev = b->force_ev = path; // 0 pre-6a, 1 events (ECO kernel), 2 events (HIGH kernel)
+            FwModule* ab[2] = {&a->m, &b->m};
+            for (int k = 0; k < 2; ++k) {
+                set_param(ab[k], "ANALOG", 0.6f), set_param(ab[k], "PWM", 0.8f), set_param(ab[k], "LIN FM", 0.4f);
+                set_param(ab[k], "DRIFT", 8.0f);
+            }
+            for (int c = 0; c < nch; ++c) {
+                fw_set_input(mg[0], c, pitch[c]), fw_set_input(mg[1], c, gate[c]), fw_set_input(mg[2], c, pwm[c]);
+                fw_set_input(mg[3], c, sync[c]), fw_set_input(mg[4], c, lin[c]);
+            }
+            const int port[5] = {FW_VCO_IN_PITCH, FW_VCO_IN_GATE, FW_VCO_IN_PWM, FW_VCO_IN_SYNC, FW_VCO_IN_LIN};
+            for (int k = 0; k < 2; ++k)
+                for (int i = 0; i < (path ? 5 : 3); ++i) fw_connect_poly(mg[i], 0, ab[k], port[i]);
+            float worst = 0;
+            long t = 0;
+            for (int blk = 0; blk < 300; ++blk, t += FW_BLOCK) {
+                for (int c = 0; c < nch; ++c)
+                    for (int s = 0; s < FW_BLOCK; ++s) {
+                        const long u = t + s;
+                        pitch[c][s] = (float)((u / 4000 + c) % 7) * 0.3f - 1.0f + 0.002f * sinf((float)u * 0.01f);
+                        gate[c][s] = ((u / 3000 + c) % 2) ? 10.0f : 0.0f;
+                        pwm[c][s] = 5.0f * sinf((float)u * (0.002f + 0.0007f * (float)c));
+                        sync[c][s] = sinf(2.0f * FW_PI * (70.0f + 9.0f * (float)c) * (float)u / PSR) > 0.0f ? 5.0f : -5.0f;
+                        lin[c][s] = 4.0f * sinf((float)u * 0.003f * (float)(c + 1));
+                    }
+                for (int k = 0; k < 5; ++k) fw_module_process(mg[k], FW_BLOCK);
+                for (int k = 0; k < 2; ++k) {
+                    fw_poly_refresh(ab[k]);
+                    fw_module_process(ab[k], FW_BLOCK);
+                }
+                for (int j = 0; j < FW_VCO_NUM_OUT; ++j)
+                    for (int c = 0; c < nch; ++c)
+                        for (int s = 0; s < FW_BLOCK; ++s) {
+                            const float d = fabsf(fw_out_c(&a->m, j, c)[s] - fw_out_c(&b->m, j, c)[s]);
+                            worst = d != d ? INFINITY : fmaxf(worst, d);
+                        }
+            }
+            for (int c = 0; c < nch; ++c) events += (long)a->v[c].n;
+            worst_all = fmaxf(worst_all, worst);
+            for (int k = 0; k < 5; ++k) free(mg[k]);
+            free(a), free(b);
+        }
+    printf("    VCO %s vs plain C, 2 / 5 / 8 / 16 voices, pre-6a / events ECO (sync, lin FM, PWM) / HIGH, ANALOG 60%%: "
+           "worst %.3g V (tolerance 1e-6)\n", FW_SIMD_NAME, worst_all);
+    CHECK(worst_all <= 1e-6f && events > 0);
+}
+
+// simd_math.h against dsp_math.h, bit for bit, over a dense sweep.
+void test_poly_simd_math(void) {
+    long bad_e = 0, bad_s = 0, n = 0;
+    for (int i = 0; i < 400000; i += 4) {
+        float xs[4], ts[4];
+        for (int l = 0; l < 4; ++l) {
+            xs[l] = -140.0f + 280.0f * (float)(i + l) / 400000.0f; // past both ends
+            ts[l] = -3.0f + 6.0f * (float)(i + l) / 400000.0f;
+        }
+        float e[4], s[4];
+        fw_v4_store(e, fw_v4_exp2f(fw_v4_load(xs)));
+        fw_v4_store(s, fw_v4_sin2pi(fw_v4_load(ts)));
+        for (int l = 0; l < 4; ++l, ++n) {
+            bad_e += memcmp(&e[l], &(float){fw_exp2f(xs[l])}, 4) != 0;
+            bad_s += memcmp(&s[l], &(float){fw_sin2pi(ts[l])}, 4) != 0;
+        }
+    }
+    printf("    simd_math (%s): exp2f and sin2pi bit-identical to dsp_math on %ld values each: %ld / %ld differ\n",
+           FW_SIMD_NAME, n, bad_e, bad_s);
+    CHECK(bad_e == 0 && bad_s == 0);
+}
+
+// Voice skipping (dsp/module.h): the poly pad at 16 voices, rendered with
+// skipping on and off side by side. Five notes held (eleven voices never
+// sound: asleep from the start), released, the releases ring out and every
+// voice falls asleep; then three new notes wake voices up. Up to the first
+// wake the two renders are the same sample for sample (the skipped voices
+// were silent anyway, the releases finish exactly as they did). After it
+// they differ only in where each woken oscillator is in its cycle (a real
+// synth's free-running VCOs are anywhere too): no click, the same level
+// (within the beat of the two detuned VCOs).
+static FwEngine g_sk[2];
+
+static double sk_rms(const float* x, int a, int b) {
+    double e = 0;
+    for (int i = a; i < b; ++i) e += (double)x[i] * x[i];
+    return sqrt(e / (double)(b - a));
+}
+
+void test_poly_voice_skip(void) {
+    enum { SR = 48000, CH = 240, TOTAL = SR * 6, WAKE = SR * 36 / 10, WOFF = SR * 56 / 10 }; // (multiples of CH)
+    static float out[2][TOTAL]; // left channel
+    const FwQuality q0 = fw_quality();
+    for (int q = 0; q < 2; ++q) {
+        fw_quality_set(q ? FW_QUALITY_HIGH : FW_QUALITY_ECO);
+        for (int k = 0; k < 2; ++k) {
+            FwEngine* e = &g_sk[k];
+            tu_engine_empty(e, SR);
+            FwPatchLoadInfo info;
+            CHECK(fw_patch_load_text(e, fw_patch_builtin_text(find_builtin("poly pad")), &info) == 0);
+            tu_set(tu_mod(e, "KEYBOARD"), "CHANNELS", 16);
+            tu_adopt(e);
+            e->voice_skip = k == 0;
+        }
+        const int held[5] = {48, 52, 55, 59, 62}, wake[3] = {50, 57, 64};
+        uint64_t skips_held = 0, skips_rel0 = 0, skips_rel1 = 0, skips_ref = 0;
+        float st[2 * CH];
+        for (int pos = 0; pos < TOTAL; pos += CH) {
+            for (int k = 0; k < 2; ++k) {
+                FwEngine* e = &g_sk[k];
+                if (pos == 0)
+                    for (int i = 0; i < 5; ++i) tu_route(e, fw_midi_note_on(1, held[i], 100));
+                if (pos == SR)
+                    for (int i = 0; i < 5; ++i) tu_route(e, fw_midi_note_off(1, held[i]));
+                if (pos == WAKE)
+                    for (int i = 0; i < 3; ++i) tu_route(e, fw_midi_note_on(1, wake[i], 100));
+                if (pos == WOFF)
+                    for (int i = 0; i < 3; ++i) tu_route(e, fw_midi_note_off(1, wake[i]));
+                fw_engine_render(e, st, CH);
+                for (int s = 0; s < CH; ++s) out[k][pos + s] = st[2 * s];
+            }
+            if (pos + CH == SR) skips_held = g_sk[0].skips;
+            if (pos + CH == SR * 3) skips_rel0 = g_sk[0].skips;
+            if (pos + CH == WAKE) skips_rel1 = g_sk[0].skips;
+        }
+        skips_ref = g_sk[1].skips;
+        // Up to the wake: the same.
+        long differ = 0;
+        float peak = 0;
+        int first = -1;
+        for (int i = 0; i < WAKE; ++i) {
+            if (out[0][i] != out[1][i] && first < 0) first = i;
+            differ += out[0][i] != out[1][i];
+            peak = fmaxf(peak, fabsf(out[1][i]));
+        }
+        // After it: the largest step from one sample to the next (a click is
+        // a step) over the first 50 ms, against the reference; the level.
+        float step[2] = {0, 0}, early = 0;
+        for (int k = 0; k < 2; ++k)
+            for (int i = WAKE; i < WAKE + SR / 20; ++i) step[k] = fmaxf(step[k], fabsf(out[k][i] - out[k][i - 1]));
+        for (int i = WAKE; i < WAKE + SR / 200; ++i) early = fmaxf(early, fabsf(out[0][i] - out[1][i]));
+        const double r0 = sk_rms(out[0], WAKE + SR / 10, WOFF), r1 = sk_rms(out[1], WAKE + SR / 10, WOFF);
+        const double db = 20.0 * log10(r0 / r1);
+        // Voices asleep on average: skips / (4 voice-chain modules x sub-blocks);
+        // a 240-frame render is 8 sub-blocks (7 of 32, one of 16).
+        const double sub_s = 8.0 * SR / CH;
+        printf("    %s: up to the wake (3.6 s, peak %.2f V) %ld samples differ; voices asleep on average: %.1f of 16 "
+               "with 5 held, %.1f while nothing sounds (skipping off: %llu skipped)\n",
+               q ? "HIGH" : "ECO ", peak, differ, (double)skips_held / (4.0 * sub_s),
+               (double)(skips_rel1 - skips_rel0) / (4.0 * sub_s * 0.6), (unsigned long long)skips_ref);
+        printf("          after: largest sample step %.4f V (no skip %.4f V); first 5 ms differ by <= %.4f V; level %+.2f dB\n",
+               step[0], step[1], early, db);
+        if (differ) printf("          first difference at sample %d: %.9g vs %.9g\n", first, out[0][first], out[1][first]);
+        CHECK(differ == 0 && peak > 0.1f);
+        CHECK(skips_held > 0 && skips_rel1 > skips_rel0 && skips_ref == 0);
+        CHECK(step[0] <= step[1] * 1.25f + 1e-3f);
+        CHECK(early < 0.01f * peak);
+        // (Each pad voice is two VCOs 14 cents apart: their beat, about once a
+        // second, starts elsewhere when they wake elsewhere in their cycles.)
+        CHECK(fabs(db) < 2.0);
+        for (int k = 0; k < 2; ++k) fw_engine_free(&g_sk[k]);
+    }
+    fw_quality_set(q0);
+}
+
+// Voice skipping's rules: it must never change what is heard. The poly pad
+// at 16 voices with three notes held, skipping on against off, in cases
+// where some or all of the sleeping voices must run after all: the VCA's
+// GAIN knob open (a drone: every voice heard), the LADDER also patched
+// into something that hears every channel, the amp envelope's cable to
+// the VCA pulled and put back while playing (crossfades), and the
+// CHANNELS count changed while playing.
+void test_poly_voice_skip_rules(void) {
+    enum { SR = 48000, CH = 240, TOTAL = SR };
+    static float out[2][TOTAL];
+    const char* name[] = {"as built", "VCA GAIN open", "LADDER also into POLY SUM pan", "amp env cable pulled + back",
+                          "CHANNELS 16 -> 6 -> 16"};
+    for (int cs = 0; cs < 5; ++cs) {
+        for (int k = 0; k < 2; ++k) {
+            FwEngine* e = &g_sk[k];
+            tu_engine_empty(e, SR);
+            FwPatchLoadInfo info;
+            CHECK(fw_patch_load_text(e, fw_patch_builtin_text(find_builtin("poly pad")), &info) == 0);
+            tu_set(tu_mod(e, "KEYBOARD"), "CHANNELS", 16);
+            if (cs == 1) tu_set(tu_mod(e, "VCA"), "GAIN", 0.3f);
+            if (cs == 2) fw_graph_connect(&e->graph, tu_id(e, "LADDER"), FW_LAD_OUT, tu_id(e, "POLY SUM"), FW_PSUM_IN_PAN);
+            tu_adopt(e);
+            e->voice_skip = k == 0;
+        }
+        uint64_t skips = 0;
+        float st[2 * CH];
+        for (int pos = 0; pos < TOTAL; pos += CH) {
+            for (int k = 0; k < 2; ++k) {
+                FwEngine* e = &g_sk[k];
+                if (pos == 0)
+                    for (int i = 0; i < 3; ++i) tu_route(e, fw_midi_note_on(1, 57 + 4 * i, 100));
+                if (cs == 3 && pos == SR / 2) fw_graph_disconnect(&e->graph, tu_id(e, "VCA"), FW_VCA_IN_CV);
+                if (cs == 3 && pos == SR * 7 / 10)
+                    fw_graph_connect(&e->graph, tu_id(e, "AMP ENV"), 0, tu_id(e, "VCA"), FW_VCA_IN_CV);
+                if (cs == 4 && pos == SR * 4 / 10) tu_set(tu_mod(e, "KEYBOARD"), "CHANNELS", 6);
+                if (cs == 4 && pos == SR * 6 / 10) tu_set(tu_mod(e, "KEYBOARD"), "CHANNELS", 16);
+                fw_engine_pump(e);
+                fw_engine_render(e, st, CH);
+                for (int s = 0; s < CH; ++s) out[k][pos + s] = st[2 * s];
+            }
+        }
+        skips = g_sk[0].skips;
+        long differ = 0;
+        for (int i = 0; i < TOTAL; ++i) differ += out[0][i] != out[1][i];
+        printf("    %-32s: %ld samples differ, %llu voice-blocks skipped\n", name[cs], differ, (unsigned long long)skips);
+        CHECK(differ == 0);
+        if (cs == 1 || cs == 2) CHECK(skips == 0);
+        else CHECK(skips > 0);
+        for (int k = 0; k < 2; ++k) fw_engine_free(&g_sk[k]);
+    }
 }

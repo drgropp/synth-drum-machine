@@ -68,6 +68,8 @@ typedef struct {
 
 typedef struct {
     int started;
+    uint64_t need_at;  // voice skipping: the sub-block need was worked out for (+1; 0 = never)
+    uint16_t need;     //   the channels of its outputs something downstream will hear
     FwInputState in[]; // one per input of the module's class
 } FwNodeAudio;
 
@@ -101,6 +103,7 @@ typedef struct {
     int fb;
     const float* poly;      // source channels 2.. (NULL: mono-only output)
     const atomic_uchar* ch; // source channel count
+    int src_k, src_port;    // the source's plan entry and output (-1: normal)
 } FwBinding;
 
 typedef struct {

@@ -124,8 +124,39 @@ static void voice_run(FwAdsrVoice* a, const Shared* sh, const float* gate, const
     a->stage = stage;
 }
 
+// Voice skipping (dsp/module.h): a channel is quiet this sub-block if it has
+// finished (idle, gate low) and stays 0 V: its gate stays below the on
+// threshold throughout (no attack can start: a trigger only retriggers
+// while the gate is high). A held note at SUSTAIN 0 is not quiet.
+static uint16_t adsr_quiet(const FwModule* m, int j, int n, int done, const FwPeek* pk) {
+    const FwAdsr* ad = (const FwAdsr*)m;
+    if (j != FW_ADSR_OUT_ENV) return 0;
+    uint16_t own = 0;
+    if (done) {
+        const int nch = fw_out_channels(m, j);
+        for (int c = 0; c < nch; ++c) // (finished and let go: not a held note at SUSTAIN 0)
+            if (c < ad->n_ch && ad->v[c].stage == FW_ENV_IDLE && !ad->v[c].gate_high &&
+                fw_block_is_zero(fw_out_c((FwModule*)m, j, c), n))
+                own |= (uint16_t)(1u << c);
+        return fw_quiet_view(own, nch);
+    }
+    const int gch = pk->in_ch(pk, FW_ADSR_IN_GATE), tch = pk->in_ch(pk, FW_ADSR_IN_TRIG);
+    if (gch < 0 || tch < 0) return 0;
+    const int nch = gch > tch ? (gch > 1 ? gch : 1) : (tch > 1 ? tch : 1);
+    for (int c = 0; c < nch; ++c) {
+        // (a channel not running yet starts fresh: idle, gate low)
+        if (c < ad->n_ch && (ad->v[c].stage != FW_ENV_IDLE || ad->v[c].gate_high)) continue;
+        const float* g = pk->in(pk, FW_ADSR_IN_GATE, c);
+        if (!g) continue;
+        int low = 1;
+        for (int s = 0; s < n && low; ++s) low = !fw_gate_read(0, g[s]);
+        if (low) own |= (uint16_t)(1u << c);
+    }
+    return fw_quiet_view(own, nch);
+}
+
 const FwModuleClass fw_adsr_class = {
-    "ADSR", FW_ADSR_NUM_IN, FW_ADSR_NUM_OUT, FW_ADSR_NUM_PARAMS, k_in, k_out, k_params, adsr_reset, adsr_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
+    "ADSR", FW_ADSR_NUM_IN, FW_ADSR_NUM_OUT, FW_ADSR_NUM_PARAMS, k_in, k_out, k_params, adsr_reset, adsr_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL, adsr_quiet, NULL,
 };
 
 void fw_adsr_init(FwAdsr* a, const char* label, float sample_rate) {

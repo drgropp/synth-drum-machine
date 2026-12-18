@@ -134,7 +134,7 @@ static void reverb_process(FwModule* m, int n) {
 
 const FwModuleClass fw_reverb_class = {
     "REVERB", FW_RVB_NUM_IN, FW_RVB_NUM_OUT, FW_RVB_NUM_PARAMS, k_in, k_out, k_params, reverb_reset, reverb_process,
-    NULL, 0, NULL, 0, 0, NULL, 0, NULL,
+    NULL, 0, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_reverb_init(FwReverb* r, const char* label, float sample_rate) {

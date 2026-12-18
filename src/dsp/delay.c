@@ -183,7 +183,7 @@ static void delay_process(FwModule* m, int n) {
 
 const FwModuleClass fw_delay_class = {
     "DELAY", FW_DLY_NUM_IN, FW_DLY_NUM_OUT, FW_DLY_NUM_PARAMS, k_in, k_out, k_params, delay_reset, delay_process,
-    NULL, 0, NULL, 0, 0, NULL, 0, NULL,
+    NULL, 0, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_delay_init(FwDelay* d, const char* label, float sample_rate, uint32_t seed) {

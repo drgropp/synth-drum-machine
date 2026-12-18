@@ -48,6 +48,14 @@ static inline FwV4 fw_v4_rsqrt_guess(FwV4 y) {
     const __m128i i = _mm_sub_epi32(_mm_set1_epi32(0x5F3759DF), _mm_srli_epi32(_mm_castps_si128(y), 1));
     return _mm_castsi128_ps(i);
 }
+// Four ints: (int)x (truncation, as the C cast), back to float, add, and the
+// float whose bits are i << 23 (an exponent field).
+typedef __m128i FwV4i;
+static inline FwV4i fw_v4_trunc_i(FwV4 a) { return _mm_cvttps_epi32(a); }
+static inline FwV4 fw_v4i_to_f(FwV4i a) { return _mm_cvtepi32_ps(a); }
+static inline FwV4i fw_v4i_add(FwV4i a, FwV4i b) { return _mm_add_epi32(a, b); }
+static inline FwV4i fw_v4i_set1(int x) { return _mm_set1_epi32(x); }
+static inline FwV4 fw_v4i_shl23_bits(FwV4i a) { return _mm_castsi128_ps(_mm_slli_epi32(a, 23)); }
 
 #elif !defined(FW_SIMD_PLAIN) && (defined(__ARM_NEON) || defined(__ARM_NEON__)) && defined(__aarch64__)
 #define FW_SIMD_NEON 1
@@ -70,6 +78,12 @@ static inline FwV4 fw_v4_rsqrt_guess(FwV4 y) {
     const uint32x4_t i = vsubq_u32(vdupq_n_u32(0x5F3759DFu), vshrq_n_u32(vreinterpretq_u32_f32(y), 1));
     return vreinterpretq_f32_u32(i);
 }
+typedef int32x4_t FwV4i;
+static inline FwV4i fw_v4_trunc_i(FwV4 a) { return vcvtq_s32_f32(a); }
+static inline FwV4 fw_v4i_to_f(FwV4i a) { return vcvtq_f32_s32(a); }
+static inline FwV4i fw_v4i_add(FwV4i a, FwV4i b) { return vaddq_s32(a, b); }
+static inline FwV4i fw_v4i_set1(int x) { return vdupq_n_s32(x); }
+static inline FwV4 fw_v4i_shl23_bits(FwV4i a) { return vreinterpretq_f32_s32(vshlq_n_s32(a, 23)); }
 
 #else
 #define FW_SIMD_PLAIN_C 1
@@ -141,7 +155,41 @@ static inline FwV4 fw_v4_rsqrt_guess(FwV4 y) {
     }
     return r;
 }
+typedef struct {
+    int32_t v[4];
+} FwV4i;
+static inline FwV4i fw_v4_trunc_i(FwV4 a) {
+    FwV4i r;
+    for (int i = 0; i < 4; ++i) r.v[i] = (int32_t)a.v[i];
+    return r;
+}
+static inline FwV4 fw_v4i_to_f(FwV4i a) {
+    FwV4 r;
+    for (int i = 0; i < 4; ++i) r.v[i] = (float)a.v[i];
+    return r;
+}
+static inline FwV4i fw_v4i_add(FwV4i a, FwV4i b) {
+    FwV4i r;
+    for (int i = 0; i < 4; ++i) r.v[i] = (int32_t)((uint32_t)a.v[i] + (uint32_t)b.v[i]);
+    return r;
+}
+static inline FwV4i fw_v4i_set1(int x) { return (FwV4i){{x, x, x, x}}; }
+static inline FwV4 fw_v4i_shl23_bits(FwV4i a) {
+    FwV4 r;
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t u = (uint32_t)a.v[i] << 23;
+        memcpy(&r.v[i], &u, 4);
+    }
+    return r;
+}
 #endif
+
+// dsp_math.h's fw_minf / fw_maxf / fw_clampf, lane by lane (same comparisons).
+static inline FwV4 fw_v4_min(FwV4 a, FwV4 b) { return fw_v4_select(fw_v4_lt(a, b), a, b); }
+static inline FwV4 fw_v4_max(FwV4 a, FwV4 b) { return fw_v4_select(fw_v4_lt(b, a), a, b); }
+static inline FwV4 fw_v4_clamp(FwV4 x, FwV4 lo, FwV4 hi) {
+    return fw_v4_select(fw_v4_lt(x, lo), lo, fw_v4_select(fw_v4_lt(hi, x), hi, x));
+}
 
 // fw_rsqrt1p (dsp_math.h) on four lanes, the same steps.
 static inline FwV4 fw_v4_rsqrt1p(FwV4 x) {

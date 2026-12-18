@@ -166,7 +166,7 @@ static void dseq_carry(FwModule* to, const FwModule* from) {
 
 const FwModuleClass fw_drum_seq_class = {
     "DRUM SEQ", FW_DSEQ_NUM_IN, FW_DSEQ_NUM_OUT, FW_DSEQ_NUM_PARAMS, k_in, k_out, k_params, dseq_reset, dseq_process,
-    NULL, 0, dseq_carry, FW_DSEQ_WORDS, offsetof(FwDrumSeq, data), NULL, 0, NULL,
+    NULL, 0, dseq_carry, FW_DSEQ_WORDS, offsetof(FwDrumSeq, data), NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_drum_seq_init(FwDrumSeq* d, const char* label, float sample_rate, uint32_t seed) {

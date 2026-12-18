@@ -108,7 +108,7 @@ static void chorus_process(FwModule* m, int n) {
 
 const FwModuleClass fw_chorus_class = {
     "CHORUS", FW_CHO_NUM_IN, FW_CHO_NUM_OUT, FW_CHO_NUM_PARAMS, k_in, k_out, k_params, chorus_reset, chorus_process,
-    NULL, 0, NULL, 0, 0, NULL, 0, NULL,
+    NULL, 0, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_chorus_init(FwChorus* c, const char* label, float sample_rate, uint32_t seed) {

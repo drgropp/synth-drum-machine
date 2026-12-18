@@ -277,7 +277,7 @@ static void clock_process(FwModule* m, int n) {
 
 const FwModuleClass fw_clock_class = {
     "CLOCK", FW_CLOCK_NUM_IN, FW_CLOCK_NUM_OUT, FW_CLOCK_NUM_PARAMS, NULL, k_out, k_params, clock_reset,
-    clock_process, fw_clock_midi, 0, clock_carry, 0, 0, NULL, 0, NULL,
+    clock_process, fw_clock_midi, 0, clock_carry, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_clock_init(FwClock* c, const char* label, float sample_rate) {

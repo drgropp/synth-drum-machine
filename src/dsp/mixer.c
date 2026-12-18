@@ -1,6 +1,7 @@
 #include "dsp/mixer.h"
 
 #include <math.h>
+#include <string.h>
 
 static const FwPortDesc k_in[FW_MIX_NUM_IN] = {
     {"in1", FW_PORT_AUDIO, 0.0f, 0},
@@ -88,18 +89,23 @@ static void mixer_process(FwModule* m, int n) {
     } else {
         FwSat* sats[FW_MAX_CHANNELS];
         float* outs[FW_MAX_CHANNELS];
+        int k = 0;
         for (int c = 0; c < nch; ++c) {
+            if (nch > 1 && ((m->skip >> c) & 1u)) { // voice skipping (dsp/module.h): left as it is, 0 V out
+                memset(fw_out_c(m, FW_MIX_OUT, c), 0, sizeof(float) * (size_t)n);
+                continue;
+            }
             for (int i = 0; i < FW_MIX_NUM_IN; ++i) in[i] = fw_in_c(m, i, c);
-            sats[c] = &x->v[c].sat, outs[c] = fw_out_c(m, FW_MIX_OUT, c);
-            mix_sum(&x->v[c], in, lv, mst, an, outs[c], n);
+            sats[k] = &x->v[c].sat, outs[k] = fw_out_c(m, FW_MIX_OUT, c);
+            mix_sum(&x->v[c], in, lv, mst, an, outs[k++], n);
         }
-        fw_sat_block_poly(sats, outs, nch, n, an, fw_analog_headroom(FW_MIXER_HEADROOM_V, an), m->sample_rate);
+        if (k) fw_sat_block_poly(sats, outs, k, n, an, fw_analog_headroom(FW_MIXER_HEADROOM_V, an), m->sample_rate);
     }
     fw_set_out_channels(m, FW_MIX_OUT, nch);
 }
 
 const FwModuleClass fw_mixer_class = {
-    "MIXER", FW_MIX_NUM_IN, FW_MIX_NUM_OUT, FW_MIX_NUM_PARAMS, k_in, k_out, k_params, mixer_reset, mixer_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
+    "MIXER", FW_MIX_NUM_IN, FW_MIX_NUM_OUT, FW_MIX_NUM_PARAMS, k_in, k_out, k_params, mixer_reset, mixer_process, NULL, FW_MODF_POLY | FW_MODF_VOICE, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_mixer_init(FwMixer* x, const char* label, float sample_rate) {

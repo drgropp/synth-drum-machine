@@ -186,7 +186,7 @@ static void order_process(FwModule* m, int n) {
     g_order[g_order_n++] = ((OrderMod*)m)->id;
 }
 static const FwModuleClass k_order_cls = {"ORDER", 0, 0, 0, NULL, NULL, NULL, NULL, order_process,
-                                          NULL, 0, NULL, 0, 0, NULL, 0, NULL};
+                                          NULL, 0, NULL, 0, 0, NULL, 0, NULL, NULL, NULL};
 
 void test_rack(void) {
     FwRack r;

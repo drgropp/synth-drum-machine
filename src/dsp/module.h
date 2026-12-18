@@ -46,6 +46,20 @@
 // needs a consistent set (the quantizer's scale) copies the words and keeps
 // the copy only if data_seq was even and unchanged around the copy.
 //
+// Voice skipping (perf pass, before milestone 8): a poly voice that can't be
+// heard - its amp envelope finished, its gate off - needn't be computed.
+// The engine works out per sub-block which channels of a voice-chain module
+// (FW_MODF_VOICE: VCO, VCF, LADDER, MIXER in POLY mode) nothing downstream
+// will hear, from two optional class hooks: quiet (the ADSR: channels of an
+// output that are exactly 0 V this sub-block) and deaf (the VCA: channels
+// whose output this sub-block doesn't depend on the audio input, its gain
+// being exactly 0). It sets m->skip before process(); the module leaves
+// those channels' state as it is (frozen until the voice is needed again)
+// and writes 0 V to them. Only while the module runs more than one channel:
+// a mono patch never skips. What reaches the output is unchanged (the VCA
+// multiplies those channels by 0 either way); a voice woken by its next
+// note resumes from where it stopped, under an envelope rising from 0.
+//
 // All signals are volts (see dsp_math.h for the conventions).
 
 #include <stdatomic.h>
@@ -81,6 +95,24 @@ struct FwMidiMsg; // midi/midi.h
 #define FW_MODF_MIDI_CLAIMS_NOTES 1u // its midi() may claim notes (others then don't get them)
 #define FW_MODF_GAMEPAD 2u           // its midi() takes game-controller events (midi/gamepad.h)
 #define FW_MODF_POLY 4u              // poly-aware: processes each channel of its inputs (see above)
+#define FW_MODF_VOICE 8u             // honours m->skip (voice skipping, above): channel c of
+                                     // every output depends only on channel c of the inputs
+
+// What the engine knows of the sub-block about to run, for the quiet / deaf
+// hooks (voice skipping). For input i of the module asked:
+typedef struct FwPeek FwPeek;
+struct FwPeek {
+    // Channel c as the module will read it (the fw_in_c rule), or NULL if
+    // that isn't known yet (its source runs later this sub-block, or it is
+    // a feedback cable or crossfading).
+    const float* (*in)(const FwPeek* pk, int i, int c);
+    // How many channels it will carry (-1: not known yet).
+    int (*in_ch)(const FwPeek* pk, int i);
+    // The channels (bit c) that will be exactly 0 V throughout (0: none known).
+    uint16_t (*in_quiet)(const FwPeek* pk, int i);
+    void* ctx; // (the engine's)
+    int node, n;
+};
 
 typedef struct FwModuleClass {
     const char* name; // type name, e.g. "VCO"
@@ -115,6 +147,15 @@ typedef struct FwModuleClass {
     const char* instrument;
     int listen_param;
     void (*release_all)(FwModule* m);
+    // Optional, audio thread (voice skipping, above): the channels a consumer
+    // of output j reads as exactly 0 V for the n samples of this sub-block
+    // (bit c = its channel c by the fw_in_c rule, all 16). done: process()
+    // has already run this sub-block (look at the output), else predict it
+    // from the state and pk (inputs of this module).
+    uint16_t (*quiet)(const FwModule* m, int j, int n, int done, const FwPeek* pk);
+    // Optional, audio thread, before process(): the channels whose output
+    // this sub-block won't depend on input i at all (and are 0 V).
+    uint16_t (*deaf)(const FwModule* m, int i, int n, const FwPeek* pk);
 } FwModuleClass;
 
 struct FwModule {
@@ -138,7 +179,24 @@ struct FwModule {
     unsigned char in_src_port[FW_MAX_IN];
     float normals[FW_MAX_IN][FW_BLOCK];    // constant buffers for non-zero normals
     atomic_uint data_seq;                  // data writes: odd while a write is under way
+    // FW_MODF_VOICE modules: channels to skip in the next process() (set by
+    // the engine, 0 = none; honoured only while running > 1 channel).
+    uint16_t skip;
 };
+
+// A quiet mask from one source's own channels: nch channels, bit c of
+// own set if channel c is exactly 0 V. In the fw_in_c view of a consumer
+// (a mono source feeds every channel; channels past nch read 0 V).
+static inline uint16_t fw_quiet_view(uint16_t own, int nch) {
+    if (nch <= 1) return (own & 1u) ? 0xFFFFu : 0u;
+    return (uint16_t)(own | (0xFFFFu << nch));
+}
+// 1 if the n samples at x are all exactly 0 (either sign).
+static inline int fw_block_is_zero(const float* x, int n) {
+    for (int s = 0; s < n; ++s)
+        if (x[s] != 0.0f) return 0;
+    return 1;
+}
 
 // Shared read-only zeros for unpatched inputs.
 const float* fw_zero_buffer(void);

@@ -51,7 +51,7 @@ static void voice_run(FwNoiseVoice* x, const float* lv, float* w, float* p, int 
 }
 
 const FwModuleClass fw_noise_class = {
-    "NOISE", FW_NOISE_NUM_IN, FW_NOISE_NUM_OUT, FW_NOISE_NUM_PARAMS, NULL, k_out, k_params, noise_reset, noise_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
+    "NOISE", FW_NOISE_NUM_IN, FW_NOISE_NUM_OUT, FW_NOISE_NUM_PARAMS, NULL, k_out, k_params, noise_reset, noise_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_noise_init(FwNoise* x, const char* label, float sample_rate, unsigned seed) {

@@ -46,6 +46,21 @@ float fw_vca_curve(float x, float response) {
     return x + (ex - x) * response;
 }
 
+// The GAIN knob sits at exactly 0 for this whole sub-block.
+static int gain_closed(const FwModule* m) {
+    const FwParam* p = &m->params[FW_VCA_P_GAIN];
+    return p->value == 0.0f && p->pos == fw_param_get_norm(p);
+}
+
+// Voice skipping (dsp/module.h): with GAIN at 0 and the cv at exactly 0 V,
+// the gain curve is exactly 0 (fw_vca_curve(0, r) == 0) and the output is
+// 0 whatever the audio input.
+static uint16_t vca_deaf(const FwModule* m, int i, int n, const FwPeek* pk) {
+    (void)n;
+    if (i != FW_VCA_IN_AUDIO || !gain_closed(m)) return 0;
+    return pk->in_quiet(pk, FW_VCA_IN_CV);
+}
+
 static void vca_process(FwModule* m, int n) {
     FwVca* vc = (FwVca*)m;
     float gain[FW_BLOCK], resp[FW_BLOCK], amt[FW_BLOCK];
@@ -60,12 +75,26 @@ static void vca_process(FwModule* m, int n) {
     const int nch = fw_poly_channels(m);
     for (int c = vc->n_ch; c < nch; ++c) voice_reset(&vc->v[c]);
     vc->n_ch = nch;
+    // Poly: a closed channel (GAIN and cv exactly 0) is 0 V out, as the
+    // full arithmetic gives, without it; once its saturator has nothing
+    // left in it, that is skipped too (voice skipping, dsp/module.h).
+    const int closed_ok = nch > 1 && gain_closed(m);
+    uint16_t closed = 0;
     for (int c = 0; c < nch; ++c) {
         FwVcaVoice* v = &vc->v[c];
         const float* in = fw_in_c(m, FW_VCA_IN_AUDIO, c);
         const float* cv = fw_in_c(m, FW_VCA_IN_CV, c);
         const float* vel = fw_in_c(m, FW_VCA_IN_VEL, c);
         float* out = fw_out_c(m, FW_VCA_OUT_AUDIO, c);
+        if (closed_ok && fw_block_is_zero(cv, n)) {
+            for (int s = 0; s < n; ++s) {
+                const float target = vel[s] * 0.1f;
+                v->vel_now += (target - v->vel_now) * vc->vel_coeff;
+                out[s] = 0.0f;
+            }
+            closed |= (uint16_t)(1u << c);
+            continue;
+        }
         for (int s = 0; s < n; ++s) {
             const float target = vel[s] * 0.1f;
             v->vel_now += (target - v->vel_now) * vc->vel_coeff;
@@ -82,14 +111,18 @@ static void vca_process(FwModule* m, int n) {
     } else {
         FwSat* sats[FW_MAX_CHANNELS];
         float* outs[FW_MAX_CHANNELS];
-        for (int c = 0; c < nch; ++c) sats[c] = &vc->v[c].sat, outs[c] = fw_out_c(m, FW_VCA_OUT_AUDIO, c);
-        fw_sat_block_poly(sats, outs, nch, n, an, headroom, m->sample_rate);
+        int k = 0;
+        for (int c = 0; c < nch; ++c) {
+            if (((closed >> c) & 1u) && fw_sat_idle(&vc->v[c].sat, an)) continue; // 0 in, 0 out, nothing moves
+            sats[k] = &vc->v[c].sat, outs[k++] = fw_out_c(m, FW_VCA_OUT_AUDIO, c);
+        }
+        if (k) fw_sat_block_poly(sats, outs, k, n, an, headroom, m->sample_rate);
     }
     fw_set_out_channels(m, FW_VCA_OUT_AUDIO, nch);
 }
 
 const FwModuleClass fw_vca_class = {
-    "VCA", FW_VCA_NUM_IN, FW_VCA_NUM_OUT, FW_VCA_NUM_PARAMS, k_in, k_out, k_params, vca_reset, vca_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
+    "VCA", FW_VCA_NUM_IN, FW_VCA_NUM_OUT, FW_VCA_NUM_PARAMS, k_in, k_out, k_params, vca_reset, vca_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL, NULL, vca_deaf,
 };
 
 void fw_vca_init(FwVca* v, const char* label, float sample_rate) {

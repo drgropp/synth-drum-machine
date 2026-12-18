@@ -32,7 +32,7 @@ static void merge_process(FwModule* m, int n) {
 
 const FwModuleClass fw_merge_class = {
     "MERGE", FW_MERGE_NUM_IN, FW_MERGE_NUM_OUT, FW_MERGE_NUM_PARAMS, k_merge_in, k_merge_out, k_merge_params, NULL,
-    merge_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
+    merge_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_merge_init(FwMerge* x, const char* label, float sample_rate) {
@@ -62,7 +62,7 @@ static void split_process(FwModule* m, int n) {
 
 const FwModuleClass fw_split_class = {
     "SPLIT", FW_SPLIT_NUM_IN, FW_SPLIT_NUM_OUT, FW_SPLIT_NUM_PARAMS, k_split_in, k_split_out, NULL, NULL,
-    split_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
+    split_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_split_init(FwSplit* x, const char* label, float sample_rate) {
@@ -136,7 +136,7 @@ static void psum_process(FwModule* m, int n) {
 
 const FwModuleClass fw_poly_sum_class = {
     "POLY SUM", FW_PSUM_NUM_IN, FW_PSUM_NUM_OUT, FW_PSUM_NUM_PARAMS, k_psum_in, k_psum_out, k_psum_params, NULL,
-    psum_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
+    psum_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_poly_sum_init(FwPolySum* x, const char* label, float sample_rate) {

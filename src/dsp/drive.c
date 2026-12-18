@@ -114,7 +114,7 @@ static void drive_process(FwModule* m, int n) {
 
 const FwModuleClass fw_drive_class = {
     "DRIVE", FW_DRV_NUM_IN, FW_DRV_NUM_OUT, FW_DRV_NUM_PARAMS, k_in, k_out, k_params, drive_reset, drive_process,
-    NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
+    NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_drive_init(FwDrive* d, const char* label, float sample_rate) {

@@ -48,6 +48,9 @@ typedef struct {
     int xfade_len, xfade_left;
     uint64_t t;       // samples rendered
     float scratch[2][FW_BLOCK];
+    int voice_skip;   // skip poly voices nothing will hear (dsp/module.h); tests set 0 to compare
+    int skip_cur;     //   (the plan entry about to run)
+    uint64_t skips;   //   voice-blocks skipped so far (tests, measurements)
 } FwEngine;
 
 // An empty patch (silence). Load one with engine/patch_file.h.

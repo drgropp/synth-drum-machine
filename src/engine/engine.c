@@ -20,6 +20,9 @@ void fw_engine_init(FwEngine* e, int sample_rate) {
     e->xfade_len = (int)(FW_LOAD_FADE_MS * 0.001f * (float)sample_rate);
     e->xfade_left = 0;
     e->t = 0;
+    e->voice_skip = 1;
+    e->skip_cur = 0;
+    e->skips = 0;
 }
 
 void fw_engine_free(FwEngine* e) {
@@ -208,11 +211,139 @@ static void record_feedback(FwEngine* e, FwPlan* p, int n) {
     }
 }
 
+// ---------------------------------------------------------------- voice skipping
+//
+// Which channels of a voice-chain module (FW_MODF_VOICE) anything will hear
+// this sub-block (dsp/module.h). Worked out just before the module runs,
+// from what has run so far: a cable is followed downstream to its
+// consumers; a VCA whose gain is exactly 0 on a channel (its cv from an
+// envelope that is quiet there) doesn't hear that channel of its input; a
+// voice-chain consumer hears what its own consumers hear; anything else
+// hears every channel it reads. Cables that are crossfading, feedback
+// cables and a patch-load fade switch it off (everything is heard).
+
+typedef struct {
+    FwEngine* e;
+    FwPlan* p;
+} SkipCtx;
+
+static int voice_mode(const FwModule* m) {
+    return (m->cls->flags & FW_MODF_VOICE) && m->cls->n_out > 0 && fw_out_channels(m, 0) > 1;
+}
+
+static FwPeek peek_for(SkipCtx* sc, int k, int n);
+
+static int peek_known(const FwPeek* pk, int i, const FwBinding** bo) {
+    const SkipCtx* sc = (const SkipCtx*)pk->ctx;
+    const FwPlanEntry* pe = &sc->p->entry[pk->node];
+    if (i < 0 || i >= pe->node->m->cls->n_in) return 0;
+    const FwBinding* b = &pe->bind[i];
+    *bo = b;
+    if (!b->src) return pe->node->m->cls->inputs[i].normal_from == 0; // (a copied input: not followed)
+    return !b->fb && b->src_k >= 0 && b->src_k < sc->e->skip_cur;   // its source has run this sub-block
+}
+
+static const float* peek_in(const FwPeek* pk, int i, int c) {
+    const FwBinding* b;
+    if (!peek_known(pk, i, &b)) return NULL;
+    const FwModule* m = ((const SkipCtx*)pk->ctx)->p->entry[pk->node].node->m;
+    if (!b->src) return fw_normal_buffer(m, i);
+    const int ch = b->ch ? atomic_load_explicit(b->ch, memory_order_relaxed) : 1;
+    return chan(b->src, b->poly, ch, c);
+}
+
+static int peek_in_ch(const FwPeek* pk, int i) {
+    const FwBinding* b;
+    if (!peek_known(pk, i, &b)) return -1;
+    return b->src && b->ch ? atomic_load_explicit(b->ch, memory_order_relaxed) : 1;
+}
+
+static uint16_t peek_in_quiet(const FwPeek* pk, int i) {
+    SkipCtx* sc = (SkipCtx*)pk->ctx;
+    const FwPlanEntry* pe = &sc->p->entry[pk->node];
+    if (i < 0 || i >= pe->node->m->cls->n_in) return 0;
+    const FwBinding* b = &pe->bind[i];
+    // Only a source that says so (an envelope that has finished): an
+    // unpatched cv is 0 V too, but a voice held behind it is still playing
+    // and must be there, as it was, when a cable comes back.
+    if (!b->src || b->fb || b->src_k < 0) return 0;
+    const FwModule* src = sc->p->entry[b->src_k].node->m;
+    if (!src->cls->quiet) return 0;
+    const FwPeek spk = peek_for(sc, b->src_k, pk->n);
+    return src->cls->quiet(src, b->src_port, pk->n, b->src_k < sc->e->skip_cur, &spk);
+}
+
+static FwPeek peek_for(SkipCtx* sc, int k, int n) {
+    return (FwPeek){peek_in, peek_in_ch, peek_in_quiet, sc, k, n};
+}
+
+// The channels of entry k's outputs that something downstream will hear.
+static uint16_t need_of(SkipCtx* sc, int k, int n) {
+    FwPlan* p = sc->p;
+    FwNodeAudio* au = p->entry[k].node->au;
+    const uint64_t stamp = sc->e->t + 1;
+    if (au->need_at == stamp) return au->need;
+    uint16_t need = 0;
+    for (int k2 = k + 1; k2 < p->n && need != 0xFFFFu; ++k2) {
+        const FwModule* m2 = p->entry[k2].node->m;
+        for (int i = 0; i < m2->cls->n_in && need != 0xFFFFu; ++i) {
+            const FwBinding* b = &p->entry[k2].bind[i];
+            if (b->src_k != k || !b->src) continue;
+            if (m2->cls->deaf) {
+                const FwPeek pk = peek_for(sc, k2, n);
+                need |= (uint16_t)~m2->cls->deaf(m2, i, n, &pk);
+            } else if (voice_mode(m2)) {
+                need |= need_of(sc, k2, n);
+            } else if (m2->cls->flags & FW_MODF_POLY) {
+                need = 0xFFFFu;
+            } else {
+                need |= 1u; // a mono module reads channel 1 only
+            }
+        }
+    }
+    // Feedback cables from it (to itself or earlier entries): heard.
+    for (int k2 = 0; k2 <= k && need != 0xFFFFu; ++k2)
+        for (int i = 0; i < p->entry[k2].node->m->cls->n_in; ++i)
+            if (p->entry[k2].bind[i].src_k == k && p->entry[k2].bind[i].src) need = 0xFFFFu;
+    au->need_at = stamp;
+    au->need = need;
+    return need;
+}
+
+// Whether skipping can be worked out this sub-block: a poly voice chain
+// running, no cable crossfading or about to, no patch-load fade.
+static int skip_possible(FwEngine* e, FwPlan* p) {
+    if (!e->voice_skip || e->old) return 0;
+    int any = 0;
+    for (int k = 0; k < p->n && !any; ++k) any = voice_mode(p->entry[k].node->m);
+    if (!any) return 0;
+    for (int k = 0; k < p->n; ++k) {
+        const FwNode* nd = p->entry[k].node;
+        if (!nd->au->started) return 0;
+        for (int i = 0; i < nd->m->cls->n_in; ++i) {
+            const FwInputState* is = &nd->au->in[i];
+            const FwSrcSlot* cur = &is->slot[is->cur];
+            if (is->fade_left > 0 || cur->src != p->entry[k].bind[i].src || cur->fb != p->entry[k].bind[i].fb) return 0;
+        }
+    }
+    return 1;
+}
+
 // Run one plan for n samples; its summed OUTPUT modules into l, r.
 static void run_plan(FwEngine* e, FwPlan* p, int n, int delay, float* l, float* r) {
+    SkipCtx sc = {e, p};
+    const int skip = skip_possible(e, p);
     for (int k = 0; k < p->n; ++k) {
         bind_inputs(e, &p->entry[k], n, delay);
-        p->entry[k].node->m->cls->process(p->entry[k].node->m, n);
+        FwModule* m = p->entry[k].node->m;
+        m->skip = 0;
+        if (skip && voice_mode(m)) {
+            e->skip_cur = k;
+            const int nch = fw_out_channels(m, 0);
+            m->skip = (uint16_t)(~need_of(&sc, k, n) & ((1u << nch) - 1u));
+            for (uint16_t b = m->skip; b; b &= (uint16_t)(b - 1)) ++e->skips;
+        }
+        m->cls->process(m, n);
     }
     record_feedback(e, p, n);
     if (p->n_out == 0) {

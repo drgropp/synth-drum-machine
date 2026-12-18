@@ -43,7 +43,7 @@ static void sh_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_sample_hold_class = {
-    "S&H", FW_SH_NUM_IN, FW_SH_NUM_OUT, FW_SH_NUM_PARAMS, k_in, k_out, NULL, sh_reset, sh_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
+    "S&H", FW_SH_NUM_IN, FW_SH_NUM_OUT, FW_SH_NUM_PARAMS, k_in, k_out, NULL, sh_reset, sh_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_sample_hold_init(FwSampleHold* h, const char* label, float sample_rate, uint32_t seed) {

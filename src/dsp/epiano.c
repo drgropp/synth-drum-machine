@@ -396,7 +396,7 @@ static void ep_release_all(FwModule* m) {
 
 const FwModuleClass fw_epiano_class = {
     "EPIANO", FW_EP_NUM_IN, FW_EP_NUM_OUT, FW_EP_NUM_PARAMS, NULL, k_out, k_params, ep_reset, ep_process, fw_epiano_midi, 0,
-    ep_carry, 0, 0, "EPIANO", FW_EP_P_LISTEN, ep_release_all,
+    ep_carry, 0, 0, "EPIANO", FW_EP_P_LISTEN, ep_release_all, NULL, NULL,
 };
 
 void fw_epiano_init(FwEpiano* e, const char* label, float sample_rate) {

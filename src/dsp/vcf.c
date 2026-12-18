@@ -1,6 +1,7 @@
 #include "dsp/vcf.h"
 
 #include <math.h>
+#include <string.h>
 
 #include "dsp/dsp_math.h"
 #include "dsp/quality.h"
@@ -148,10 +149,15 @@ static void vcf_process(FwModule* m, int n) {
     const int nch = fw_poly_channels(m);
     for (int c = vf->n_ch; c < nch; ++c) voice_reset(&vf->v[c]);
     vf->n_ch = nch;
-    for (int c = 0; c < nch; ++c)
+    for (int c = 0; c < nch; ++c) {
+        if (nch > 1 && ((m->skip >> c) & 1u)) { // voice skipping (dsp/module.h): left as it is, 0 V out
+            for (int j = 0; j < FW_VCF_NUM_OUT; ++j) memset(fw_out_c(m, j, c), 0, sizeof(float) * (size_t)n);
+            continue;
+        }
         voice_run(vf, &vf->v[c], &kn, fw_in_c(m, FW_VCF_IN_AUDIO, c), fw_in_c(m, FW_VCF_IN_CV, c), fw_in_c(m, FW_VCF_IN_PITCH, c),
                   fw_in_c(m, FW_VCF_IN_MOD, c), fw_out_c(m, FW_VCF_OUT_LP, c), fw_out_c(m, FW_VCF_OUT_BP, c),
                   fw_out_c(m, FW_VCF_OUT_HP, c), n);
+    }
     for (int j = 0; j < FW_VCF_NUM_OUT; ++j) fw_set_out_channels(m, j, nch);
 }
 
@@ -235,7 +241,7 @@ static void voice_run(FwVcf* vf, FwVcfVoice* f, const Knobs* kn, const float* in
 }
 
 const FwModuleClass fw_vcf_class = {
-    "VCF", FW_VCF_NUM_IN, FW_VCF_NUM_OUT, FW_VCF_NUM_PARAMS, k_in, k_out, k_params, vcf_reset, vcf_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
+    "VCF", FW_VCF_NUM_IN, FW_VCF_NUM_OUT, FW_VCF_NUM_PARAMS, k_in, k_out, k_params, vcf_reset, vcf_process, NULL, FW_MODF_POLY | FW_MODF_VOICE, NULL, 0, 0, NULL, 0, NULL, NULL, NULL,
 };
 
 void fw_vcf_init(FwVcf* f, const char* label, float sample_rate) {

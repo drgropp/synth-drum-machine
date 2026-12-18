@@ -26,5 +26,9 @@ void fw_sat_block(FwSat* s, float* x, int n, float amount, float range_v, float 
 // in SIMD lanes (dsp/simd.h) where they can be: bit for bit the same.
 void fw_sat_block_poly(FwSat* const* s, float* const* x, int count, int n, float amount, float range_v,
                        float sample_rate);
+// 1 if a block of exact zeros at this amount would come out as zeros and
+// leave the state as it is (bypassed, or fully on with nothing left in the
+// filters): it can then be skipped (voice skipping, dsp/module.h).
+int fw_sat_idle(const FwSat* s, float amount);
 
 #endif

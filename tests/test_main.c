@@ -144,6 +144,10 @@ int g_failures = 0;
     X(test_poly_16_voices_no_alloc) \
     X(test_poly_ladder_simd) \
     X(test_poly_simd_ops) \
+    X(test_poly_vco_simd) \
+    X(test_poly_simd_math) \
+    X(test_poly_voice_skip) \
+    X(test_poly_voice_skip_rules) \
     X(test_poly_cpu_table) \
     X(test_gamepad_edges) \
     X(test_gamepad_hot_plug) \

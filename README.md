@@ -487,27 +487,27 @@ patch.
 **CPU** (`fernwire_tests cpu_table`), % of one core on this laptop at
 48 kHz, whole engine, best of three 1-second runs. *All sounding*: every
 voice a held note. *4 / 6 held*: KEYBOARD at 16 voices, typical playing,
-the other voices asleep. (Measured with another Fernwire open, using about
-12% of one core; 7a's build measured the same way gives 11.0 / 33.9 / 61.5%
-at ECO and 15.5 / 47.6 / 88.9% at HIGH for 1 / 8 / 16 voices.)
+the other voices asleep. Measured with no other Fernwire running, two
+runs; 7a's build measured the same way gives 11.1 / 33.3 / 60.1% at ECO and
+15.3 / 47.6 / 87.9% at HIGH for 1 / 8 / 16 voices.
 
 | | ECO | HIGH |
 |---|---|---|
-| poly pad, 1 voice | 12% | 16% |
-| poly pad, 8 voices, all sounding | 31-34% | 45% |
-| poly pad, 16 voices, all sounding | 55-56% | 82-83% |
-| poly pad, 16 voices, 4 held | 23-24% | 30-31% |
-| poly pad, 16 voices, 6 held | 33% | 46-47% |
-| poly pad, 16 voices, nothing held | 12-13% | 13% |
-| (4 / 6 held without skipping) | 51 / 52% | 74 / 76-77% |
+| poly pad, 1 voice | 11% | 15% |
+| poly pad, 8 voices, all sounding | 31% | 44% |
+| poly pad, 16 voices, all sounding | 55% | 80% |
+| poly pad, 16 voices, 4 held | 23% | 30% |
+| poly pad, 16 voices, 6 held | 33% | 46% |
+| poly pad, 16 voices, nothing held | 12% | 13% |
+| (4 / 6 held without skipping) | 50 / 51% | 73 / 75-76% |
 | LADDER alone, 16 voices, SSE2 / plain C | 18 / 33% | 26 / 60% |
-| VCO alone, 16 voices, SSE2 / plain C | 5.4 / 8.7% | 10 / 14% |
+| VCO alone, 16 voices, SSE2 / plain C | 5.4 / 8.4% | 10 / 14% |
 
 With skipping, the poly pad costs what the voices you play cost: 4 or 6
 notes held of 16 are about half of what they were, and an idle 16-voice
 patch costs what its effects do. Per sounding voice the cost is mostly its
 two VCOs, then LADDER, VCA and MIXER. **16 voices all sounding fit in real
-time at ECO and at HIGH** on this laptop (82% of one core at HIGH: little
+time at ECO and at HIGH** on this laptop (80% of one core at HIGH: little
 headroom left for the rest of a patch).
 
 ## Sequencers and the drum machine

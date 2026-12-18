@@ -88,6 +88,11 @@ void fw_osn_set_factor(FwOversampler* os, int factor); // resets the second stag
 void fw_osn_up(FwOversampler* os, float x, float* out);
 // `factor` oversampled samples in, one base-rate sample out.
 float fw_osn_down(FwOversampler* os, const float* in);
+// Round-trip delay (up, then down) at factor 2 or 4, in base-rate samples:
+// the group delay of the linear-phase filters, measured once from an
+// impulse (the centroid of the response). Call from a module's init (not
+// the audio thread) the first time.
+float fw_osn_latency(int factor);
 // The stages' kernels (FW_OSA_TAPS / FW_OS2_TAPS, unity DC gain), for tests.
 const float* fw_osa_kernel(void);
 const float* fw_os2_kernel(void);

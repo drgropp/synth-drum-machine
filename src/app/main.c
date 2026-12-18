@@ -284,6 +284,43 @@ static void load_patch(App* a, const char* path) {
 
 // A built-in patch (the LOAD dialog's last rows). SAVE then writes it to
 // its file in the patch folder.
+// Smoke run: the milestone 6b chain, a RUMBLE kick (COLOUR, WIDTH) through
+// every effect, the delay synced to the clock.
+static const char* const k_smoke_fx_patch =
+    "fernwire-patch 3\n"
+    "module 1 CLOCK 0 0 \"CLOCK\"\n"
+    "module 2 KICK 8 0 \"KICK\" seed=0xB00D\n"
+    "module 3 DRIVE 28 0 \"DRIVE\"\n"
+    "module 4 CHORUS 36 0 \"CHORUS\" seed=0xC405\n"
+    "module 5 DELAY 44 0 \"DELAY\" seed=0xDE1A\n"
+    "module 6 REVERB 56 0 \"REVERB\"\n"
+    "module 7 OUTPUT 68 0 \"OUTPUT\"\n"
+    "param 1 RUN 1\n"
+    "param 1 BPM 132\n"
+    "param 1 \"MIDI SYNC\" 0\n"
+    "param 2 MODEL 4\n"
+    "param 2 COLOUR 0.7\n"
+    "param 2 WIDTH 0.8\n"
+    "param 3 DRIVE 0.3\n"
+    "param 3 CURVE 3\n"
+    "param 5 SYNC 1\n"
+    "param 5 PING 1\n"
+    "param 5 MIX 0.25\n"
+    "param 6 MIX 0.2\n"
+    "cable 1 clock 2 trig\n"
+    "cable 1 accent 2 accent\n"
+    "cable 2 out 3 l\n"
+    "cable 2 r 3 r\n"
+    "cable 3 l 4 l\n"
+    "cable 3 r 4 r\n"
+    "cable 4 l 5 l\n"
+    "cable 4 r 5 r\n"
+    "cable 1 clock 5 clock\n"
+    "cable 5 l 6 l\n"
+    "cable 5 r 6 r\n"
+    "cable 6 l 7 l\n"
+    "cable 6 r 7 r\n";
+
 static void load_builtin(App* a, int i) {
     static const char* const files[] = {"default.fwp", "keys-and-drums.fwp", "sync-lead.fwp"};
     FwPatchLoadInfo info;
@@ -1154,6 +1191,21 @@ int main(void) {
                        a->status, fw_quality_name(fw_quality()), kb ? fw_midi_cv_sounding(kb) : -2,
                        rk_layout_ok(&g_engine.graph) ? "ok" : "OVERLAP", a->cpu_avg * 100.0f, fw_alloc_audio_violations());
                 send_ui(fw_midi_note_off(midi_ui_synth_channel(&a->midi), 57));
+            }
+            if (frame == 204) { // the 6b chain
+                FwPatchLoadInfo fx_info;
+                const int rc = fw_patch_load_text(&g_engine, k_smoke_fx_patch, &fx_info);
+                rack_ui_fit(&a->rack);
+                printf("smoke: 6b chain loaded (%s): %d modules, %d cables, %d skipped\n", rc == 0 ? "ok" : fx_info.problem,
+                       fx_info.modules, fx_info.cables, fx_info.skipped);
+            }
+            if (frame == 290) {
+                TakeScreenshot(TextFormat("%s-fx.png", shot_base));
+                FwNode* kn = fw_graph_find_type(&g_engine.graph, "KICK");
+                printf("smoke: 6b chain: KICK model %s, %u hits | layout %s | audio CPU %.0f%% | "
+                       "allocations on the audio thread: %ld\n",
+                       kn ? fw_kick_model((FwKick*)kn->m)->name : "-", kn ? fw_kick_hits((FwKick*)kn->m) : 0u,
+                       rk_layout_ok(&g_engine.graph) ? "ok" : "OVERLAP", a->cpu_avg * 100.0f, fw_alloc_audio_violations());
                 break;
             }
         }

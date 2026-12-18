@@ -12,6 +12,7 @@ const char* rk_category_name(FwCategory c) {
     case FW_CAT_SEQ: return "SEQUENCERS";
     case FW_CAT_DRUM: return "DRUMS";
     case FW_CAT_INSTRUMENT: return "INSTRUMENTS";
+    case FW_CAT_FX: return "EFFECTS";
     case FW_CAT_OUT: return "OUTPUT";
     }
     return "OTHER";

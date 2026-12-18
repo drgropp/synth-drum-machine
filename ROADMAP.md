@@ -116,9 +116,22 @@ Each milestone ends with all tests passing and a commit.
 - Built-in **sync lead** patch: VCO hard sync swept by an LFO -> LADDER ->
   VCA, played from MIDI.
 
-## 6b. Kick models + effects  (next)
-- Multi-model kick.
-- Delay / chorus / reverb.
+## 6b. Kick models + effects  ✅
+- **KICK models**: ANALOG BOOM, PUNCH CLICK, FM (P DEPTH also sets the FM
+  index) and RUMBLE (a dark internal tail) beside CLASSIC, behind the same
+  knobs; MODEL on the panel and in its header. COLOUR (analog-warm …
+  neutral … digital-hard) on every model, WIDTH (stereo on the tail, the
+  low end mono) with a right output. The models measured apart by ear (a
+  spectral fingerprint threshold).
+- **DELAY**: tape-style, free or clock-synced, saturated and filtered
+  feedback that stays bounded, wow / flutter, ping-pong.
+- **CHORUS**: bucket-brigade-style stereo, SOFT / DEEP.
+- **REVERB**: algorithmic plate / hall: SIZE, DECAY, DAMPING, PRE-DELAY,
+  MIX.
+- **DRIVE**: saturation / distortion (SOFT, HARD, FOLD, TUBE) with tone;
+  its curves shared for milestone 8.
+- **ANALOG**: a VCO `gate` input, so every new strike (the same key too)
+  gets its own small offset; patched in the built-in patches.
 
 ## 7. Polyphony + instrument-lab link
 - Polyphonic voices.

@@ -145,6 +145,7 @@ cable 8 16th 1 clock
 cable 8 reset 1 reset
 cable 1 pitch 2 in
 cable 2 out 3 pitch
+cable 1 gate 3 gate
 cable 3 saw 4 in
 cable 5 env 4 cv
 cable 2 out 4 pitch

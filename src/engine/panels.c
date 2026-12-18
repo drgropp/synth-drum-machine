@@ -11,6 +11,10 @@
 #include "dsp/drum_seq.h"
 #include "dsp/hat.h"
 #include "dsp/kick.h"
+#include "dsp/drive.h"
+#include "dsp/reverb.h"
+#include "dsp/chorus.h"
+#include "dsp/delay.h"
 #include "dsp/ladder.h"
 #include "dsp/mixer.h"
 #include "dsp/vca.h"
@@ -73,7 +77,7 @@ static float l_lfo(const FwModule* m) { return fminf(fabsf(fw_lfo_level((const F
 static float l_snare_hits(const FwModule* m) { return (float)fw_snare_hits((const FwSnare*)m); }
 static float l_hat_hits(const FwModule* m) { return (float)fw_hat_hits((const FwHat*)m); }
 
-static const char* kick_tag(const FwModule* m) { return ((const FwKick*)m)->model->name; }
+static const char* kick_tag(const FwModule* m) { return fw_kick_model((const FwKick*)m)->name; }
 
 // ---------------------------------------------------------------- MIDI
 
@@ -114,7 +118,8 @@ static const FwPanelWidget fw_panel_vco_w[] = {
     SKNOB(129, 124, FW_VCO_P_DRIFT),
     IN(21, 186, FW_VCO_IN_PITCH),  IN(57, 186, FW_VCO_IN_FM),    IN(93, 186, FW_VCO_IN_PWM),
     IN(129, 186, FW_VCO_IN_LIN),
-    IN(21, 244, FW_VCO_IN_SYNC),   IN(57, 244, FW_VCO_IN_SOFT),  SKNOB(122, 244, FW_VCO_P_ANALOG),
+    IN(21, 244, FW_VCO_IN_SYNC),   IN(57, 244, FW_VCO_IN_SOFT),  IN(93, 244, FW_VCO_IN_GATE),
+    SKNOB(129, 244, FW_VCO_P_ANALOG),
     OUT(21, 340, 0),   OUT(57, 340, 1),   OUT(93, 340, 2),  OUT(129, 340, 3), // saw, pulse, tri, sine
 };
 LAYOUT(fw_panel_vco, 10, NULL);
@@ -236,14 +241,15 @@ LAYOUT(fw_panel_drum_seq, 28, NULL);
 // ---------------------------------------------------------------- drums
 
 static const FwPanelWidget fw_panel_kick_w[] = {
-    KNOB(45, 66, 0),   KNOB(115, 66, 1),  KNOB(185, 66, 2),  KNOB(255, 66, 3),  // PITCH, P DEPTH, P CURVE, P DECAY
-    KNOB(45, 126, 4),  KNOB(115, 126, 5), KNOB(185, 126, 6), KNOB(255, 126, 7), // ATTACK, HOLD, LENGTH, PHASE
-    KNOB(45, 186, 8),  KNOB(115, 186, 9), KNOB(185, 186, 10), KNOB(255, 186, 11), // TRS LVL, TRS DEC, TRS TONE, DRIVE
-    KNOB(45, 246, 12), KNOB(115, 246, 13),                                       // ACCENT, LEVEL
-    {.kind = FW_W_PAD, .x = 152, .y = 224, .w = 136, .h = 48, .index = -1, .text = "HIT"},
-    IN(45, 332, 0),    IN(105, 332, 1),   IN(165, 332, 2), // trig, accent, pitch
-    LIGHT(210, 332, "HIT", l_kick_hits, FW_LIGHT_COUNT, 0xF0BA46),
-    OUT(258, 340, 0),
+    KNOB(45, 62, 0),   KNOB(115, 62, 1),  KNOB(185, 62, 2),  KNOB(255, 62, 3),  // PITCH, P DEPTH, P CURVE, P DECAY
+    KNOB(45, 118, 4),  KNOB(115, 118, 5), KNOB(185, 118, 6), KNOB(255, 118, 7), // ATTACK, HOLD, LENGTH, PHASE
+    KNOB(45, 174, 8),  KNOB(115, 174, 9), KNOB(185, 174, 10), KNOB(255, 174, 11), // TRS LVL, TRS DEC, TRS TONE, DRIVE
+    KNOB(45, 230, 12), KNOB(115, 230, 13), KNOB(185, 230, FW_KICK_P_COLOUR), KNOB(255, 230, FW_KICK_P_WIDTH),
+    CHOICE(45, 298, FW_KICK_P_MODEL),
+    {.kind = FW_W_PAD, .x = 92, .y = 288, .w = 112, .h = 28, .index = -1, .text = "HIT"},
+    LIGHT(232, 302, "HIT", l_kick_hits, FW_LIGHT_COUNT, 0xF0BA46),
+    IN(40, 352, 0),    IN(90, 352, 1),   IN(140, 352, 2), // trig, accent, pitch
+    OUT(210, 352, FW_KICK_OUT), OUT(262, 352, FW_KICK_OUT_R),
 };
 LAYOUT(fw_panel_kick, 20, kick_tag);
 
@@ -306,6 +312,43 @@ static const FwPanelWidget fw_panel_epiano_w[] = {
     CHOICE(235, 296, FW_EP_P_MOD_DEST),
 };
 LAYOUT(fw_panel_epiano, 18, ep_tag);
+
+// ---------------------------------------------------------------- effects
+
+static const FwPanelWidget fw_panel_delay_w[] = {
+    KNOB(40, 66, FW_DLY_P_TIME),      KNOB(90, 66, FW_DLY_P_FEEDBACK),  KNOB(140, 66, FW_DLY_P_MIX),
+    SKNOB(30, 132, FW_DLY_P_TONE),    SKNOB(75, 132, FW_DLY_P_WOW),     CHOICE(130, 132, FW_DLY_P_DIV),
+    SWITCH(55, 196, FW_DLY_P_SYNC),   SWITCH(125, 196, FW_DLY_P_PING),
+    IN(30, 268, FW_DLY_IN_L),         IN(70, 268, FW_DLY_IN_R),         IN(110, 268, FW_DLY_IN_CLOCK),
+    IN(150, 268, FW_DLY_IN_TIME),
+    OUT(60, 345, FW_DLY_OUT_L),       OUT(120, 345, FW_DLY_OUT_R),
+};
+LAYOUT(fw_panel_delay, 12, NULL);
+
+static const FwPanelWidget fw_panel_chorus_w[] = {
+    KNOB(34, 70, FW_CHO_P_RATE),  KNOB(86, 70, FW_CHO_P_DEPTH),
+    KNOB(34, 150, FW_CHO_P_MIX),  SWITCH(86, 154, FW_CHO_P_MODE),
+    IN(34, 262, FW_CHO_IN_L),     IN(86, 262, FW_CHO_IN_R),
+    OUT(34, 345, FW_CHO_OUT_L),   OUT(86, 345, FW_CHO_OUT_R),
+};
+LAYOUT(fw_panel_chorus, 8, NULL);
+
+static const FwPanelWidget fw_panel_reverb_w[] = {
+    KNOB(40, 66, FW_RVB_P_DECAY),      KNOB(90, 66, FW_RVB_P_SIZE),        KNOB(140, 66, FW_RVB_P_MIX),
+    SKNOB(40, 136, FW_RVB_P_DAMPING),  SKNOB(90, 136, FW_RVB_P_PREDELAY),  SWITCH(140, 140, FW_RVB_P_MODE),
+    IN(60, 262, FW_RVB_IN_L),          IN(120, 262, FW_RVB_IN_R),
+    OUT(60, 345, FW_RVB_OUT_L),        OUT(120, 345, FW_RVB_OUT_R),
+};
+LAYOUT(fw_panel_reverb, 12, NULL);
+
+static const FwPanelWidget fw_panel_drive_w[] = {
+    KNOB(34, 70, FW_DRV_P_DRIVE),   KNOB(86, 70, FW_DRV_P_TONE),
+    CHOICE(34, 140, FW_DRV_P_CURVE), SKNOB(86, 140, FW_DRV_P_MIX),
+    SKNOB(60, 200, FW_DRV_P_LEVEL),
+    IN(34, 262, FW_DRV_IN_L),       IN(86, 262, FW_DRV_IN_R),
+    OUT(34, 345, FW_DRV_OUT_L),     OUT(86, 345, FW_DRV_OUT_R),
+};
+LAYOUT(fw_panel_drive, 8, NULL);
 
 // ---------------------------------------------------------------- output
 

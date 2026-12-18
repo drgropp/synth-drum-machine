@@ -16,6 +16,7 @@ typedef struct {
     FwOversampler os;
     float fade; // 0 = dry, 1 = saturated
     int on;
+    int force_1x; // tests: the curve at the base rate (aliasing comparison)
 } FwSat;
 
 void fw_sat_init(FwSat* s);

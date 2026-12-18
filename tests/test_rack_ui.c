@@ -111,7 +111,7 @@ void test_panel_layouts(void) {
     const FwPanelLayout* gen = rk_panel(&bare);
     CHECK(gen && gen == rk_panel(&bare)); // generated once
     CHECK(check_layout(&bare, gen, 1) == 0);
-    FwModuleType bare_kick = *fw_registry_find("KICK"); // 14 params: the big case
+    FwModuleType bare_kick = *fw_registry_find("KICK"); // 17 params: the big case
     bare_kick.panel = NULL;
     CHECK(check_layout(&bare_kick, rk_panel(&bare_kick), 1) == 0);
 }
@@ -467,7 +467,7 @@ void test_rack_undo_sequences(void) {
     // 9. undo everything else: back to the starting patch.
     for (int i = n - 2; i >= 1; --i) CHECK(rk_edit_undo(&e, NULL) == 0);
     CHECK(rk_edit_undo(&e, NULL) == -1);
-    CHECK(count_live(g) == 13 && g->n_cables == 23 && rk_layout_ok(g));
+    CHECK(count_live(g) == 13 && g->n_cables == 24 && rk_layout_ok(g));
     tu_set(fw_graph_node(g, vcf_now)->m, "RES", 0.35f); // (undo RES back to 0.9: set by hand, not a step)
     CHECK(rk_patch_hash(g, learn) == h[0]); // modules, slots, knobs, cables and the mapping as at the start
     tu_set(fw_graph_node(g, vcf_now)->m, "RES", 0.9f);
@@ -548,7 +548,7 @@ void test_rack_undo_while_playing(void) {
         fw_engine_render(&g_ra, buf, 128);
     }
     CHECK(rk_patch_hash(g, &g_ra.router.learn) != 0);
-    CHECK(count_live(g) == 13 && g->n_cables == 23 && rk_layout_ok(g));
+    CHECK(count_live(g) == 13 && g->n_cables == 24 && rk_layout_ok(g));
     // Same structure as the start: the hash differs only by remapped ids, so
     // compare cable endpoints by label.
     int same = 1;
@@ -817,9 +817,10 @@ void test_rack_jack_tooltip(void) {
     CHECK(midi && vco && clock);
 
     // An output: every cable, module + jack, in patch order.
-    CHECK(rk_jack_tip(g, midi->id, 1, port_of(midi, 1, "gate"), &tip) == 2);
-    CHECK(strcmp(tip.title, "MIDI-CV gate (output)") == 0 && tip.n == 2 && tip.more == 0);
-    CHECK(strcmp(tip.line[0], "-> FILTER ENV gate") == 0 && strcmp(tip.line[1], "-> AMP ENV gate") == 0);
+    CHECK(rk_jack_tip(g, midi->id, 1, port_of(midi, 1, "gate"), &tip) == 3);
+    CHECK(strcmp(tip.title, "MIDI-CV gate (output)") == 0 && tip.n == 3 && tip.more == 0);
+    CHECK(strcmp(tip.line[0], "-> VCO gate") == 0 && strcmp(tip.line[1], "-> FILTER ENV gate") == 0 &&
+          strcmp(tip.line[2], "-> AMP ENV gate") == 0);
     CHECK(rk_jack_tip(g, midi->id, 1, port_of(midi, 1, "pitch"), &tip) == 2);
     CHECK(strcmp(tip.line[0], "-> VCO pitch") == 0 && strcmp(tip.line[1], "-> VCF pitch") == 0);
     // An input: where its one cable comes from.

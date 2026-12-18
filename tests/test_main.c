@@ -64,6 +64,23 @@ int g_failures = 0;
     X(test_kick_level_in_patch)           \
     X(test_kick_cpu)                      \
     X(test_kick_model_interface)          \
+    X(test_kick_models_pitch_envelope)    \
+    X(test_kick_models_levels_and_dc)     \
+    X(test_kick_models_click_free_retrigger) \
+    X(test_kick_models_differ_by_ear)     \
+    X(test_kick_colour)                   \
+    X(test_kick_width)                    \
+    X(test_vco_gate_new_strike)           \
+    X(test_delay_time)                    \
+    X(test_delay_sync)                    \
+    X(test_delay_feedback_bounded)        \
+    X(test_delay_ping_pong)               \
+    X(test_reverb_decay)                  \
+    X(test_reverb_stereo_no_dc)           \
+    X(test_drive_curves_and_dc)           \
+    X(test_fx_aliasing)                   \
+    X(test_chorus_no_dc_and_modes)        \
+    X(test_cpu_6b)                        \
     X(test_clock)                     \
     X(test_mixbus)                        \
     X(test_midi_parser)                   \

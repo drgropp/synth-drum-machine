@@ -126,11 +126,11 @@ static const FwPanelLayout* generate(const FwModuleType* t) {
     if (g_n_gen == GEN_MAX_TYPES) return &g_gen[0]; // (never: far more than there are types)
     const int k = g_n_gen++;
     const FwModuleClass* c = t->cls;
-    const int hp = c->n_params > 9 ? 16 : c->n_params > 4 || c->n_in > 3 || c->n_out > 3 ? 12 : 8;
+    const int hp = c->n_params > 16 ? 20 : c->n_params > 9 ? 16 : c->n_params > 4 || c->n_in > 3 || c->n_out > 3 ? 12 : 8;
     const float width = hp * FW_HP_PX;
     FwPanelWidget* w = g_gen_w[k];
     int n = 0;
-    const int kcols = hp / 4; // 2, 3 or 4 columns
+    const int kcols = hp / 4; // 2, 3, 4 or 5 columns
     for (int i = 0; i < c->n_params; ++i) {
         const int col = i % kcols, row = i / kcols;
         const int sw = fw_param_is_switch(&c->params[i]);

@@ -23,6 +23,10 @@
 #include "dsp/vco.h"
 #include "engine/alloc.h"
 #include "dsp/ladder.h"
+#include "dsp/chorus.h"
+#include "dsp/delay.h"
+#include "dsp/drive.h"
+#include "dsp/reverb.h"
 #include "midi/midi_cv.h"
 #include "midi/midi_trig.h"
 #include "midi/pads.h"
@@ -49,6 +53,10 @@ static void i_vca(FwModule* m, const char* l, float sr, uint32_t s) {
 static void i_kick(FwModule* m, const char* l, float sr, uint32_t s) {
     fw_kick_init((FwKick*)m, l, sr, &fw_kick_model_classic, s);
 }
+static void i_delay(FwModule* m, const char* l, float sr, uint32_t s) { fw_delay_init((FwDelay*)m, l, sr, s); }
+static void i_chorus(FwModule* m, const char* l, float sr, uint32_t s) { fw_chorus_init((FwChorus*)m, l, sr, s); }
+static void i_reverb(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_reverb_init((FwReverb*)m, l, sr); }
+static void i_drive(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_drive_init((FwDrive*)m, l, sr); }
 static void i_lfo(FwModule* m, const char* l, float sr, uint32_t s) { fw_lfo_init((FwLfo*)m, l, sr, s); }
 static void i_cdiv(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_clock_div_init((FwClockDiv*)m, l, sr); }
 static void i_sh(FwModule* m, const char* l, float sr, uint32_t s) { fw_sample_hold_init((FwSampleHold*)m, l, sr, s); }
@@ -91,7 +99,8 @@ static const FwModuleType k_types[] = {
     {"LADDER", &fw_ladder_class, sizeof(FwLadder), i_ladder, 0x1ADDu, FW_CAT_SHAPE, 0x81B29A, "LADDER",
      "4-pole transistor-ladder-style lowpass: drive, self-oscillation you can play, bass compensation", &fw_panel_ladder},
     {"VCA", &fw_vca_class, sizeof(FwVca), i_vca, 0x7CAu, FW_CAT_SHAPE, 0x81B29A, "VCA", "Amplifier with velocity", &fw_panel_vca},
-    {"KICK", &fw_kick_class, sizeof(FwKick), i_kick, 0xB00Du, FW_CAT_DRUM, 0xD65A8C, "KICK", "Kick drum", &fw_panel_kick},
+    {"KICK", &fw_kick_class, sizeof(FwKick), i_kick, 0xB00Du, FW_CAT_DRUM, 0xD65A8C, "KICK",
+     "Kick drum, five models: CLASSIC, ANALOG BOOM, PUNCH CLICK, FM, RUMBLE; colour, stereo width", &fw_panel_kick},
     {"SNARE", &fw_snare_class, sizeof(FwSnare), i_snare, 0x5A7Eu, FW_CAT_DRUM, 0xD65A8C, "SNARE", "Snare drum", &fw_panel_snare},
     {"HAT", &fw_hat_class, sizeof(FwHat), i_hat, 0x4A7u, FW_CAT_DRUM, 0xD65A8C, "HAT", "Closed and open hi-hat with choke",
      &fw_panel_hat},
@@ -100,6 +109,14 @@ static const FwModuleType k_types[] = {
     {"EPIANO", &fw_epiano_class, sizeof(FwEpiano), i_epiano, 0, FW_CAT_INSTRUMENT, 0xC9A26B, "EPIANO",
      "Electric piano, physically modeled: REED (struck reed, electrostatic) or TINE (tine + tone bar), 12 voices",
      &fw_panel_epiano},
+    {"DELAY", &fw_delay_class, sizeof(FwDelay), i_delay, 0xDE1Au, FW_CAT_FX, 0x7FA7C9, "DELAY",
+     "Tape-style stereo delay: clock sync, saturated feedback, tone, wow and flutter, ping-pong", &fw_panel_delay},
+    {"CHORUS", &fw_chorus_class, sizeof(FwChorus), i_chorus, 0xC405u, FW_CAT_FX, 0x7FA7C9, "CHORUS",
+     "Bucket-brigade-style stereo chorus, two modes", &fw_panel_chorus},
+    {"REVERB", &fw_reverb_class, sizeof(FwReverb), i_reverb, 0, FW_CAT_FX, 0x7FA7C9, "REVERB",
+     "Algorithmic stereo reverb: plate or hall, size, decay, damping, pre-delay", &fw_panel_reverb},
+    {"DRIVE", &fw_drive_class, sizeof(FwDrive), i_drive, 0, FW_CAT_FX, 0x7FA7C9, "DRIVE",
+     "Stereo saturation / distortion: soft, hard, fold, tube; tone", &fw_panel_drive},
     {"MIX", &fw_mixbus_class, sizeof(FwMixBus), i_mix, 0, FW_CAT_OUT, 0xB8B8C8, "MIX", "Synth + kick mix bus", &fw_panel_mix},
     {"OUTPUT", &fw_output_class, sizeof(FwOutput), i_output, 0, FW_CAT_OUT, 0xB8B8C8, "OUTPUT",
      "To the speakers and the recorder", &fw_panel_output},

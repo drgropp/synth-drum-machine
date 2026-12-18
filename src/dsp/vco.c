@@ -17,6 +17,7 @@ static const FwPortDesc k_in[FW_VCO_NUM_IN] = {
     {"sync", FW_PORT_AUDIO, 0.0f, 0},
     {"soft", FW_PORT_AUDIO, 0.0f, 0},
     {"lin", FW_PORT_CV, 0.0f, 0},
+    {"gate", FW_PORT_GATE, 0.0f, 0},
 };
 static const FwPortDesc k_out[FW_VCO_NUM_OUT] = {
     {"saw", FW_PORT_AUDIO, 0.0f, 0},
@@ -55,6 +56,7 @@ static void vco_reset(FwModule* m) {
     v->sync_prev = v->soft_prev = 0.0f;
     v->pw_prev = -1.0f;
     v->an_drift_from = 0.0f;
+    v->an_gate_high = 0;
 }
 
 // ---------------------------------------------------------------- events
@@ -138,9 +140,12 @@ static inline float edge(float prev, float cur) {
 
 // ANALOG on one sample's pitch: the 1 V/oct scale error, the part's tuning,
 // the wander (cents) and this note's scatter; and the PW offset.
-static inline void analog_pitch(FwVco* v, float an, float wander_ct, float note_ct, float pitch_in, float* volts,
-                                float* pw_an) {
+static inline void analog_pitch(FwVco* v, float an, float wander_ct, float note_ct, float pitch_in, float gate_in,
+                                float* volts, float* pw_an) {
     fw_analog_watch_pitch(&v->analog, pitch_in);
+    const int high = fw_gate_read(v->an_gate_high, gate_in);
+    if (high && !v->an_gate_high) v->analog.note = fw_rng_bipolar(&v->analog.note_rng); // a new strike
+    v->an_gate_high = high;
     *volts = *volts * (1.0f + an * AN_SCALE * v->analog.tol[1]) +
              (an * AN_TUNE_CT * v->analog.tol[0] + wander_ct + note_ct * v->analog.note) * (1.0f / 1200.0f);
     *pw_an = an * AN_PW * v->analog.tol[2];
@@ -151,6 +156,7 @@ static void vco_process_events(FwVco* v, int n, float drift_start, float drift_e
     FwModule* m = &v->m;
     const float sr = m->sample_rate;
     const float* in_pitch = m->in[FW_VCO_IN_PITCH];
+    const float* in_gate = m->in[FW_VCO_IN_GATE];
     const float* in_fm = m->in[FW_VCO_IN_FM];
     const float* in_pwm = m->in[FW_VCO_IN_PWM];
     const float* in_sync = m->in[FW_VCO_IN_SYNC];
@@ -174,7 +180,7 @@ static void vco_process_events(FwVco* v, int n, float drift_start, float drift_e
         float volts = in_pitch[s] + coarse * (1.0f / 12.0f) + (fine + drift * drift_ct) * (1.0f / 1200.0f) +
                       in_fm[s] * fm_amt;
         float pw_an = 0.0f;
-        if (an > 0.0f) analog_pitch(v, an, an_d0 + (an_d1 - an_d0) * w, an_note, in_pitch[s], &volts, &pw_an);
+        if (an > 0.0f) analog_pitch(v, an, an_d0 + (an_d1 - an_d0) * w, an_note, in_pitch[s], in_gate[s], &volts, &pw_an);
         float dt = fw_volts_to_hz(volts) / sr;
         dt *= 1.0f + lin_amt * in_lin[s] * (2.0f / FW_AUDIO_V);
         dt = fw_clampf(dt, -MAX_DT, MAX_DT);
@@ -253,6 +259,7 @@ static void vco_process(FwModule* m, int n) {
     FwVco* v = (FwVco*)m;
     const float sr = m->sample_rate;
     const float* in_pitch = m->in[FW_VCO_IN_PITCH];
+    const float* in_gate = m->in[FW_VCO_IN_GATE];
     const float* in_fm = m->in[FW_VCO_IN_FM];
     const float* in_pwm = m->in[FW_VCO_IN_PWM];
     float* o_saw = m->out[FW_VCO_OUT_SAW];
@@ -306,7 +313,7 @@ static void vco_process(FwModule* m, int n) {
         float volts = in_pitch[s] + coarse * (1.0f / 12.0f) + (fine + drift * drift_ct) * (1.0f / 1200.0f) +
                       in_fm[s] * fm_amt;
         float pw_an = 0.0f;
-        if (an > 0.0f) analog_pitch(v, an, an_d0 + (an_d1 - an_d0) * w, an_note, in_pitch[s], &volts, &pw_an);
+        if (an > 0.0f) analog_pitch(v, an, an_d0 + (an_d1 - an_d0) * w, an_note, in_pitch[s], in_gate[s], &volts, &pw_an);
         float dt = fw_volts_to_hz(volts) / sr;
         dt = fw_clampf(dt, 0.0f, MAX_DT);
 

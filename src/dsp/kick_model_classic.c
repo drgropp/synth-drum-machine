@@ -130,5 +130,5 @@ static int classic_render(void* voice, const FwKickParams* p, float* out, int n)
 }
 
 const FwKickModel fw_kick_model_classic = {
-    "CLASSIC", sizeof(ClassicVoice), classic_init, classic_trigger, classic_render,
+    "CLASSIC", sizeof(ClassicVoice), classic_init, classic_trigger, classic_render, 0.0f,
 };

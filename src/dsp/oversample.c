@@ -227,3 +227,26 @@ float fw_osn_down(FwOversampler* os, const float* in) {
     }
     return down_a(os, y);
 }
+
+static float measure_latency(int factor) {
+    FwOversampler os;
+    fw_osn_init(&os, factor);
+    double num = 0.0, den = 0.0;
+    for (int i = 0; i < 256; ++i) {
+        float up[FW_OS_MAX_FACTOR];
+        fw_osn_up(&os, i == 0 ? 1.0f : 0.0f, up);
+        const double y = fw_osn_down(&os, up);
+        num += i * y, den += y;
+    }
+    return (float)(num / den);
+}
+
+float fw_osn_latency(int factor) {
+    static float lat2 = -1.0f, lat4 = -1.0f;
+    if (factor == 4) {
+        if (lat4 < 0.0f) lat4 = measure_latency(4);
+        return lat4;
+    }
+    if (lat2 < 0.0f) lat2 = measure_latency(2);
+    return lat2;
+}

@@ -8,8 +8,9 @@
 // A model only knows how to make ONE hit: it is a table of functions that
 // operate on an opaque voice state stored inside the module (no allocation).
 //
-// Milestone 6 adds more models behind the same knobs; each reads the same
-// FwKickParams and interprets them in its own way.
+// Milestone 6b added four more models behind the same knobs (the MODEL
+// knob picks one; a hit keeps the model it started with); each reads the
+// same FwKickParams and interprets them in its own way.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -44,10 +45,19 @@ typedef struct FwKickModel {
     // Render n samples of the hit (volts, ~+/-5 V) into out, overwriting.
     // Returns 0 once the hit has died away (the slot is then free).
     int (*voice_render)(void* voice, const FwKickParams* p, float* out, int n);
+    // > 0: the hits also feed the KICK's dark internal tail (RUMBLE).
+    float tail;
 } FwKickModel;
 
-// The models.
+// The models, in the MODEL knob's order (kick_models.c describes them).
+#define FW_KICK_NUM_MODELS 5
 extern const FwKickModel fw_kick_model_classic;
+extern const FwKickModel fw_kick_model_boom;   // ANALOG BOOM
+extern const FwKickModel fw_kick_model_punch;  // PUNCH CLICK
+extern const FwKickModel fw_kick_model_fm;     // FM
+extern const FwKickModel fw_kick_model_rumble; // RUMBLE
+const FwKickModel* fw_kick_model_at(int i);    // clamped to the range
+int fw_kick_model_index(const FwKickModel* m);
 
 // Pitch-envelope shape used by the classic model: 1 at x = 0 falling to
 // exactly 0 at x = 1 (x = time / p_decay). curve 0 is nearly linear (a

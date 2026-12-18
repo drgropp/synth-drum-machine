@@ -218,7 +218,12 @@ drift, 0.15–0.75 Hz, plus a 5 Hz flutter): VCO pitch ±20 cents, filter
 cutoff ±150 cents. Per-note variation: every new note gets a fresh random
 offset, VCO pitch ±10 cents, filter brightness ±4 semitones; a new note is
 a jump of the module's pitch input, or (filters) a new envelope attack at
-its cv input, so a VCO repeating the same note keeps its offset. Wander and
+its cv input. The VCO also has a `gate` input (6b): patch a gate into it
+and every rising edge is a new strike with its own offset, so repeating
+the same key varies too, like a real analog voice (2.8 cents of spread
+from strike to strike at 50%); unpatched (older patches) it changes
+nothing, and at ANALOG 0 the gate changes nothing at all. The built-in
+patches patch it (STEP SEQ or MIDI-CV gate → VCO gate). Wander and
 per-note depths follow the knob as ANALOG^1.3, so 15% stays subtle. The VCA
 (from 10 V) and the MIXER (from 12 V) saturate softly, oversampled, with
 the headroom falling to 40% at full. Patches saved before 6a load with
@@ -258,8 +263,30 @@ keytracking) → VCA (amp envelope, velocity) → OUTPUT.
 
 ## The kick
 
+Five models behind the same knobs (MODEL, also shown in the panel's
+header): each one reads PITCH, the sweep, the envelope and the transient
+its own way.
+
+| Model | Sound |
+|---|---|
+| CLASSIC | the original: phase-reset sine body, curved sweep, click + noise transient |
+| ANALOG BOOM | a long, round sine body through a soft saturator, a slow and deep sweep (2.6x the time, 1.25x the depth, a softer curve), longer hold and decay (1.9x), a gentle transient: the big analog-machine boom left to ring |
+| PUNCH CLICK | a short body (0.42x) pushed into a smooth clipper (a near-square knock), a fast, sharp sweep and a loud clipped click: cuts through a mix |
+| FM | the body phase-modulated by a second sine at an inharmonic ratio (√2): metallic, hard-techno tones. P DEPTH also sets the FM index (0.5 + 1.1 x P DEPTH), which falls with its own envelope: a bright, clangy attack, a ringing body |
+| RUMBLE | a plain body that also feeds the kick's dark internal tail: a small feedback delay network behind a 220 Hz low-pass, damped at 350 Hz, ringing for 0.8 s + 1.5 x LENGTH and ducked at every new hit: the rolling rumble of hypnotic techno |
+
+Measured with the same knobs on every model (`tests/test_kick_models.c`):
+their punch (RMS of the first 100 ms) is within 1.7 dB of each other; each
+pair's fingerprints (third-octave spectra in four time slices: the click,
+the punch, the body, the tail, loudness matched) differ by at least 6 dB on
+average (closest: ANALOG BOOM vs RUMBLE, 7.0 dB; CLASSIC against itself two
+semitones higher, a change anyone hears, is 5.8 dB).
+
 | Knob | What it does |
 |---|---|
+| MODEL | CLASSIC, ANALOG BOOM, PUNCH CLICK, FM, RUMBLE; a new model plays from the next hit, a ringing hit finishes with its own |
+| COLOUR | analog-warm (0: a tube-like asymmetric curve and a 2-pole high cut down to 2.25 kHz) … neutral (50%, the default: exactly bypassed) … digital-hard (100%: the top lifted into a hard clipper, 3x harder, and a brighter top after it); inside the oversampled drive, on every model. Above 2 kHz: warm 7–17 dB darker, hard 5–13 dB brighter |
+| WIDTH | stereo on the tail: the part above 150 Hz (24 dB/oct), delayed 9 ms, added to L and taken from R, faded in over the first 50 ms of each hit. The attack and the low end stay mono (side below 100 Hz: 30–48 dB under the mid); 0 (the default) = `r` is `out` exactly |
 | PITCH | where the pitch sweep ends (the note of the kick), 25–200 Hz; the `pitch` input adds 1 V/oct |
 | P DEPTH | how far above PITCH the sweep starts, in octaves |
 | P CURVE | sweep shape: 0% smooth glide … 100% fast, snappy drop |
@@ -271,10 +298,83 @@ keytracking) → VCA (amp envelope, velocity) → OUTPUT.
 | ACCENT | how much the accent CV (or pad velocity) changes the level |
 | LEVEL | output level |
 
-A hit that arrives while the previous one rings fades the old one out over
-4 ms (raised cosine): no clicks, no cut-off tails. The sound engine is a
-*model* (`dsp/kick_model.h`), a table of functions behind the same knobs;
-milestone 6 adds more models.
+Outputs `out` (mono, or left) and `r` (right: the same as `out` while
+WIDTH is 0). A hit that arrives while the previous one rings fades the old
+one out over 4 ms (raised cosine): no clicks, no cut-off tails, on every
+model. The sound engine is a *model* (`dsp/kick_model.h`), a table of
+functions behind the same knobs. Patches from before 6b load with CLASSIC,
+COLOUR 50% and WIDTH 0: the same kick, sample for sample.
+
+## Effects (milestone 6b)
+
+Four stereo modules in the EFFECTS category. Each has `l` and `r` inputs
+(`r` unpatched copies `l`) and outputs. Wherever they are nonlinear they
+run oversampled (ECO 2x, HIGH 4x).
+
+**DELAY** (12 HP): tape-style. TIME (20 ms – 2.5 s) or, with SYNC on, DIV x
+the beat of a clock at the `clock` input (1/16, 1/8T, 1/8, 1/8D, 1/4,
+1/4D, 1/2, 1 bar; the beat measured between pulses, so any CLOCK output at
+one pulse per beat works); the `time` CV scales it (+1 V = twice as long).
+A new time glides like a tape machine (the pitch bends). In the loop:
+TONE (a low-pass from dark to open, 700 Hz – 19 kHz), a 40 Hz high-pass,
+and a soft tape saturator, so FEEDBACK past 100% (it goes to 110%) builds
+into saturated self-oscillation that stays bounded by the tape's ceiling
+(7 V; peaks reach 8.5 V with the filters' ring) instead of running away.
+WOW: a slow wobble with a random wander, plus 6.3 Hz flutter (±2.5 /
+±0.25 ms at full). PING: the mono sum goes left, and each side feeds the
+other: echoes alternate left, right, left. The saturator's oversampling
+delay is taken off the read time, so the echoes land exactly on time
+(within 0.13 samples at ECO and HIGH; synced, within 0.002% of the
+clock).
+
+**CHORUS** (8 HP): in the manner of bucket-brigade (BBD) units: the mono
+sum through an anti-aliasing low-pass (9 kHz, 2-pole), a short delay
+swept by a triangle LFO, a reconstruction low-pass, the chip's soft
+saturation and a faint hiss (about −70 dB). MODE SOFT: one delay per side,
+the right swept in opposite phase (7 ms ± up to 3.5 ms): gentle and wide.
+DEEP: three delays 120° apart (12 ms ± up to 6 ms, 1.6x the rate), mixed
+into both sides: thicker and more seasick. RATE, DEPTH, MIX (at 100%, dry
+and wet at equal level; at 0, exactly dry).
+
+**REVERB** (12 HP): algorithmic, MODE PLATE (lines of 21–44 ms, denser
+diffusion, bright) or HALL (40–94 ms, a softer onset). The mono sum →
+PRE-DELAY (0–250 ms) → four allpass diffusers → an 8-line feedback delay
+network mixed by a Householder matrix, each line damped (DAMPING: a
+low-pass from 20 kHz down to about 1 kHz) and set to fall 60 dB in DECAY
+seconds (0.2–20 s); two lines slowly modulated so long tails don't ring
+metallic. SIZE scales the lines 0.5–1.5x. Left and right take the lines
+with orthogonal signs: decorrelated (correlation −0.1 to −0.2). Measured
+RT60 at DAMPING 0: 4–17% short of DECAY (plate and hall, 0.8 – 6 s). No DC
+reaches the wet output (a 20 Hz high-pass at its input).
+
+**DRIVE** (8 HP): saturation / distortion. DRIVE (0–36 dB into the curve),
+CURVE (SOFT: smooth, odd; HARD: a flat ceiling with a short rounded knee;
+FOLD: a sine wavefolder; TUBE: asymmetric, even harmonics, its DC
+removed), TONE (a tilt around 800 Hz after the curve, flat at 50%), MIX
+(the dry signal delayed to match the oversampler, so blends don't comb),
+LEVEL. A full-scale input stays near its level as DRIVE goes up; at DRIVE
+0 a small signal passes at unity. The curves live in `dsp/shaper.h` as
+plain inline functions (slope 1 at 0, bounded), ready to be reused by the
+multiband distortion module of milestone 8.
+
+Measured (`tests/test_fx.c`), a 2.9 kHz sine driven hard, strongest alias
+re the fundamental: DRIVE HARD −20.3 dB at 1x → −45.6 dB at ECO and HIGH
+(what is left is harmonics just above 24 kHz in the oversampler's
+transition band); CHORUS (10 V into the BBD) −53.3 dB → −73.2 / −75.7 dB.
+
+CPU per module, % of one core (this laptop, best of 3, inside the full
+test run):
+
+| module | ECO | HIGH |
+|---|---|---|
+| DELAY (wow on) | 3.2 | 4.0 |
+| CHORUS | 2.2 | 3.1 |
+| REVERB | 2.7 | 2.7 |
+| DRIVE | 2.2 | 3.3 |
+| KICK, any model (a hit every 0.5 s) | 2.0–2.2 | 2.0–2.3 |
+| KICK + COLOUR 100% / WIDTH 100% | 2.0 | 2.0–2.1 |
+
+(KICK keeps its own fixed 2x oversampling at both qualities.)
 
 ## Sequencers and the drum machine
 
@@ -841,17 +941,23 @@ re-renders the visible panels once.
 | `src/dsp/ladder.h/.c` | LADDER: 4-pole ladder-style lowpass, ZDF with per-stage saturation, oversampled; RES to self-oscillation, DRIVE, BASS, 2/4 poles, CV, keytrack, ANALOG |
 | `src/dsp/blep.h/.c` | Band-limited step / ramp residual tables (6-sample Kaiser kernel; the 2-sample polynomial one for ECO) |
 | `src/dsp/analog.h/.c` | ANALOG: per-module part tolerances from the seed, wander, per-note variation, the knob curve and headroom |
-| `src/dsp/saturator.h/.c` | Oversampled soft saturation with exact bypass at 0 and a click-free fade (VCA, MIXER) |
+| `src/dsp/saturator.h/.c` | Oversampled soft saturation with exact bypass at 0 and a click-free fade (VCA, MIXER, CHORUS) |
 | `src/dsp/quality.h/.c` | Global ECO / HIGH quality: oversampling factor, names, parsing |
 | `src/dsp/adsr.h/.c` | ADSR: analog-style exponential envelope with gate + retrigger inputs |
 | `src/dsp/vca.h/.c` | VCA: gain knob + CV, linear-to-exponential response blend, ANALOG (gain tolerance, headroom saturation) |
 | `src/dsp/mixer.h/.c` | 4-input mixer with per-channel and master levels, ANALOG (level tolerances, headroom saturation) |
 | `src/dsp/noise.h/.c` | White and pink noise source |
-| `src/dsp/oversample.h/.c` | 2x polyphase half-band up/down sampler for nonlinear stages; the 2x / 4x two-stage oversampler of the 6a stages |
+| `src/dsp/oversample.h/.c` | 2x polyphase half-band up/down sampler for nonlinear stages; the 2x / 4x two-stage oversampler of the 6a stages and its latency |
 | `src/dsp/output.h/.c` | Output stage: volts → full scale, DC blocker, oversampled soft limiter, peak meters |
 | `src/dsp/kick_model.h` | Kick model interface (param snapshot + voice init/trigger/render table) |
 | `src/dsp/kick_model_classic.c` | CLASSIC kick model: phase-reset sine body, curved pitch sweep, attack/hold/decay, click + noise transient |
-| `src/dsp/kick.h/.c` | KICK module: trig/accent/pitch inputs, voice pool with raised-cosine retrigger fade, oversampled DRIVE, DC blocker, lock-free manual hits |
+| `src/dsp/kick_models.c` | The 6b kick models (ANALOG BOOM, PUNCH CLICK, FM, RUMBLE) on one shared voice, and the MODEL list |
+| `src/dsp/kick.h/.c` | KICK module: trig/accent/pitch inputs, MODEL (per-slot model), voice pool with raised-cosine retrigger fade, RUMBLE's tail network, oversampled DRIVE + COLOUR, DC blocker, WIDTH (stereo tail), lock-free manual hits |
+| `src/dsp/shaper.h/.c` | The shared saturation curves (SOFT, HARD, FOLD, TUBE): inline, slope 1 at 0, bounded; used by DRIVE and KICK COLOUR, meant for the multiband module too |
+| `src/dsp/drive.h/.c` | DRIVE: stereo oversampled saturation with the shaper curves, tilt TONE, latency-matched MIX, LEVEL |
+| `src/dsp/delay.h/.c` | DELAY: tape-style stereo delay, Hermite reads, gliding time, clock sync, saturated + filtered feedback loop (latency-compensated), wow / flutter, ping-pong |
+| `src/dsp/chorus.h/.c` | CHORUS: BBD-style stereo chorus (pre/post low-pass, triangle-swept delays, oversampled chip saturation, hiss), SOFT / DEEP |
+| `src/dsp/reverb.h/.c` | REVERB: pre-delay, allpass diffusers, 8-line Householder FDN with damping and RT60 gains, PLATE / HALL |
 | `src/dsp/clock.h/.c` | CLOCK module: internal BPM or MIDI clock → clock, reset, run and accent outputs |
 | `src/dsp/tempo_tracker.h/.c` | Least-squares MIDI clock tempo tracker |
 | `src/dsp/mixbus.h/.c` | MIX bus: synth + kick with separate levels |
@@ -923,6 +1029,8 @@ re-renders the visible panels once.
 | `tests/test_analog_ear.c` | ANALOG reaches the engine (panel edit, undo, patch file, pre-6a file) against an untouched twin; by ear: tuning spread, wander and brightness at 15 / 50 / 100% against thresholds |
 | `tests/test_osn.c` | The 2x / 4x oversampler: passband, folds, latency |
 | `tests/test_cpu6a.c` | CPU per module at ECO and HIGH |
+| `tests/test_kick_models.c` | KICK models: pitch sweep of each, levels within 6 dB, no DC and back to silence, click-free retrigger and model change, every pair different by ear (fingerprint threshold 6 dB); COLOUR warmer / harder on every model; WIDTH mono at 0, mono attack and low end; the VCO gate input (a new offset every strike, nothing when unpatched or at ANALOG 0) |
+| `tests/test_fx.c` | DELAY time accuracy (ECO / HIGH), sync against a CLOCK at two tempos, FEEDBACK 110% bounded, ping-pong; REVERB RT60 vs DECAY, no DC, stereo; the shaper curves; DRIVE no DC, unity at 0; DRIVE / CHORUS aliasing with and without oversampling; CHORUS no DC, both modes, MIX 0 dry; CPU of every 6b module at ECO and HIGH |
 | `tests/test_robust6a.c` | VCO and LADDER under extreme / random inputs: bounded, finite |
 | `tests/test_env.c` | ADSR stage timing, retrigger, smoothed sustain; VCA; mixer; noise spectrum |
 | `tests/test_midi_cv.c` | MIDI-CV: last-note priority, voltages, octave, retrig, glide, bend output |

@@ -32,7 +32,10 @@
 #include "dsp/module.h"
 #include "dsp/rng.h"
 
-enum { FW_VCO_IN_PITCH, FW_VCO_IN_FM, FW_VCO_IN_PWM, FW_VCO_IN_SYNC, FW_VCO_IN_SOFT, FW_VCO_IN_LIN, FW_VCO_NUM_IN };
+// gate: only for ANALOG's per-note variation (every rising edge is a new
+// strike with its own small pitch offset, the same key repeated too);
+// unpatched, a new note is a jump of the pitch input alone.
+enum { FW_VCO_IN_PITCH, FW_VCO_IN_FM, FW_VCO_IN_PWM, FW_VCO_IN_SYNC, FW_VCO_IN_SOFT, FW_VCO_IN_LIN, FW_VCO_IN_GATE, FW_VCO_NUM_IN };
 enum { FW_VCO_OUT_SAW, FW_VCO_OUT_PULSE, FW_VCO_OUT_TRI, FW_VCO_OUT_SINE, FW_VCO_NUM_OUT };
 enum {
     FW_VCO_P_COARSE, // semitones
@@ -64,6 +67,7 @@ typedef struct {
     float pw_prev; // the last sample's pulse width (-1: none yet)
     FwAnalog analog;
     float an_drift_from;
+    int an_gate_high; // the gate input's Schmitt state
 } FwVco;
 
 extern const FwModuleClass fw_vco_class;

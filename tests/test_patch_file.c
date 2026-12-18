@@ -63,7 +63,7 @@ void test_patch_default_file(void) {
     tu_engine_empty(&g_pb, 48000);
     FwPatchLoadInfo info;
     CHECK(fw_patch_load_file(&g_pb, FW_PATCH_DEFAULT_FILE, &info) == 0);
-    CHECK(info.version == 2 && info.skipped == 0 && info.modules == 15 && info.cables == 29);
+    CHECK(info.version == 2 && info.skipped == 0 && info.modules == 15 && info.cables == 30);
     char *a = saved(&g_pa), *b = saved(&g_pb);
     CHECK(a && b && strcmp(a, b) == 0);
     CHECK(same_patch(&g_pa, &g_pb));
@@ -76,7 +76,7 @@ void test_patch_default_file(void) {
     // The classic (milestone 1-3) patch still loads cleanly.
     tu_engine_empty(&g_pb, 48000);
     CHECK(fw_patch_load_text(&g_pb, fw_classic_patch_text, &info) == 0 && info.skipped == 0 && info.modules == 13 &&
-          info.cables == 23);
+          info.cables == 24);
 }
 
 void test_patch_default_beat(void) {
@@ -327,7 +327,7 @@ void test_patch_keys_and_drums(void) {
     // The shipped file and the built-in are the same patch.
     tu_engine_empty(&g_kf, 48000);
     CHECK(fw_patch_load_file(&g_kf, FW_PATCH_KEYS_DRUMS_FILE, &info) == 0 && info.skipped == 0);
-    CHECK(info.modules == 17 && info.cables == 30);
+    CHECK(info.modules == 17 && info.cables == 31);
     tu_engine_empty(&g_kd, 48000);
     CHECK(fw_patch_load_text(&g_kd, fw_keys_drums_patch_text, &info) == 0 && info.skipped == 0);
     char *a = saved(&g_kd), *b = saved(&g_kf);
@@ -369,7 +369,7 @@ void test_patch_keys_and_drums(void) {
         if (c->src_id == seq) stray += c->dst_id != quant;
         if (c->src_id == quant) ++stray;
     }
-    CHECK(midi_cables == 7 && stray == 0);
+    CHECK(midi_cables == 8 && stray == 0);
 
     // The drums are wired as in the default beat.
     tu_engine_default(&g_kf, 48000);
@@ -413,7 +413,7 @@ void test_patch_keys_and_drums(void) {
         if (i > 48000 / FW_BLOCK / 2) tail = fmaxf(tail, block_peak(vca->out[0], FW_BLOCK));
     }
     CHECK(tail < 1e-3f);
-    printf("    keys-and-drums: file = built-in; 7 MIDI-CV cables, all to the voice; drums as the default; key held: voice peak %.2f\n",
+    printf("    keys-and-drums: file = built-in; 8 MIDI-CV cables, all to the voice; drums as the default; key held: voice peak %.2f\n",
            held);
 }
 
@@ -442,7 +442,7 @@ void test_patch_sync_lead(void) {
     FwPatchLoadInfo info;
     tu_engine_empty(&g_sl, 48000);
     CHECK(fw_patch_load_text(&g_sl, fw_sync_lead_patch_text, &info) == 0 && info.skipped == 0 && info.version == 3);
-    CHECK(info.modules == 9 && info.cables == 15);
+    CHECK(info.modules == 9 && info.cables == 17);
     CHECK(fw_patch_builtin_count() == 3 && fw_patch_builtin_text(2) == fw_sync_lead_patch_text);
     tu_adopt(&g_sl);
     FwEngine* e = &g_sl;

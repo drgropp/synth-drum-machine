@@ -44,7 +44,6 @@ enum {
 };
 
 typedef struct {
-    FwModule m;
     float s[4];       // stage states (trapezoidal integrators), internal units
     float y[4];       // the stages' last outputs (where the curves are linearised)
     float oct_prev;   // last sample's prewarped cutoff gain g (interpolated across the oversampled steps; < 0: none)
@@ -52,7 +51,16 @@ typedef struct {
     FwOversampler os;
     FwAnalog analog;
     float drift_from;
+} FwLadderVoice;
+
+// Poly (7a): one ladder per channel, each its own analog part.
+typedef struct {
+    FwModule m;
+    FwLadderVoice v[FW_MAX_CHANNELS];
+    int n_ch;
     int force_factor; // tests: 1 = no oversampling, 2 / 4 = that factor, 0 = the quality setting
+    int force_scalar; // tests: the plain C poly path even where SIMD is available
+    float poly[FW_LAD_NUM_OUT][FW_MAX_CHANNELS - 1][FW_BLOCK];
 } FwLadder;
 
 extern const FwModuleClass fw_ladder_class;

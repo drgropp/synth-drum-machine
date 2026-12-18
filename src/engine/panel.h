@@ -75,7 +75,7 @@ extern const FwPanelLayout fw_panel_midi_cv, fw_panel_midi_trig, fw_panel_clock,
     fw_panel_mixer, fw_panel_adsr, fw_panel_vcf, fw_panel_vca, fw_panel_kick, fw_panel_mix, fw_panel_output,
     fw_panel_lfo, fw_panel_clock_div, fw_panel_sample_hold, fw_panel_quantizer, fw_panel_step_seq, fw_panel_drum_seq,
     fw_panel_snare, fw_panel_hat, fw_panel_pads, fw_panel_epiano, fw_panel_ladder, fw_panel_delay, fw_panel_chorus,
-    fw_panel_reverb, fw_panel_drive, fw_panel_gamepad;
+    fw_panel_reverb, fw_panel_drive, fw_panel_gamepad, fw_panel_merge, fw_panel_split, fw_panel_poly_sum;
 
 // GAMEPAD display parts (FW_W_GAMEPAD index).
 enum { FW_GPW_NAME, FW_GPW_LSTICK, FW_GPW_RSTICK, FW_GPW_L2, FW_GPW_R2 };

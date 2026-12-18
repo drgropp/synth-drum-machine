@@ -27,19 +27,28 @@ static float stage_coeff(float time, float ratio, float sr) {
     return expf(-logf((1.0f + ratio) / ratio) / samples);
 }
 
-static void adsr_reset(FwModule* m) {
-    FwAdsr* a = (FwAdsr*)m;
+static void voice_reset(FwAdsrVoice* a) {
     a->stage = FW_ENV_IDLE;
     a->level = 0.0f;
     a->gate_high = a->trig_high = 0;
 }
 
-static void adsr_process(FwModule* m, int n) {
+static void adsr_reset(FwModule* m) {
     FwAdsr* a = (FwAdsr*)m;
+    for (int c = 0; c < FW_MAX_CHANNELS; ++c) voice_reset(&a->v[c]);
+    a->n_ch = 1;
+}
+
+typedef struct {
+    float a_coef, d_coef, r_coef, a_base, r_base;
+    const float* sus;
+} Shared;
+
+static void voice_run(FwAdsrVoice* a, const Shared* sh, const float* gate, const float* trig, float* out, int n);
+
+static void adsr_process(FwModule* m, int n) {
+    FwAdsr* ad = (FwAdsr*)m;
     const float sr = m->sample_rate;
-    const float* gate = m->in[FW_ADSR_IN_GATE];
-    const float* trig = m->in[FW_ADSR_IN_TRIG];
-    float* out = m->out[FW_ADSR_OUT_ENV];
 
     // Rates are smoothed, then turned into coefficients once per block.
     const float att = fw_param_advance(&m->params[FW_ADSR_P_ATTACK], n);
@@ -50,12 +59,25 @@ static void adsr_process(FwModule* m, int n) {
     const float r_coef = stage_coeff(rel, DECAY_RATIO, sr);
     const float a_base = (1.0f + ATTACK_RATIO) * (1.0f - a_coef);
     const float r_base = -DECAY_RATIO * (1.0f - r_coef);
+    float sus_buf[FW_BLOCK];
+    for (int s = 0; s < n; ++s) sus_buf[s] = fw_param_next(&m->params[FW_ADSR_P_SUSTAIN]);
+    const Shared sh = {a_coef, d_coef, r_coef, a_base, r_base, sus_buf};
 
+    const int nch = fw_poly_channels(m);
+    for (int c = ad->n_ch; c < nch; ++c) voice_reset(&ad->v[c]); // a channel coming on starts fresh
+    ad->n_ch = nch;
+    for (int c = 0; c < nch; ++c)
+        voice_run(&ad->v[c], &sh, fw_in_c(m, FW_ADSR_IN_GATE, c), fw_in_c(m, FW_ADSR_IN_TRIG, c), fw_out_c(m, FW_ADSR_OUT_ENV, c), n);
+    fw_set_out_channels(m, FW_ADSR_OUT_ENV, nch);
+}
+
+static void voice_run(FwAdsrVoice* a, const Shared* sh, const float* gate, const float* trig, float* out, int n) {
+    const float a_coef = sh->a_coef, d_coef = sh->d_coef, r_coef = sh->r_coef, a_base = sh->a_base, r_base = sh->r_base;
     float level = a->level;
     FwEnvStage stage = a->stage;
 
     for (int s = 0; s < n; ++s) {
-        const float sus = fw_param_next(&m->params[FW_ADSR_P_SUSTAIN]);
+        const float sus = sh->sus[s];
 
         const int g = fw_gate_read(a->gate_high, gate[s]);
         const int t = fw_gate_read(a->trig_high, trig[s]);
@@ -103,9 +125,10 @@ static void adsr_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_adsr_class = {
-    "ADSR", FW_ADSR_NUM_IN, FW_ADSR_NUM_OUT, FW_ADSR_NUM_PARAMS, k_in, k_out, k_params, adsr_reset, adsr_process, NULL, 0, NULL, 0, 0, NULL, 0, NULL,
+    "ADSR", FW_ADSR_NUM_IN, FW_ADSR_NUM_OUT, FW_ADSR_NUM_PARAMS, k_in, k_out, k_params, adsr_reset, adsr_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
 };
 
 void fw_adsr_init(FwAdsr* a, const char* label, float sample_rate) {
     fw_module_init(&a->m, &fw_adsr_class, label, sample_rate);
+    fw_module_poly_out(&a->m, FW_ADSR_OUT_ENV, a->poly[FW_ADSR_OUT_ENV]);
 }

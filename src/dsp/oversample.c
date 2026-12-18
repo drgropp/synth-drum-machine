@@ -3,6 +3,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "dsp/simd.h"
+
 static float k_h[FW_OS_TAPS];        // full kernel
 static float k_side[FW_OS_PHASE];    // the nonzero side taps h[0], h[2], ... h[126]
 static float k_centre;               // h[63] (0.5)
@@ -249,4 +251,109 @@ float fw_osn_latency(int factor) {
     }
     if (lat2 < 0.0f) lat2 = measure_latency(2);
     return lat2;
+}
+
+// ---------------------------------------------------------------- four at once (7a)
+
+
+// Re-base a voice's window (newest first at hist[pos]) into lane `lane`.
+static void gather_line(float (*dst)[4], int phase, const float* hist, int pos, int lane) {
+    for (int k = 0; k < phase; ++k) dst[k][lane] = dst[k + phase][lane] = hist[pos + k];
+}
+
+static void scatter_line(float* hist, int* pos, const float (*src)[4], int phase, int at, int lane) {
+    for (int k = 0; k < 2 * phase; ++k) hist[k] = src[k][lane];
+    *pos = at;
+}
+
+void fw_osn4_gather(FwOversampler4* o, FwOversampler* const v[4]) {
+    for (int l = 0; l < 4; ++l) {
+        const FwOversampler* s = v[l];
+        gather_line(o->a_up.hist, FW_OSA_PHASE, s->a_up.hist, s->a_up.pos, l);
+        gather_line(o->a_down_a.hist, FW_OSA_PHASE, s->a_down_a.hist, s->a_down_a.pos, l);
+        gather_line(o->a_down_b.hist, FW_OSA_PHASE, s->a_down_b.hist, s->a_down_b.pos, l);
+        gather_line(o->b_up.hist, FW_OS2_PHASE, s->b_up.hist, s->b_up.pos, l);
+        gather_line(o->b_down_a.hist, FW_OS2_PHASE, s->b_down_a.hist, s->b_down_a.pos, l);
+        gather_line(o->b_down_b.hist, FW_OS2_PHASE, s->b_down_b.hist, s->b_down_b.pos, l);
+    }
+    o->a_up.pos = o->a_down_a.pos = o->a_down_b.pos = 0;
+    o->b_up.pos = o->b_down_a.pos = o->b_down_b.pos = 0;
+    o->factor = v[0]->factor;
+}
+
+void fw_osn4_scatter(const FwOversampler4* o, FwOversampler* const v[4]) {
+    for (int l = 0; l < 4; ++l) {
+        FwOversampler* s = v[l];
+        scatter_line(s->a_up.hist, &s->a_up.pos, (const float (*)[4])o->a_up.hist, FW_OSA_PHASE, o->a_up.pos, l);
+        scatter_line(s->a_down_a.hist, &s->a_down_a.pos, (const float (*)[4])o->a_down_a.hist, FW_OSA_PHASE,
+                     o->a_down_a.pos, l);
+        scatter_line(s->a_down_b.hist, &s->a_down_b.pos, (const float (*)[4])o->a_down_b.hist, FW_OSA_PHASE,
+                     o->a_down_b.pos, l);
+        scatter_line(s->b_up.hist, &s->b_up.pos, (const float (*)[4])o->b_up.hist, FW_OS2_PHASE, o->b_up.pos, l);
+        scatter_line(s->b_down_a.hist, &s->b_down_a.pos, (const float (*)[4])o->b_down_a.hist, FW_OS2_PHASE,
+                     o->b_down_a.pos, l);
+        scatter_line(s->b_down_b.hist, &s->b_down_b.pos, (const float (*)[4])o->b_down_b.hist, FW_OS2_PHASE,
+                     o->b_down_b.pos, l);
+    }
+}
+
+static inline float* hb_push4(float (*hist)[4], int* pos, int phase, FwV4 x) {
+    *pos = *pos == 0 ? phase - 1 : *pos - 1;
+    fw_v4_store(hist[*pos], x);
+    fw_v4_store(hist[*pos + phase], x);
+    return hist[*pos];
+}
+
+// hb_side on four lanes: the same four accumulators, the same order.
+static inline FwV4 hb_side4(const HalfBand* b, const float* x) {
+    FwV4 a0 = fw_v4_set1(0.0f), a1 = a0, a2 = a0, a3 = a0;
+    for (int j = 0; j < b->phase; j += 4) {
+        a0 = fw_v4_add(a0, fw_v4_mul(fw_v4_set1(b->side[j]), fw_v4_load(x + 4 * j)));
+        a1 = fw_v4_add(a1, fw_v4_mul(fw_v4_set1(b->side[j + 1]), fw_v4_load(x + 4 * (j + 1))));
+        a2 = fw_v4_add(a2, fw_v4_mul(fw_v4_set1(b->side[j + 2]), fw_v4_load(x + 4 * (j + 2))));
+        a3 = fw_v4_add(a3, fw_v4_mul(fw_v4_set1(b->side[j + 3]), fw_v4_load(x + 4 * (j + 3))));
+    }
+    return fw_v4_add(fw_v4_add(a0, a1), fw_v4_add(a2, a3));
+}
+
+static inline void up_a4(FwOversampler4* o, FwV4 x, FwV4* y) {
+    const float* w = hb_push4(o->a_up.hist, &o->a_up.pos, FW_OSA_PHASE, x);
+    y[0] = fw_v4_mul(fw_v4_set1(2.0f), hb_side4(&g_hb_a, w));
+    y[1] = fw_v4_mul(fw_v4_set1(2.0f * g_hb_a.centre), fw_v4_load(w + 4 * FW_OSA_DELAY));
+}
+
+static inline FwV4 down_a4(FwOversampler4* o, const FwV4* in) {
+    const float* wa = hb_push4(o->a_down_a.hist, &o->a_down_a.pos, FW_OSA_PHASE, in[0]);
+    const float* wb = hb_push4(o->a_down_b.hist, &o->a_down_b.pos, FW_OSA_PHASE, in[1]);
+    return fw_v4_add(hb_side4(&g_hb_a, wb), fw_v4_mul(fw_v4_set1(g_hb_a.centre), fw_v4_load(wa + 4 * FW_OSA_DELAY)));
+}
+
+void fw_osn4_up(FwOversampler4* o, const float* x, float* out) {
+    FwV4 y[2];
+    up_a4(o, fw_v4_load(x), y);
+    if (o->factor == 2) {
+        fw_v4_store(out, y[0]);
+        fw_v4_store(out + 4, y[1]);
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        const float* w = hb_push4(o->b_up.hist, &o->b_up.pos, FW_OS2_PHASE, y[i]);
+        fw_v4_store(out + 4 * (2 * i), fw_v4_mul(fw_v4_set1(2.0f), hb_side4(&g_hb_b, w)));
+        fw_v4_store(out + 4 * (2 * i + 1), fw_v4_mul(fw_v4_set1(2.0f * g_hb_b.centre), fw_v4_load(w + 4 * FW_OS2_DELAY)));
+    }
+}
+
+void fw_osn4_down(FwOversampler4* o, const float* in, float* y_out) {
+    FwV4 y[2];
+    if (o->factor == 2) {
+        y[0] = fw_v4_load(in), y[1] = fw_v4_load(in + 4);
+        fw_v4_store(y_out, down_a4(o, y));
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        const float* wa = hb_push4(o->b_down_a.hist, &o->b_down_a.pos, FW_OS2_PHASE, fw_v4_load(in + 4 * (2 * i)));
+        const float* wb = hb_push4(o->b_down_b.hist, &o->b_down_b.pos, FW_OS2_PHASE, fw_v4_load(in + 4 * (2 * i + 1)));
+        y[i] = fw_v4_add(hb_side4(&g_hb_b, wb), fw_v4_mul(fw_v4_set1(g_hb_b.centre), fw_v4_load(wa + 4 * FW_OS2_DELAY)));
+    }
+    fw_v4_store(y_out, down_a4(o, y));
 }

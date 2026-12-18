@@ -20,6 +20,7 @@ typedef enum {
     FW_CAT_DRUM,
     FW_CAT_INSTRUMENT, // playable instruments (EPIANO ...)
     FW_CAT_FX,         // effects: DELAY, CHORUS, REVERB, DRIVE
+    FW_CAT_POLY,       // polyphony utilities: MERGE, SPLIT, POLY SUM
     FW_CAT_OUT,
 } FwCategory;
 

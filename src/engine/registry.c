@@ -26,6 +26,7 @@
 #include "dsp/chorus.h"
 #include "dsp/delay.h"
 #include "dsp/drive.h"
+#include "dsp/poly_utils.h"
 #include "dsp/reverb.h"
 #include "midi/midi_cv.h"
 #include "midi/midi_trig.h"
@@ -70,11 +71,14 @@ static void i_hat(FwModule* m, const char* l, float sr, uint32_t s) { fw_hat_ini
 static void i_epiano(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_epiano_init((FwEpiano*)m, l, sr); }
 static void i_pads(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_pads_init((FwPads*)m, l, sr); }
 static void i_mix(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_mixbus_init((FwMixBus*)m, l, sr); }
+static void i_merge(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_merge_init((FwMerge*)m, l, sr); }
+static void i_split(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_split_init((FwSplit*)m, l, sr); }
+static void i_psum(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_poly_sum_init((FwPolySum*)m, l, sr); }
 static void i_output(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_output_init((FwOutput*)m, l, sr); }
 
 static const FwModuleType k_types[] = {
     {"MIDI-CV", &fw_midi_cv_class, sizeof(FwMidiCv), i_midi_cv, 0, FW_CAT_MIDI, 0x7FB8E0, "MIDI-CV",
-     "MIDI notes on a channel -> pitch, gate, retrigger, velocity, bend, mod wheel", &fw_panel_midi_cv},
+     "MIDI notes on a channel -> pitch, gate, retrigger, velocity, bend, mod wheel; up to 16 voices, unison", &fw_panel_midi_cv},
     {"MIDI-TRIG", &fw_midi_trig_class, sizeof(FwMidiTrig), i_midi_trig, 0, FW_CAT_MIDI, 0x7FB8E0, "MIDI-TRIG",
      "One MIDI note -> trigger + accent", &fw_panel_midi_trig},
     {"CLOCK", &fw_clock_class, sizeof(FwClock), i_clock, 0, FW_CAT_MOD, 0xE0B05A, "CLOCK",
@@ -122,6 +126,12 @@ static const FwModuleType k_types[] = {
      "Algorithmic stereo reverb: plate or hall, size, decay, damping, pre-delay", &fw_panel_reverb},
     {"DRIVE", &fw_drive_class, sizeof(FwDrive), i_drive, 0, FW_CAT_FX, 0x7FA7C9, "DRIVE",
      "Stereo saturation / distortion: soft, hard, fold, tube; tone", &fw_panel_drive},
+    {"MERGE", &fw_merge_class, sizeof(FwMerge), i_merge, 0, FW_CAT_POLY, 0xA48FD6, "MERGE",
+     "Up to 16 mono cables -> one poly cable", &fw_panel_merge},
+    {"SPLIT", &fw_split_class, sizeof(FwSplit), i_split, 0, FW_CAT_POLY, 0xA48FD6, "SPLIT",
+     "One poly cable -> up to 16 mono outputs", &fw_panel_split},
+    {"POLY SUM", &fw_poly_sum_class, sizeof(FwPolySum), i_psum, 0, FW_CAT_POLY, 0xA48FD6, "PSUM",
+     "Poly cable -> mono and stereo, voices spread across the field", &fw_panel_poly_sum},
     {"MIX", &fw_mixbus_class, sizeof(FwMixBus), i_mix, 0, FW_CAT_OUT, 0xB8B8C8, "MIX", "Synth + kick mix bus", &fw_panel_mix},
     {"OUTPUT", &fw_output_class, sizeof(FwOutput), i_output, 0, FW_CAT_OUT, 0xB8B8C8, "OUTPUT",
      "To the speakers and the recorder", &fw_panel_output},

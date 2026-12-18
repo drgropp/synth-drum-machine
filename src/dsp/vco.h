@@ -53,7 +53,6 @@ enum {
 #define FW_VCO_SYNC_V 0.5f // the sync inputs' threshold (rising)
 
 typedef struct {
-    FwModule m;
     double phase; // [0, 1)
     FwDrift drift;
     float drift_now;
@@ -62,12 +61,21 @@ typedef struct {
     float ring[FW_VCO_NUM_OUT][FW_VCO_RING];
     uint32_t n;     // sample counter (ring index)
     int ev;         // 0 = the pre-6a path, 1 = events with the ECO kernel, 2 = the HIGH kernel
-    int force_ev;   // tests: -1 = choose by quality and patching, else that path
     float sync_prev, soft_prev;
     float pw_prev; // the last sample's pulse width (-1: none yet)
     FwAnalog analog;
     float an_drift_from;
     int an_gate_high; // the gate input's Schmitt state
+} FwVcoVoice;
+
+// Poly (7a): one oscillator per channel (of pitch and the other inputs),
+// each its own start phase, drift and analog part.
+typedef struct {
+    FwModule m;
+    FwVcoVoice v[FW_MAX_CHANNELS];
+    int n_ch;
+    int force_ev; // tests: -1 = choose by quality and patching, else that path
+    float poly[FW_VCO_NUM_OUT][FW_MAX_CHANNELS - 1][FW_BLOCK];
 } FwVco;
 
 extern const FwModuleClass fw_vco_class;

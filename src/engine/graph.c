@@ -97,7 +97,7 @@ int fw_graph_add(FwGraph* g, const char* type, const char* label, float x, float
     n->x = x;
     n->y = y;
     n->seed = seed ? seed : (t->default_seed ? t->default_seed + 0x9E3779B1u * (uint32_t)(id - 1) : 0);
-    n->au = fw_alloc(sizeof *n->au);
+    n->au = fw_alloc(sizeof *n->au + (size_t)(t->cls->n_in > 0 ? t->cls->n_in : 0) * sizeof(FwInputState));
     n->m = n->au ? fw_module_create(t, n->label, g->sample_rate, n->seed) : NULL;
     if (!n->m) {
         node_free(n);
@@ -289,7 +289,7 @@ FwPlan* fw_graph_compile(FwGraph* g) {
     for (int i = 0; i < n; ++i) {
         FwPlanEntry* e = &p->entry[pos[i]];
         e->node = g->node[i];
-        for (int k = 0; k < FW_MAX_IN; ++k) e->bind[k] = (FwBinding){NULL, 0};
+        for (int k = 0; k < FW_MAX_IN; ++k) e->bind[k] = (FwBinding){NULL, 0, NULL, NULL};
     }
     p->n_fb = 0;
     for (int c = 0; c < g->n_cables; ++c) {
@@ -297,7 +297,9 @@ FwPlan* fw_graph_compile(FwGraph* g) {
         const int s = node_index(g, cb->src_id), d = node_index(g, cb->dst_id);
         if (s < 0 || d < 0) continue;
         const int fb = pos[s] >= pos[d]; // the source runs later (or is the module itself)
-        p->entry[pos[d]].bind[cb->dst_port] = (FwBinding){g->node[s]->m->out[cb->src_port], fb};
+        FwModule* sm = g->node[s]->m;
+        p->entry[pos[d]].bind[cb->dst_port] =
+            (FwBinding){sm->out[cb->src_port], fb, sm->poly_out[cb->src_port], sm->poly_out[cb->src_port] ? &sm->out_ch[cb->src_port] : NULL};
         p->n_fb += fb;
     }
     p->n_out = 0;

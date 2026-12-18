@@ -28,9 +28,15 @@ float fw_vca_velocity(float v, float amount) {
     return 1.0f - amount + amount * v * v;
 }
 
+static void voice_reset(FwVcaVoice* v) {
+    v->vel_now = 1.0f;
+    fw_sat_init(&v->sat);
+}
+
 static void vca_reset(FwModule* m) {
-    ((FwVca*)m)->vel_now = 1.0f;
-    fw_sat_init(&((FwVca*)m)->sat);
+    FwVca* v = (FwVca*)m;
+    for (int c = 0; c < FW_MAX_CHANNELS; ++c) voice_reset(&v->v[c]);
+    v->n_ch = 1;
 }
 
 float fw_vca_curve(float x, float response) {
@@ -41,37 +47,59 @@ float fw_vca_curve(float x, float response) {
 }
 
 static void vca_process(FwModule* m, int n) {
-    const float* in = m->in[FW_VCA_IN_AUDIO];
-    const float* cv = m->in[FW_VCA_IN_CV];
-    const float* vel = m->in[FW_VCA_IN_VEL];
-    FwVca* v = (FwVca*)m;
-    float* out = m->out[FW_VCA_OUT_AUDIO];
+    FwVca* vc = (FwVca*)m;
+    float gain[FW_BLOCK], resp[FW_BLOCK], amt[FW_BLOCK];
     for (int s = 0; s < n; ++s) {
-        const float gain = fw_param_next(&m->params[FW_VCA_P_GAIN]);
-        const float resp = fw_param_next(&m->params[FW_VCA_P_RESPONSE]);
-        const float amt = fw_param_next(&m->params[FW_VCA_P_VEL_AMT]);
-        const float target = vel[s] * 0.1f;
-        v->vel_now += (target - v->vel_now) * v->vel_coeff;
-        out[s] = in[s] * fw_vca_curve(gain + cv[s] * 0.1f, resp) * fw_vca_velocity(v->vel_now, amt);
+        gain[s] = fw_param_next(&m->params[FW_VCA_P_GAIN]);
+        resp[s] = fw_param_next(&m->params[FW_VCA_P_RESPONSE]);
+        amt[s] = fw_param_next(&m->params[FW_VCA_P_VEL_AMT]);
     }
-    // ANALOG (skipped at 0).
     const float an = m->params[FW_VCA_P_ANALOG].value;
     fw_param_advance(&m->params[FW_VCA_P_ANALOG], n);
-    if (an > 0.0f) {
-        const float g = 1.0f + an * AN_GAIN * v->analog.tol[0];
-        for (int s = 0; s < n; ++s) out[s] *= g;
+    const float headroom = fw_analog_headroom(FW_VCA_HEADROOM_V, an);
+    const int nch = fw_poly_channels(m);
+    for (int c = vc->n_ch; c < nch; ++c) voice_reset(&vc->v[c]);
+    vc->n_ch = nch;
+    for (int c = 0; c < nch; ++c) {
+        FwVcaVoice* v = &vc->v[c];
+        const float* in = fw_in_c(m, FW_VCA_IN_AUDIO, c);
+        const float* cv = fw_in_c(m, FW_VCA_IN_CV, c);
+        const float* vel = fw_in_c(m, FW_VCA_IN_VEL, c);
+        float* out = fw_out_c(m, FW_VCA_OUT_AUDIO, c);
+        for (int s = 0; s < n; ++s) {
+            const float target = vel[s] * 0.1f;
+            v->vel_now += (target - v->vel_now) * vc->vel_coeff;
+            out[s] = in[s] * fw_vca_curve(gain[s] + cv[s] * 0.1f, resp[s]) * fw_vca_velocity(v->vel_now, amt[s]);
+        }
+        // ANALOG (skipped at 0).
+        if (an > 0.0f) {
+            const float g = 1.0f + an * AN_GAIN * v->analog.tol[0];
+            for (int s = 0; s < n; ++s) out[s] *= g;
+        }
     }
-    fw_sat_block(&v->sat, out, n, an, fw_analog_headroom(FW_VCA_HEADROOM_V, an), m->sample_rate);
+    if (nch == 1) {
+        fw_sat_block(&vc->v[0].sat, m->out[FW_VCA_OUT_AUDIO], n, an, headroom, m->sample_rate);
+    } else {
+        FwSat* sats[FW_MAX_CHANNELS];
+        float* outs[FW_MAX_CHANNELS];
+        for (int c = 0; c < nch; ++c) sats[c] = &vc->v[c].sat, outs[c] = fw_out_c(m, FW_VCA_OUT_AUDIO, c);
+        fw_sat_block_poly(sats, outs, nch, n, an, headroom, m->sample_rate);
+    }
+    fw_set_out_channels(m, FW_VCA_OUT_AUDIO, nch);
 }
 
 const FwModuleClass fw_vca_class = {
-    "VCA", FW_VCA_NUM_IN, FW_VCA_NUM_OUT, FW_VCA_NUM_PARAMS, k_in, k_out, k_params, vca_reset, vca_process, NULL, 0, NULL, 0, 0, NULL, 0, NULL,
+    "VCA", FW_VCA_NUM_IN, FW_VCA_NUM_OUT, FW_VCA_NUM_PARAMS, k_in, k_out, k_params, vca_reset, vca_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
 };
 
 void fw_vca_init(FwVca* v, const char* label, float sample_rate) {
     v->vel_coeff = fw_onepole_coeff(0.5f, sample_rate);
-    fw_analog_seed(&v->analog, 0);
+    fw_vca_seed(v, 0);
     fw_module_init(&v->m, &fw_vca_class, label, sample_rate);
+    fw_module_poly_out(&v->m, FW_VCA_OUT_AUDIO, v->poly[FW_VCA_OUT_AUDIO]);
 }
 
-void fw_vca_seed(FwVca* v, uint32_t seed) { fw_analog_seed(&v->analog, seed); }
+void fw_vca_seed(FwVca* v, uint32_t seed) {
+    v->seed = seed;
+    fw_analog_seed_voices(&v->v[0].analog, sizeof v->v[0], FW_MAX_CHANNELS, seed);
+}

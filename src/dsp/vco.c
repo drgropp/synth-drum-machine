@@ -45,8 +45,7 @@ static const FwParamDesc k_params[FW_VCO_NUM_PARAMS] = {
 #define AN_WANDER_CT 20.0f   // slow drift + flutter, peak
 #define AN_NOTE_CT 10.0f     // per-note scatter, +/-
 
-static void vco_reset(FwModule* m) {
-    FwVco* v = (FwVco*)m;
+static void voice_reset(FwVcoVoice* v) {
     v->phase = fw_rng_unit(&v->rng); // free-running analog oscillators start anywhere
     v->drift_now = 0.0f;
     for (int k = 0; k < FW_VCO_NUM_OUT; ++k)
@@ -57,6 +56,12 @@ static void vco_reset(FwModule* m) {
     v->pw_prev = -1.0f;
     v->an_drift_from = 0.0f;
     v->an_gate_high = 0;
+}
+
+static void vco_reset(FwModule* m) {
+    FwVco* v = (FwVco*)m;
+    for (int c = 0; c < FW_MAX_CHANNELS; ++c) voice_reset(&v->v[c]);
+    v->n_ch = 1;
 }
 
 // ---------------------------------------------------------------- events
@@ -82,7 +87,7 @@ static inline void slope_at(double t, float* d) {
 // A corner at time n + frac (frac in [0, 1]): a jump step[k] and a slope
 // change slope[k] (per sample) in each output. Samples from n + after_from
 // on already include it in their naive values.
-static void corner_at(FwVco* v, float frac, int after_from, const float* step, const float* slope) {
+static void corner_at(FwVcoVoice* v, float frac, int after_from, const float* step, const float* slope) {
     const FwBlepKind kind = v->ev == 2 ? FW_BLEP_HIGH : FW_BLEP_LINEAR;
     const int h = fw_blep_half_width(kind);
     for (int j = 1 - h; j <= h; ++j) {
@@ -95,7 +100,7 @@ static void corner_at(FwVco* v, float frac, int after_from, const float* step, c
     }
 }
 
-static inline void corner(FwVco* v, float frac, const float* step, const float* slope) {
+static inline void corner(FwVcoVoice* v, float frac, const float* step, const float* slope) {
     corner_at(v, frac, 1, step, slope);
 }
 
@@ -107,7 +112,7 @@ typedef struct {
 
 // The phase moves from p0 by dt per sample over the part [a, b] of this
 // sample; every threshold crossed becomes a corner. Returns the end phase.
-static double segment(FwVco* v, double p0, float dt, float a, float b, const Threshold* th, int nth) {
+static double segment(FwVcoVoice* v, double p0, float dt, float a, float b, const Threshold* th, int nth) {
     const double delta = (double)dt * (b - a);
     if (delta == 0.0) return p0;
     for (int i = 0; i < nth; ++i)
@@ -140,7 +145,7 @@ static inline float edge(float prev, float cur) {
 
 // ANALOG on one sample's pitch: the 1 V/oct scale error, the part's tuning,
 // the wander (cents) and this note's scatter; and the PW offset.
-static inline void analog_pitch(FwVco* v, float an, float wander_ct, float note_ct, float pitch_in, float gate_in,
+static inline void analog_pitch(FwVcoVoice* v, float an, float wander_ct, float note_ct, float pitch_in, float gate_in,
                                 float* volts, float* pw_an) {
     fw_analog_watch_pitch(&v->analog, pitch_in);
     const int high = fw_gate_read(v->an_gate_high, gate_in);
@@ -151,29 +156,38 @@ static inline void analog_pitch(FwVco* v, float an, float wander_ct, float note_
     *pw_an = an * AN_PW * v->analog.tol[2];
 }
 
-static void vco_process_events(FwVco* v, int n, float drift_start, float drift_end, float an, float an_d0,
-                               float an_d1, float an_note) {
-    FwModule* m = &v->m;
-    const float sr = m->sample_rate;
-    const float* in_pitch = m->in[FW_VCO_IN_PITCH];
-    const float* in_gate = m->in[FW_VCO_IN_GATE];
-    const float* in_fm = m->in[FW_VCO_IN_FM];
-    const float* in_pwm = m->in[FW_VCO_IN_PWM];
-    const float* in_sync = m->in[FW_VCO_IN_SYNC];
-    const float* in_soft = m->in[FW_VCO_IN_SOFT];
-    const float* in_lin = m->in[FW_VCO_IN_LIN];
-    float* out[FW_VCO_NUM_OUT] = {m->out[FW_VCO_OUT_SAW], m->out[FW_VCO_OUT_PULSE], m->out[FW_VCO_OUT_TRI],
-                                  m->out[FW_VCO_OUT_SINE]};
+// The knobs for one block (shared by every channel).
+typedef struct {
+    float coarse[FW_BLOCK], fine[FW_BLOCK], pw[FW_BLOCK], pwm[FW_BLOCK], fm[FW_BLOCK], drift[FW_BLOCK], lin[FW_BLOCK];
+    float an, an_curve, an_note;
+} Knobs;
+
+// One channel's inputs and outputs.
+typedef struct {
+    const float *pitch, *gate, *fm, *pwm, *sync, *soft, *lin;
+    float* out[FW_VCO_NUM_OUT];
+} Io;
+
+static void vco_process_events(FwVcoVoice* v, const Knobs* kn, const Io* io, float sr, int n, float drift_start,
+                               float drift_end, float an, float an_d0, float an_d1, float an_note) {
+    const float* in_pitch = io->pitch;
+    const float* in_gate = io->gate;
+    const float* in_fm = io->fm;
+    const float* in_pwm = io->pwm;
+    const float* in_sync = io->sync;
+    const float* in_soft = io->soft;
+    const float* in_lin = io->lin;
+    float* const* out = io->out;
     const int delay = fw_blep_half_width(v->ev == 2 ? FW_BLEP_HIGH : FW_BLEP_LINEAR) - 1;
 
     for (int s = 0; s < n; ++s) {
-        const float coarse = fw_param_next(&m->params[FW_VCO_P_COARSE]);
-        const float fine = fw_param_next(&m->params[FW_VCO_P_FINE]);
-        const float pw_knob = fw_param_next(&m->params[FW_VCO_P_PW]);
-        const float pwm_amt = fw_param_next(&m->params[FW_VCO_P_PWM]);
-        const float fm_amt = fw_param_next(&m->params[FW_VCO_P_FM]);
-        const float drift_ct = fw_param_next(&m->params[FW_VCO_P_DRIFT]);
-        const float lin_amt = fw_param_next(&m->params[FW_VCO_P_LINFM]);
+        const float coarse = kn->coarse[s];
+        const float fine = kn->fine[s];
+        const float pw_knob = kn->pw[s];
+        const float pwm_amt = kn->pwm[s];
+        const float fm_amt = kn->fm[s];
+        const float drift_ct = kn->drift[s];
+        const float lin_amt = kn->lin[s];
 
         const float w = (float)(s + 1) / (float)n;
         const float drift = drift_start + (drift_end - drift_start) * w;
@@ -255,17 +269,17 @@ static void vco_process_events(FwVco* v, int n, float drift_start, float drift_e
     }
 }
 
-static void vco_process(FwModule* m, int n) {
-    FwVco* v = (FwVco*)m;
-    const float sr = m->sample_rate;
-    const float* in_pitch = m->in[FW_VCO_IN_PITCH];
-    const float* in_gate = m->in[FW_VCO_IN_GATE];
-    const float* in_fm = m->in[FW_VCO_IN_FM];
-    const float* in_pwm = m->in[FW_VCO_IN_PWM];
-    float* o_saw = m->out[FW_VCO_OUT_SAW];
-    float* o_pulse = m->out[FW_VCO_OUT_PULSE];
-    float* o_tri = m->out[FW_VCO_OUT_TRI];
-    float* o_sine = m->out[FW_VCO_OUT_SINE];
+static void voice_process(FwVco* vco, FwVcoVoice* v, const Knobs* kn, const Io* io, int ev, unsigned patched, int n) {
+    const float sr = vco->m.sample_rate;
+    const float* in_pitch = io->pitch;
+    const float* in_gate = io->gate;
+    const float* in_fm = io->fm;
+    const float* in_pwm = io->pwm;
+    float* o_saw = io->out[FW_VCO_OUT_SAW];
+    float* o_pulse = io->out[FW_VCO_OUT_PULSE];
+    float* o_tri = io->out[FW_VCO_OUT_TRI];
+    float* o_sine = io->out[FW_VCO_OUT_SINE];
+    (void)patched;
 
     // Drift is slow: evaluate at block ends and interpolate across the block.
     const float drift_start = v->drift_now;
@@ -274,19 +288,11 @@ static void vco_process(FwModule* m, int n) {
     v->drift_now = drift_end;
 
     // ANALOG (skipped at 0: the arithmetic below is then the pre-6a one).
-    const float an = m->params[FW_VCO_P_ANALOG].value;
-    fw_param_advance(&m->params[FW_VCO_P_ANALOG], n);
-    const float an_curve = fw_analog_curve(an);
+    const float an = kn->an, an_curve = kn->an_curve, an_note = kn->an_note;
     const float an_d0 = v->an_drift_from; // wander, cents
     const float an_d1 = an > 0.0f ? fw_analog_wander(&v->analog, an, (float)n / sr) * an_curve * AN_WANDER_CT : 0.0f;
     v->an_drift_from = an_d1;
-    const float an_note = an_curve * AN_NOTE_CT;
 
-    // Which path: events (sync / linear FM patched, or HIGH quality), or the
-    // pre-6a one.
-    const unsigned ev_ports = (1u << FW_VCO_IN_SYNC) | (1u << FW_VCO_IN_SOFT) | (1u << FW_VCO_IN_LIN);
-    int ev = fw_quality() == FW_QUALITY_HIGH ? 2 : ((m->patched & ev_ports) ? 1 : 0);
-    if (v->force_ev >= 0) ev = v->force_ev;
     if (ev != v->ev) {
         for (int k = 0; k < FW_VCO_NUM_OUT; ++k)
             for (int i = 0; i < FW_VCO_RING; ++i) v->ring[k][i] = 0.0f;
@@ -294,18 +300,17 @@ static void vco_process(FwModule* m, int n) {
         v->pw_prev = -1.0f;
     }
     if (ev) {
-        vco_process_events(v, n, drift_start, drift_end, an, an_d0, an_d1, an_note);
+        vco_process_events(v, kn, io, sr, n, drift_start, drift_end, an, an_d0, an_d1, an_note);
         return;
     }
-    fw_param_advance(&m->params[FW_VCO_P_LINFM], n);
 
     for (int s = 0; s < n; ++s) {
-        const float coarse = fw_param_next(&m->params[FW_VCO_P_COARSE]);
-        const float fine = fw_param_next(&m->params[FW_VCO_P_FINE]);
-        const float pw_knob = fw_param_next(&m->params[FW_VCO_P_PW]);
-        const float pwm_amt = fw_param_next(&m->params[FW_VCO_P_PWM]);
-        const float fm_amt = fw_param_next(&m->params[FW_VCO_P_FM]);
-        const float drift_ct = fw_param_next(&m->params[FW_VCO_P_DRIFT]);
+        const float coarse = kn->coarse[s];
+        const float fine = kn->fine[s];
+        const float pw_knob = kn->pw[s];
+        const float pwm_amt = kn->pwm[s];
+        const float fm_amt = kn->fm[s];
+        const float drift_ct = kn->drift[s];
 
         const float w = (float)(s + 1) / (float)n;
         const float drift = drift_start + (drift_end - drift_start) * w;
@@ -352,15 +357,57 @@ static void vco_process(FwModule* m, int n) {
     }
 }
 
+static void vco_process(FwModule* m, int n) {
+    FwVco* vco = (FwVco*)m;
+    Knobs kn;
+    kn.an = m->params[FW_VCO_P_ANALOG].value;
+    fw_param_advance(&m->params[FW_VCO_P_ANALOG], n);
+    kn.an_curve = fw_analog_curve(kn.an);
+    kn.an_note = kn.an_curve * AN_NOTE_CT;
+
+    // Which path: events (sync / linear FM patched, or HIGH quality), or the
+    // pre-6a one.
+    const unsigned ev_ports = (1u << FW_VCO_IN_SYNC) | (1u << FW_VCO_IN_SOFT) | (1u << FW_VCO_IN_LIN);
+    int ev = fw_quality() == FW_QUALITY_HIGH ? 2 : ((m->patched & ev_ports) ? 1 : 0);
+    if (vco->force_ev >= 0) ev = vco->force_ev;
+    // The knobs (LINFM only matters on the event path: there it glides per
+    // sample, else it is moved on once a block, as it always was).
+    if (!ev) fw_param_advance(&m->params[FW_VCO_P_LINFM], n);
+    for (int s = 0; s < n; ++s) {
+        kn.coarse[s] = fw_param_next(&m->params[FW_VCO_P_COARSE]);
+        kn.fine[s] = fw_param_next(&m->params[FW_VCO_P_FINE]);
+        kn.pw[s] = fw_param_next(&m->params[FW_VCO_P_PW]);
+        kn.pwm[s] = fw_param_next(&m->params[FW_VCO_P_PWM]);
+        kn.fm[s] = fw_param_next(&m->params[FW_VCO_P_FM]);
+        kn.drift[s] = fw_param_next(&m->params[FW_VCO_P_DRIFT]);
+        if (ev) kn.lin[s] = fw_param_next(&m->params[FW_VCO_P_LINFM]);
+    }
+    const int nch = fw_poly_channels(m);
+    for (int c = vco->n_ch; c < nch; ++c) voice_reset(&vco->v[c]);
+    vco->n_ch = nch;
+    for (int c = 0; c < nch; ++c) {
+        Io io = {fw_in_c(m, FW_VCO_IN_PITCH, c), fw_in_c(m, FW_VCO_IN_GATE, c), fw_in_c(m, FW_VCO_IN_FM, c),
+                 fw_in_c(m, FW_VCO_IN_PWM, c),   fw_in_c(m, FW_VCO_IN_SYNC, c), fw_in_c(m, FW_VCO_IN_SOFT, c),
+                 fw_in_c(m, FW_VCO_IN_LIN, c),   {NULL, NULL, NULL, NULL}};
+        for (int k = 0; k < FW_VCO_NUM_OUT; ++k) io.out[k] = fw_out_c(m, k, c);
+        voice_process(vco, &vco->v[c], &kn, &io, ev, m->patched, n);
+    }
+    for (int k = 0; k < FW_VCO_NUM_OUT; ++k) fw_set_out_channels(m, k, nch);
+}
+
 const FwModuleClass fw_vco_class = {
-    "VCO", FW_VCO_NUM_IN, FW_VCO_NUM_OUT, FW_VCO_NUM_PARAMS, k_in, k_out, k_params, vco_reset, vco_process, NULL, 0, NULL, 0, 0, NULL, 0, NULL,
+    "VCO", FW_VCO_NUM_IN, FW_VCO_NUM_OUT, FW_VCO_NUM_PARAMS, k_in, k_out, k_params, vco_reset, vco_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
 };
 
 void fw_vco_init(FwVco* v, const char* label, float sample_rate, unsigned seed) {
-    fw_rng_seed(&v->rng, fw_seed_mix(seed, 1));
-    fw_drift_seed(&v->drift, fw_seed_mix(seed, 2));
-    fw_analog_seed(&v->analog, fw_seed_mix(seed, 3));
+    for (int c = 0; c < FW_MAX_CHANNELS; ++c) {
+        const uint32_t k = 0x1000u * (uint32_t)c; // channel 0: the mono VCO's own seeds
+        fw_rng_seed(&v->v[c].rng, fw_seed_mix(seed, 1u + k));
+        fw_drift_seed(&v->v[c].drift, fw_seed_mix(seed, 2u + k));
+    }
+    fw_analog_seed_voices(&v->v[0].analog, sizeof v->v[0], FW_MAX_CHANNELS, fw_seed_mix(seed, 3));
     fw_blep_init();
     v->force_ev = -1;
     fw_module_init(&v->m, &fw_vco_class, label, sample_rate);
+    for (int k = 0; k < FW_VCO_NUM_OUT; ++k) fw_module_poly_out(&v->m, k, v->poly[k]);
 }

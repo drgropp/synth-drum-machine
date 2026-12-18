@@ -374,7 +374,7 @@ static void strikes(int patched, float* note, double* hz) {
             fw_module_process(&g_vco.m, FW_BLOCK);
             memcpy(y + s, g_vco.m.out[FW_VCO_OUT_SINE], sizeof(float) * FW_BLOCK);
         }
-        note[k] = g_vco.analog.note;
+        note[k] = g_vco.v[0].analog.note;
         hz[k] = hz_between(y, SR / 50, on);
     }
 }

@@ -29,6 +29,7 @@
 // - Headroom (fw_analog_headroom): where VCA / MIXER start to saturate,
 //   lower as the knob goes up.
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "dsp/drift.h"
@@ -53,6 +54,15 @@ typedef struct {
 } FwAnalog;
 
 void fw_analog_seed(FwAnalog* a, uint32_t seed);
+
+// Polyphony (7a): every channel of a poly module is its own analog voice,
+// with its own parts, wander and per-note offsets. Channel 0 uses the
+// module's seed itself (so a mono patch is unchanged); channel c > 0 one
+// derived from it.
+uint32_t fw_analog_voice_seed(uint32_t seed, int channel);
+// Seed n voices: a[c] from fw_analog_voice_seed(seed, c). stride = the
+// distance between them in bytes (they sit in each voice's struct).
+void fw_analog_seed_voices(FwAnalog* a0, size_t stride, int n, uint32_t seed);
 
 // The knob's depth curve for wander and per-note variation: an^1.3
 // (0.085 at 15%, 0.41 at 50%, 1 at 100%). Once per block.

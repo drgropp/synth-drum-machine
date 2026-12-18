@@ -80,21 +80,53 @@ static void adopt(FwEngine* e) {
     publish_in_use(e);
 }
 
-// What the source of an input slot reads for samples t..t+n-1.
-static const float* slot_read(FwSrcSlot* sl, FwModule* m, int i, uint64_t t, int n, int delay) {
+// What the source of an input slot reads for samples t..t+n-1: channel 1
+// returned, its channels 2.. in *poly and its channel count in *ch.
+static const float* slot_read(FwSrcSlot* sl, FwModule* m, int i, uint64_t t, int n, int delay, const float** poly,
+                              int* ch) {
+    *poly = NULL;
+    *ch = 1;
     if (!sl->src) {
         const int from = m->cls->inputs ? m->cls->inputs[i].normal_from - 1 : -1;
-        return from >= 0 && from < i ? m->in[from] : fw_normal_buffer(m, i);
+        if (from >= 0 && from < i) { // a copy of another input: all its channels
+            *poly = m->in_poly[from];
+            *ch = m->in_ch[from];
+            return m->in[from];
+        }
+        return fw_normal_buffer(m, i);
     }
-    if (!sl->fb) return sl->src;
+    if (!sl->fb) {
+        if (sl->ch) {
+            *ch = atomic_load_explicit(sl->ch, memory_order_relaxed);
+            *poly = sl->poly;
+        }
+        return sl->src;
+    }
     for (int s = 0; s < n; ++s) sl->tmp[s] = sl->hist[(t + (uint64_t)s - (uint64_t)delay) & (FW_FB_RING - 1)];
+    for (int c = 1; c < sl->hist_ch; ++c)
+        for (int s = 0; s < n; ++s) sl->tmp_p[c - 1][s] = sl->hist_p[c - 1][(t + (uint64_t)s - (uint64_t)delay) & (FW_FB_RING - 1)];
+    if (sl->hist_ch > 1) {
+        *poly = &sl->tmp_p[0][0];
+        *ch = sl->hist_ch;
+    }
     return sl->tmp;
 }
 
 static void slot_set(FwSrcSlot* sl, FwBinding b) {
     sl->src = b.src;
     sl->fb = b.fb;
+    sl->poly = b.poly;
+    sl->ch = b.ch;
     memset(sl->hist, 0, sizeof sl->hist);
+    if (sl->hist_ch > 1) memset(sl->hist_p, 0, sizeof sl->hist_p);
+    sl->hist_ch = 1;
+}
+
+// Channel c of a source read by slot_read (the fw_in_c rule).
+static const float* chan(const float* c0, const float* poly, int ch, int c) {
+    if (c == 0 || ch <= 1) return c0;
+    if (c >= ch) return fw_zero_buffer();
+    return poly + (size_t)(c - 1) * FW_BLOCK;
 }
 
 // Point every input of one module at what it should read this sub-block,
@@ -119,20 +151,35 @@ static void bind_inputs(FwEngine* e, FwPlanEntry* pe, int n, int delay) {
             is->fade_left = fade_len;
         }
         if (b.src) patched |= 1u << i;
+        const float* cp;
+        int cch;
         if (is->fade_left <= 0) {
-            m->in[i] = slot_read(cur, m, i, e->t, n, delay);
+            m->in[i] = slot_read(cur, m, i, e->t, n, delay, &cp, &cch);
+            m->in_poly[i] = cp;
+            m->in_ch[i] = (unsigned char)cch;
             continue;
         }
-        const float* a = slot_read(&is->slot[is->cur ^ 1], m, i, e->t, n, delay);
-        const float* c = slot_read(cur, m, i, e->t, n, delay);
+        const float *ap;
+        int ach;
+        const float* a = slot_read(&is->slot[is->cur ^ 1], m, i, e->t, n, delay, &ap, &ach);
+        const float* c = slot_read(cur, m, i, e->t, n, delay, &cp, &cch);
         const int done = fade_len - is->fade_left;
+        float g[FW_BLOCK];
         for (int s = 0; s < n; ++s) {
             const float x = fw_minf((float)(done + s + 1) / (float)fade_len, 1.0f);
-            const float g = 0.5f - 0.5f * cosf(FW_PI * x);
-            is->buf[s] = a[s] + g * (c[s] - a[s]);
+            g[s] = 0.5f - 0.5f * cosf(FW_PI * x);
+            is->buf[s] = a[s] + g[s] * (c[s] - a[s]);
+        }
+        const int nch = ach > cch ? ach : cch;
+        for (int k = 1; k < nch; ++k) {
+            const float* ak = chan(a, ap, ach, k);
+            const float* ck = chan(c, cp, cch, k);
+            for (int s = 0; s < n; ++s) is->buf_p[k - 1][s] = ak[s] + g[s] * (ck[s] - ak[s]);
         }
         is->fade_left -= n;
         m->in[i] = is->buf;
+        m->in_poly[i] = nch > 1 ? &is->buf_p[0][0] : NULL;
+        m->in_ch[i] = (unsigned char)nch;
     }
     m->patched = patched;
     au->started = 1;
@@ -148,6 +195,14 @@ static void record_feedback(FwEngine* e, FwPlan* p, int n) {
                 FwSrcSlot* sl = &is->slot[j];
                 if (!sl->fb || !sl->src || (j != is->cur && is->fade_left <= 0)) continue;
                 for (int s = 0; s < n; ++s) sl->hist[(e->t + (uint64_t)s) & (FW_FB_RING - 1)] = sl->src[s];
+                if (!sl->ch) continue;
+                const int ch = atomic_load_explicit(sl->ch, memory_order_relaxed);
+                for (int c = 1; c < FW_MAX_CHANNELS; ++c) {
+                    if (c >= ch && c >= sl->hist_ch) break;
+                    const float* src = c < ch ? sl->poly + (size_t)(c - 1) * FW_BLOCK : fw_zero_buffer();
+                    for (int s = 0; s < n; ++s) sl->hist_p[c - 1][(e->t + (uint64_t)s) & (FW_FB_RING - 1)] = src[s];
+                }
+                if (ch > sl->hist_ch) sl->hist_ch = ch; // (channels that went away read 0 V)
             }
         }
     }

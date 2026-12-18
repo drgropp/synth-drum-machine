@@ -23,11 +23,19 @@ enum { FW_VCA_OUT_AUDIO, FW_VCA_NUM_OUT };
 enum { FW_VCA_P_GAIN, FW_VCA_P_RESPONSE, FW_VCA_P_VEL_AMT, FW_VCA_P_ANALOG, FW_VCA_NUM_PARAMS };
 
 typedef struct {
-    FwModule m;
-    float vel_now;   // smoothed velocity, 0..1
-    float vel_coeff;
+    float vel_now; // smoothed velocity, 0..1
     FwAnalog analog;
     FwSat sat;
+} FwVcaVoice;
+
+// Poly (7a): one VCA per channel, each its own analog part.
+typedef struct {
+    FwModule m;
+    float vel_coeff;
+    uint32_t seed;
+    int n_ch;
+    FwVcaVoice v[FW_MAX_CHANNELS];
+    float poly[FW_VCA_NUM_OUT][FW_MAX_CHANNELS - 1][FW_BLOCK];
 } FwVca;
 
 extern const FwModuleClass fw_vca_class;

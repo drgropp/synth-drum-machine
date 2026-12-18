@@ -132,13 +132,13 @@ void test_vco_antialiasing(void) {
     for (int w = 0; w < 3; ++w) {
         // Before 6a (and ECO with no sync / lin FM): the pre-6a code.
         make_vco(&v, &p, (float)log2(f0 / FW_C4_HZ));
-        v.phase = 0.0;
+        v.v[0].phase = 0.0;
         v.force_ev = 0;
         tu_render(&v.m, outs[w], blep, n, NULL, NULL);
         // ECO's event path (used once sync or lin FM is patched): the same
         // 2-sample kernel, so the same output to float rounding.
         make_vco(&v, &p, (float)log2(f0 / FW_C4_HZ));
-        v.phase = 0.0;
+        v.v[0].phase = 0.0;
         v.force_ev = 1;
         tu_render(&v.m, outs[w], ev1, n, NULL, NULL);
         float diff = 0.0f;
@@ -146,7 +146,7 @@ void test_vco_antialiasing(void) {
         CHECK(diff < 1e-3f);
         // HIGH: the 6-sample kernel (2 samples late).
         make_vco(&v, &p, (float)log2(f0 / FW_C4_HZ));
-        v.phase = 0.0;
+        v.v[0].phase = 0.0;
         v.force_ev = 2;
         tu_render(&v.m, outs[w], ev1, n, NULL, NULL);
         double ph = 0.0, dt = f0 / SR;
@@ -245,8 +245,8 @@ typedef struct {
 static void render_sync(SyncPair* s, int soft, double fm_hz, double ratio, int force, int out, float* y, int n) {
     make_vco(&s->master, &s->mp, (float)log2(fm_hz / FW_C4_HZ));
     make_vco(&s->slave, &s->sp, (float)log2(fm_hz * ratio / FW_C4_HZ));
-    s->master.phase = 0.0;
-    s->slave.phase = 0.3;
+    s->master.v[0].phase = 0.0;
+    s->slave.v[0].phase = 0.3;
     s->master.force_ev = 0;
     s->slave.force_ev = force;
     const int port = soft ? FW_VCO_IN_SOFT : FW_VCO_IN_SYNC;
@@ -358,7 +358,7 @@ void test_vco_linear_fm(void) {
     int backwards = 0;
     for (int force = 1; force <= 2; ++force) {
         make_vco(&v, &p, (float)log2(f0 / FW_C4_HZ));
-        v.phase = 0.0;
+        v.v[0].phase = 0.0;
         v.force_ev = force;
         fw_param_set_value(&v.m.params[FW_VCO_P_LINFM], 1.0f);
         fw_param_snap(&v.m.params[FW_VCO_P_LINFM]);

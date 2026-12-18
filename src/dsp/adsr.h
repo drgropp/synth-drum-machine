@@ -18,10 +18,17 @@ enum { FW_ADSR_P_ATTACK, FW_ADSR_P_DECAY, FW_ADSR_P_SUSTAIN, FW_ADSR_P_RELEASE, 
 typedef enum { FW_ENV_IDLE, FW_ENV_ATTACK, FW_ENV_DECAY, FW_ENV_SUSTAIN, FW_ENV_RELEASE } FwEnvStage;
 
 typedef struct {
-    FwModule m;
     FwEnvStage stage;
     float level; // 0..1
     int gate_high, trig_high;
+} FwAdsrVoice;
+
+// Poly (7a): one envelope per channel of gate / trig.
+typedef struct {
+    FwModule m;
+    FwAdsrVoice v[FW_MAX_CHANNELS];
+    int n_ch; // channels running
+    float poly[FW_ADSR_NUM_OUT][FW_MAX_CHANNELS - 1][FW_BLOCK];
 } FwAdsr;
 
 extern const FwModuleClass fw_adsr_class;

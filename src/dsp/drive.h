@@ -30,9 +30,12 @@ typedef struct {
     float dry[FW_DRV_DRY_DELAY];
 } FwDriveChan;
 
+// Poly (7a): channel k of l / r runs through ch[2k] / ch[2k + 1].
 typedef struct {
     FwModule m;
-    FwDriveChan ch[2];
+    FwDriveChan ch[2 * FW_MAX_CHANNELS];
+    int n_ch;
+    float poly[FW_DRV_NUM_OUT][FW_MAX_CHANNELS - 1][FW_BLOCK];
     int dry_pos;
     float dc_r;
     int force_1x; // tests: the curve at the base rate (aliasing comparison)

@@ -64,7 +64,7 @@ void test_adsr_stages(void) {
     int t_rel = first_at_or_below(y + n_on, n_off, 0.0f);
     CHECK_NEAR(t_rel, 0.200 * SR, 0.200 * SR * 0.15);
     CHECK(y[n_on + n_off - 1] == 0.0f);
-    CHECK(a.stage == FW_ENV_IDLE);
+    CHECK(a.v[0].stage == FW_ENV_IDLE);
     // Range 0..10 V, and no clicks: the biggest step is the fast attack's.
     float lo = 0, hi = 0;
     for (int i = 0; i < n_on + n_off; ++i) {

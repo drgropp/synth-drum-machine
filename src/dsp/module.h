@@ -21,9 +21,19 @@
 // MIDI-TRIG modules, the clock). The engine calls it on the audio thread
 // between blocks, at the sample the message is due.
 //
-// Polyphony (milestone 7): ports and cables are mono now. A port will gain a
-// channel count (up to FW_MAX_CHANNELS) with one buffer per channel; cables
-// already carry a channel count in the patch engine.
+// Polyphony (milestone 7a): a cable carries 1 to FW_MAX_CHANNELS channels.
+// Channel 1 (index 0) is always the plain buffer: out[j] / in[i], so a mono
+// module reads and writes exactly what it always did. A poly-aware module
+// (FW_MODF_POLY) also owns buffers for channels 2..16 of its poly outputs
+// and points poly_out[j] at them, and says each sub-block how many channels
+// it wrote (fw_set_out_channels). The engine hands every input its source's
+// channel count (in_ch) and channels 2.. (in_poly). The rules:
+//   - a poly-aware module processes each channel on its own; it runs as many
+//     channels as its widest input (fw_poly_channels), a mono input feeding
+//     every channel, a poly input with fewer channels giving 0 V beyond them
+//     (fw_in_c);
+//   - a mono-only module given a poly cable uses channel 1 (it only reads in[i]);
+//   - mixers and OUTPUT sum all channels.
 //
 // Data (milestone 5): besides its params, a module may own an array of
 // 32-bit words that are part of the patch: step patterns, a scale. They are
@@ -45,7 +55,7 @@
 #include "dsp/param.h"
 
 #define FW_BLOCK 64
-#define FW_MAX_IN 8
+#define FW_MAX_IN 16
 #define FW_MAX_OUT 24
 #define FW_MAX_PARAMS 24
 #define FW_MAX_CHANNELS 16 // polyphonic cables, milestone 7 (mono for now)
@@ -70,6 +80,7 @@ struct FwMidiMsg; // midi/midi.h
 // Module flags.
 #define FW_MODF_MIDI_CLAIMS_NOTES 1u // its midi() may claim notes (others then don't get them)
 #define FW_MODF_GAMEPAD 2u           // its midi() takes game-controller events (midi/gamepad.h)
+#define FW_MODF_POLY 4u              // poly-aware: processes each channel of its inputs (see above)
 
 typedef struct FwModuleClass {
     const char* name; // type name, e.g. "VCO"
@@ -114,6 +125,17 @@ struct FwModule {
     float out[FW_MAX_OUT][FW_BLOCK];
     FwParam params[FW_MAX_PARAMS];
     unsigned patched;                      // bit i: input i has a cable
+    // Polyphony (see above). Outputs: channel c > 0 of output j is at
+    // poly_out[j] + (c - 1) * FW_BLOCK (NULL: a mono-only output); out_ch[j]
+    // is how many channels it carries now (1 for mono; read by the UI too).
+    float* poly_out[FW_MAX_OUT];
+    atomic_uchar out_ch[FW_MAX_OUT];
+    // Inputs, set by the engine before each process(): channel c > 0 of input
+    // i is at in_poly[i] + (c - 1) * FW_BLOCK while in_ch[i] > c.
+    const float* in_poly[FW_MAX_IN];
+    unsigned char in_ch[FW_MAX_IN];
+    const FwModule* in_src[FW_MAX_IN]; // (tests' direct patching only: fw_connect_poly)
+    unsigned char in_src_port[FW_MAX_IN];
     float normals[FW_MAX_IN][FW_BLOCK];    // constant buffers for non-zero normals
     atomic_uint data_seq;                  // data writes: odd while a write is under way
 };
@@ -146,6 +168,37 @@ int fw_find_output(const FwModule* m, const char* name);
 int fw_find_param(const FwModule* m, const char* name);
 
 static inline void fw_module_process(FwModule* m, int n) { m->cls->process(m, n); }
+
+// --- polyphony helpers (audio thread) ---
+// Channel c of input i: a mono input is the same for every channel; a poly
+// one gives 0 V on channels it doesn't carry.
+static inline const float* fw_in_c(const FwModule* m, int i, int c) {
+    if (c == 0 || m->in_ch[i] <= 1) return m->in[i];
+    if (c >= m->in_ch[i]) return fw_zero_buffer();
+    return m->in_poly[i] + (size_t)(c - 1) * FW_BLOCK;
+}
+static inline float* fw_out_c(FwModule* m, int j, int c) {
+    return c == 0 ? m->out[j] : m->poly_out[j] + (size_t)(c - 1) * FW_BLOCK;
+}
+static inline int fw_in_channels(const FwModule* m, int i) { return m->in_ch[i] ? m->in_ch[i] : 1; }
+// The widest of all inputs (1 when everything is mono).
+int fw_poly_channels(const FwModule* m);
+// The same over the inputs in mask (bit i = input i).
+int fw_poly_channels_of(const FwModule* m, unsigned mask);
+static inline void fw_set_out_channels(FwModule* m, int j, int n) {
+    atomic_store_explicit(&m->out_ch[j], (unsigned char)n, memory_order_relaxed);
+}
+static inline int fw_out_channels(const FwModule* m, int j) {
+    return atomic_load_explicit(&((FwModule*)m)->out_ch[j], memory_order_relaxed);
+}
+// Give output j channel storage (a poly-aware module's init): buf holds
+// FW_MAX_CHANNELS - 1 blocks.
+void fw_module_poly_out(FwModule* m, int j, float (*buf)[FW_BLOCK]);
+// Direct patching of a poly source into a standalone module (tests): what
+// the engine does for a cable.
+void fw_connect_poly(FwModule* src, int src_out, FwModule* dst, int dst_in);
+// Tests: refresh the channel counts of inputs patched with fw_connect_poly.
+void fw_poly_refresh(FwModule* dst);
 
 // --- data words (any thread; writes from one thread, the UI) ---
 static inline int fw_data_count(const FwModule* m) { return m->cls->n_data; }

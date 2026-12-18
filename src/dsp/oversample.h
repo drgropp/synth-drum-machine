@@ -97,4 +97,35 @@ float fw_osn_latency(int factor);
 const float* fw_osa_kernel(void);
 const float* fw_os2_kernel(void);
 
+// ---------------------------------------------------------------- four at once (7a)
+//
+// Four FwOversamplers run side by side, one per SIMD lane (dsp/simd.h): the
+// same filters, the same order of operations, so each lane's output is bit
+// for bit its own FwOversampler's. The voices keep their own FwOversampler
+// (the state that lasts); a block gathers four of them into the lanes and
+// scatters them back after (the windows are re-based: same content).
+
+typedef struct {
+    float hist[FW_OSA_PHASE * 2][4];
+    int pos;
+} FwFirLineA4;
+
+typedef struct {
+    float hist[FW_OS2_PHASE * 2][4];
+    int pos;
+} FwFirLine24;
+
+typedef struct {
+    FwFirLineA4 a_up, a_down_a, a_down_b;
+    FwFirLine24 b_up, b_down_a, b_down_b;
+    int factor; // 2 or 4: every lane's (they must agree)
+} FwOversampler4;
+
+// v[lane]: the four voices' oversamplers, all at the same factor.
+void fw_osn4_gather(FwOversampler4* o, FwOversampler* const v[4]);
+void fw_osn4_scatter(const FwOversampler4* o, FwOversampler* const v[4]);
+// In and out lane-interleaved: x[lane]; out[k * 4 + lane], k < factor.
+void fw_osn4_up(FwOversampler4* o, const float* x, float* out);
+void fw_osn4_down(FwOversampler4* o, const float* in, float* y);
+
 #endif

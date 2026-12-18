@@ -129,15 +129,56 @@ Each milestone ends with all tests passing and a commit.
 - **REVERB**: algorithmic plate / hall: SIZE, DECAY, DAMPING, PRE-DELAY,
   MIX.
 - **DRIVE**: saturation / distortion (SOFT, HARD, FOLD, TUBE) with tone;
-  its curves shared for milestone 8.
+  its curves shared for the multiband module (milestone 14).
 - **ANALOG**: a VCO `gate` input, so every new strike (the same key too)
   gets its own small offset; patched in the built-in patches.
 
-## 7. Polyphony + instrument-lab link
-- Polyphonic voices.
+## 7a. Polyphony  ✅
+- **Poly cables**: a cable carries 1-16 channels (channel 1 is the mono
+  signal it always was); a cable with more than one is drawn thicker, its
+  channel count on it. Rules: a poly-aware module processes each channel on
+  its own; a mono-only module given a poly cable uses channel 1; mixers and
+  OUTPUT sum all channels.
+- **Poly-aware**: VCO, VCF, LADDER, ADSR, VCA, NOISE, LFO (POLY PHASE:
+  same / spread / random), QUANTIZER, S&H, DRIVE, MIXER (MODE SUM / POLY).
+  Per-voice ANALOG: each channel its own part (tolerances, drift), so a
+  chord sounds like separate analog voices.
+- **MERGE**, **SPLIT**, **POLY SUM** (to mono and stereo, voices spread).
+- **MIDI-CV poly**: CHANNELS 1-16 (1 = the mono module, unchanged); ALLOC
+  rotate / reuse / lowest; click-free stealing; UNISON with DETUNE and
+  SPREAD (a `pan` output per voice); bend and wheel on every voice; the
+  sustain pedal (CC 64) holds voices.
+- **SIMD**: `dsp/simd.h` (SSE2, NEON-ready, plain C fallback); LADDER and
+  the analog saturator run four voices per lane group, bit-identical to
+  their plain C path, about 2x faster.
+- Built-in **poly pad** and **unison lead**. Every pre-7a patch renders
+  bit-identically (the null test).
+
+## 7b. Instrument-lab link
 - Link to `../instrument-lab` over MIDI.
 
-## 8. Multiband distortion module
+## 8. Global tuning + free pitch
+
+## 9. FREE TIME module
+
+## 10. Analog UI restyle
+
+## 11. Recreation modules
+- Modules that recreate the sound and behavior of instruments I like, with
+  an original design and original names: never copied branding, code or
+  samples.
+
+## 12. SAMPLER
+- Sample player (load, pitch, loop, envelope). Needed by TAPE KEYS.
+
+## 13. TAPE KEYS
+- Tape-replay keys on top of SAMPLER, using my own recorded samples: one
+  tape per key, wow / flutter / wear, and a note time limit (a key plays
+  until its tape runs out).
+
+## 14. Multiband distortion module
+- In the spirit of Ohmicide-style multiband distortion (a reference only:
+  the module gets its own original name and design).
 - Band splitting (phase-coherent crossovers).
 - Per-band gate, dynamics, distortion, and feedback.
 - Modulation of all of the above.
@@ -167,17 +208,14 @@ MIDI-played, saved in the patch).
   lights on the panel. Read once a frame (press -> sound jitter measured:
   0-17 ms, worse on a slow frame); next step if wanted: a dedicated fast
   controller-reading thread.
-- **SAMPLER**: sample player (load, pitch, loop, envelope). Needed by TAPE KEYS.
-- **TAPE KEYS**: tape-replay keys on top of SAMPLER, using my own recorded
-  samples: one tape per key, wow / flutter / wear, and a note time limit
-  (a key plays until its tape runs out).
-- **Future recreations**: modules that recreate the sound and behavior of
-  instruments I like, with an original design and original names: never
-  copied branding, code or samples.
+- **SAMPLER**: milestone 12.
+- **TAPE KEYS**: milestone 13 (on top of SAMPLER).
+- **Recreations**: milestone 11.
 
 ## Future
 - Plugin build (CLAP / VST3).
 - More drum voices (toms, clap, rim, cymbal) and more models for SNARE and
   HAT, on the same model system as the kick.
 - Hardware port (Daisy / Teensy).
-- SIMD optimization.
+- More SIMD (7a did LADDER and the analog saturator): the VCO, VCF and
+  DRIVE poly loops; a NEON build (padapp, a Daisy / Teensy pedal).

@@ -813,20 +813,31 @@ static bool cable_touches_hover(const RackUi* r, const FwCable* c) {
                            : c->dst_id == r->hover.node && c->dst_port == r->hover.port;
 }
 
+// The channels a cable carries now (7a: poly cables), from its source's
+// output (an atomic the audio thread writes).
+static int cable_channels(const RackUi* r, const FwCable* c) {
+    const FwNode* n = fw_graph_node(&r->engine->graph, c->src_id);
+    return n && n->m ? fw_out_channels(n->m, c->src_port) : 1;
+}
+
 static void draw_cables(RackUi* r) {
     const FwGraph* g = &r->engine->graph;
     const float z = r->view.zoom;
-    const float thick = fmaxf(2.0f, 4.2f * z);
+    const float thin = fmaxf(2.0f, 4.2f * z);
     const unsigned char alpha = (unsigned char)(255 * r->cable_opacity);
-    // Three passes over all cables (shadows, cables, plugs): no state change
-    // between draws, so raylib sends each pass as one batch.
-    for (int pass = 0; pass < 3; ++pass) {
+    // Four passes over all cables (shadows, cables, plugs, poly channel
+    // counts): no state change between draws, so raylib sends each pass as
+    // one batch. A poly cable (more than one channel) is drawn thicker, its
+    // channel count at its middle.
+    for (int pass = 0; pass < 4; ++pass) {
         for (int i = 0; i < g->n_cables; ++i) {
             const FwCable* c = &g->cable[i];
             Vector2 a, b, c1, c2;
             if (!jack_screen(r, c->src_id, 1, c->src_port, &a) || !jack_screen(r, c->dst_id, 0, c->dst_port, &b))
                 continue;
             const bool hot = i == r->hover_cable || cable_touches_hover(r, c);
+            const int ch = cable_channels(r, c);
+            const float thick = ch > 1 ? thin * 1.9f : thin;
             Color col = rack_ui_cable_color(rk_cable_color(&r->edit, c->dst_id, c->dst_port));
             col.a = hot ? 255 : alpha;
             cable_ctrl(r, a, b, &c1, &c2);
@@ -837,13 +848,21 @@ static void draw_cables(RackUi* r) {
                                              thick, (Color){0, 0, 0, (unsigned char)(90 * r->cable_opacity)});
             } else if (pass == 1) {
                 fd_bezier(a, c1, c2, b, hot ? thick * 1.35f : thick, col);
-            } else {
+            } else if (pass == 2) {
                 for (int e = 0; e < 2; ++e) {
                     const Vector2 p = e ? b : a;
                     fd_circle(p, 6.0f * z, (Color){col.r / 2, col.g / 2, col.b / 2, col.a});
                     fd_circle(p, 4.6f * z, col);
                     fd_circle(p, 2.0f * z, (Color){10, 10, 10, col.a});
                 }
+            } else if (ch > 1) {
+                const Vector2 m = bezier(a, c1, c2, b, 0.5f);
+                char buf[4];
+                snprintf(buf, sizeof buf, "%d", ch);
+                const int fs = (int)fmaxf(8.0f, 10.0f * z);
+                fd_circle(m, fmaxf(6.0f, 8.0f * z), (Color){12, 12, 14, col.a});
+                fd_ring(m, fmaxf(6.0f, 8.0f * z) - 1.2f * z, fmaxf(6.0f, 8.0f * z), 0.0f, 360.0f, col);
+                DrawText(buf, (int)(m.x - MeasureText(buf, fs) / 2.0f), (int)(m.y - fs / 2.0f), fs, col);
             }
         }
     }
@@ -873,6 +892,7 @@ static uint64_t cable_key(const RackUi* r) {
     h = mix64(h, fbits(r->view.screen.w) | ((uint64_t)fbits(r->view.screen.h) << 32));
     h = mix64(h, fbits(r->view.screen.x) | ((uint64_t)fbits(r->view.screen.y) << 32));
     h = mix64(h, (uint64_t)(r->hover_cable + 1));
+    for (int i = 0; i < g->n_cables; ++i) h = mix64(h, (uint64_t)cable_channels(r, &g->cable[i])); // poly cables
     if (r->hover.kind == RK_HIT_JACK)
         h = mix64(h, ((uint64_t)(unsigned)r->hover.node << 8) | ((uint64_t)r->hover.is_out << 7) | (uint64_t)r->hover.port);
     return h;

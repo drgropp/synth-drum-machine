@@ -127,6 +127,24 @@ int g_failures = 0;
     X(test_pads_record_without_clock) \
     X(test_pads_record_pass_undo)     \
     X(test_pads_labels)               \
+    X(test_null_7a) \
+    X(test_poly_channel_propagation) \
+    X(test_poly_noise_lfo_channels) \
+    X(test_poly_vco_voices) \
+    X(test_poly_analog_per_voice) \
+    X(test_poly_summing) \
+    X(test_poly_split_merge) \
+    X(test_poly_midi_cv_alloc) \
+    X(test_poly_steal_no_click) \
+    X(test_poly_unison) \
+    X(test_poly_sustain_bend_mod) \
+    X(test_poly_builtin_patches) \
+    X(test_poly_engine_rules) \
+    X(test_poly_engine_live_edit) \
+    X(test_poly_16_voices_no_alloc) \
+    X(test_poly_ladder_simd) \
+    X(test_poly_simd_ops) \
+    X(test_poly_cpu_table) \
     X(test_gamepad_edges) \
     X(test_gamepad_hot_plug) \
     X(test_gamepad_triggers_untouched) \

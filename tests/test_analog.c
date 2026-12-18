@@ -95,11 +95,11 @@ static FwEngine g_na, g_nb;
 
 static const FwAnalog* analog_of(const FwNode* n) {
     const char* t = n->type->name;
-    if (strcmp(t, "VCO") == 0) return &((const FwVco*)n->m)->analog;
-    if (strcmp(t, "VCF") == 0) return &((const FwVcf*)n->m)->analog;
-    if (strcmp(t, "LADDER") == 0) return &((const FwLadder*)n->m)->analog;
-    if (strcmp(t, "VCA") == 0) return &((const FwVca*)n->m)->analog;
-    if (strcmp(t, "MIXER") == 0) return &((const FwMixer*)n->m)->analog;
+    if (strcmp(t, "VCO") == 0) return &((const FwVco*)n->m)->v[0].analog;
+    if (strcmp(t, "VCF") == 0) return &((const FwVcf*)n->m)->v[0].analog;
+    if (strcmp(t, "LADDER") == 0) return &((const FwLadder*)n->m)->v[0].analog;
+    if (strcmp(t, "VCA") == 0) return &((const FwVca*)n->m)->v[0].analog;
+    if (strcmp(t, "MIXER") == 0) return &((const FwMixer*)n->m)->v[0].analog;
     return NULL;
 }
 
@@ -214,7 +214,7 @@ void test_analog_vco_tuning_and_drift(void) {
         tu_render(&v.m, FW_VCO_OUT_SINE, y, n, NULL, NULL);
         cents[k] = 1200.0 * log2(zc_hz(y + 1000, n - 1000) / FW_C4_HZ);
     }
-    const double part = 12.0 * v.analog.tol[0];
+    const double part = 12.0 * v.v[0].analog.tol[0];
     printf("    VCO ANALOG: tuning off by %+.3f / %+.2f / %+.2f cents at 0 / 0.5 / 1 (this part: %+.2f cents at full, "
            "plus drift)\n", cents[0], cents[1], cents[2], part);
     CHECK(fabs(cents[0]) < 0.05);
@@ -413,7 +413,7 @@ void test_vca_mixer_saturation(void) {
     v.m.in[FW_VCA_IN_CV] = cv.buf;
     Sine s = {&in, 0.0, 6987.0, 10.0};
     tu_render(&v.m, FW_VCA_OUT_AUDIO, y, n + skip, sine_feed, &s);
-    const float g = 1.0f + 0.122f * v.analog.tol[0];             // the part's gain (vca.c AN_GAIN)
+    const float g = 1.0f + 0.122f * v.v[0].analog.tol[0];             // the part's gain (vca.c AN_GAIN)
     const double hr = fw_analog_headroom(FW_VCA_HEADROOM_V, 1.0f); // and the headroom at full
     for (int i = 0; i < n + skip; ++i) {
         const double x = 10.0 * sin(2.0 * 3.14159265358979323846 * 6987.0 * i / NSR) * g / hr;

@@ -1,4 +1,5 @@
 #include "dsp/output.h"
+#include "dsp/mixer.h"
 
 #include <math.h>
 #include <string.h>
@@ -57,7 +58,9 @@ static void out_reset(FwModule* m) {
 
 static void out_process(FwModule* m, int n) {
     FwOutput* o = (FwOutput*)m;
-    const float* src[2] = {m->in[FW_OUT_IN_L], m->in[FW_OUT_IN_R]}; // R is normalled to L
+    // R is normalled to L; every channel of a poly cable is summed (7a).
+    float sum_l[FW_BLOCK], sum_r[FW_BLOCK];
+    const float* src[2] = {fw_mix_sum_channels(m, FW_OUT_IN_L, sum_l, n), fw_mix_sum_channels(m, FW_OUT_IN_R, sum_r, n)};
     float peak[2] = {0.0f, 0.0f};
     float peak_pre = 0.0f;
 

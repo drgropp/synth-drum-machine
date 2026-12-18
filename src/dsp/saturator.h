@@ -22,5 +22,9 @@ typedef struct {
 void fw_sat_init(FwSat* s);
 // In place over a block of n samples (amount constant for the block).
 void fw_sat_block(FwSat* s, float* x, int n, float amount, float range_v, float sample_rate);
+// Poly (7a): fw_sat_block on `count` voices (s[i] over x[i]), four at a time
+// in SIMD lanes (dsp/simd.h) where they can be: bit for bit the same.
+void fw_sat_block_poly(FwSat* const* s, float* const* x, int count, int n, float amount, float range_v,
+                       float sample_rate);
 
 #endif

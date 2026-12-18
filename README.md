@@ -40,7 +40,8 @@ built-in copy of it if that file is missing (`patches/mine/default.fwp`, if
 there, wins: your own saved default). LOAD lists the `.fwp` files in
 sections: `patches/` itself (the shipped patches), `patches/mine/` (yours),
 every other subfolder of `patches/` (A–Z, nested ones too), then the
-built-in patches (*default*, *keys and drums* and *sync lead*), which load
+built-in patches (*default*, *keys and drums*, *sync lead*, *poly pad*
+and *unison lead*), which load
 even without the folder; the wheel scrolls a long list.
 
 **Your patches live in `patches/mine/`.** SAVE AS always writes there.
@@ -60,8 +61,10 @@ it all, saves four screenshots (`build/smoke.png` mid cable drag,
 `build/smoke-browser.png` with the module browser searching "seq",
 `build/smoke-graph.png` with the F12 graph list, `build/smoke-steps.png`
 zoomed on the sequencers with a step menu open; last, it loads the built-in
-sync lead, plays a note and saves `build/smoke-synclead.png`; and
-`build/smoke-load.png` shows the LOAD dialog's sections) and exits; it never
+sync lead, plays a note and saves `build/smoke-synclead.png`;
+`build/smoke-load.png` shows the LOAD dialog's sections; after the 6b and
+GAMEPAD steps it loads the built-in poly pad, plays a four-note chord and
+saves `build/smoke-polypad.png` with the poly cables) and exits; it never
 touches the MIDI settings file or `patches/`):
 
 ```sh
@@ -355,7 +358,7 @@ removed), TONE (a tilt around 800 Hz after the curve, flat at 50%), MIX
 LEVEL. A full-scale input stays near its level as DRIVE goes up; at DRIVE
 0 a small signal passes at unity. The curves live in `dsp/shaper.h` as
 plain inline functions (slope 1 at 0, bounded), ready to be reused by the
-multiband distortion module of milestone 8.
+multiband distortion module (milestone 14).
 
 Measured (`tests/test_fx.c`), a 2.9 kHz sine driven hard, strongest alias
 re the fundamental: DRIVE HARD −20.3 dB at 1x → −45.6 dB at ECO and HIGH
@@ -375,6 +378,103 @@ test run):
 | KICK + COLOUR 100% / WIDTH 100% | 2.0 | 2.0–2.1 |
 
 (KICK keeps its own fixed 2x oversampling at both qualities.)
+
+## Polyphony (milestone 7a)
+
+A cable carries **1 to 16 channels**. Channel 1 is the plain signal a cable
+always carried, so every mono patch is exactly what it was (the null test
+renders every pre-7a built-in and saved patch bit for bit the same). A
+cable carrying more than one channel is drawn **thicker**, its channel
+count on it.
+
+**The rules**
+- A **poly-aware** module processes each channel on its own, with its own
+  state (a voice per channel). Its channel count is the most any of its
+  inputs carries; a mono cable into one of its inputs feeds every channel
+  (one LFO on every voice's cutoff), a poly cable with fewer channels than
+  the module has gives 0 V on the rest.
+- A **mono-only** module (CLOCK, the sequencers, the drums, EPIANO, DELAY,
+  CHORUS, REVERB, MIX ...) given a poly cable uses **channel 1**.
+- **Mixers and OUTPUT sum all channels**: MIXER in MODE SUM (the default)
+  and OUTPUT add a poly cable's channels into their mono mix; MIXER in MODE
+  POLY mixes channel by channel (two poly VCOs into one poly mix).
+
+**Poly-aware modules**: VCO, VCF, LADDER, ADSR, VCA, NOISE (CHANNELS: that
+many independent noises), LFO (CHANNELS, and POLY PHASE: *same* = in
+step, *spread* = phases spread evenly across the channels, *random* = a
+random phase per channel), QUANTIZER, S&H, DRIVE, MIXER, and MIDI-CV.
+**ANALOG is per voice**: channel 1 is the module's own part (so mono is
+unchanged) and every other channel gets its own tolerances, drift and
+per-note scatter from the seed, so a chord sounds like separate analog
+voices, not one voice copied.
+
+**New modules** (browser section POLY)
+- **MERGE**: up to 16 mono cables into one poly cable, input *k* = channel
+  *k*. CHANNELS 0 = auto (up to the highest patched input), or exactly
+  1-16 (unpatched inputs 0 V).
+- **SPLIT**: a poly cable back into 16 mono outputs (outputs past its
+  channel count are 0 V); a light shows the count.
+- **POLY SUM**: a poly cable down to `mono` (all channels summed, x LEVEL)
+  and stereo `l` / `r`: each channel placed equal-power, by the `pan` input
+  if patched (MIDI-CV's per-voice pan, for unison) or spread by channel
+  number (channel 1 left ... the last right), SPREAD scaling either.
+
+**MIDI-CV poly mode**
+- **CHANNELS** 1-16: 1 is the mono module exactly as before (old patches
+  load unchanged); more makes `pitch`, `gate`, `retrig`, `vel` and the new
+  `pan` output poly cables. `mod` and `bend` stay one channel (every voice
+  reads it).
+- **ALLOC** chooses the voice for a new note: *rotate* (the next one round
+  the ring), *reuse* (the voice that last played that note, else the one
+  released longest ago), *lowest* (the lowest free one). A key already
+  sounding restarts its own voice. With every voice busy the oldest note is
+  **stolen**, a note held only by the pedal first.
+- **Stealing without clicks**: the stolen voice's gate drops for 1 ms at
+  its old pitch, then pitch, gate and retrig move together; envelopes go on
+  from where they are and the oscillator's phase never jumps (measured: the
+  largest sample step during a steal is the new note's own sine slope).
+- **UNISON** *U* stacks *U* channels on every note (CHANNELS / *U* notes at
+  once), spread over ±**DETUNE** cents and, on `pan`, over ±**SPREAD** of
+  the stereo field. With room for one note only (CHANNELS = UNISON) it
+  plays like a mono lead: last-note priority, legato, RETRIG, GLIDE.
+- **Pitch bend** and the **mod wheel** act on every voice; the **sustain
+  pedal** (CC 64) holds released voices until it comes up (CHANNELS 1
+  ignores the pedal, as the mono module always did).
+
+**Built-in patches**: **poly pad** (MIDI-CV 8 voices -> two VCOs detuned
+±7 cents -> MIXER POLY -> LADDER -> ADSR / VCA per voice -> POLY SUM ->
+CHORUS -> REVERB) and **unison lead** (one note x 7 unison voices, DETUNE
+18, SPREAD 85% -> VCO -> LADDER -> VCA -> POLY SUM by MIDI-CV's pan).
+
+**SIMD.** `src/dsp/simd.h` is a four-float vector type with SSE2 (x86-64),
+NEON (AArch64: padapp, a Daisy / Teensy pedal later) and plain C back ends,
+chosen at compile time (`-DFW_SIMD_PLAIN` forces plain C). Its operations
+are the IEEE ones the scalar code does, in the same order, and C17 mode
+does not fuse multiply-adds, so a lane computes bit for bit what the plain C
+code computes. LADDER (filter, oversampler) and the analog saturator (VCA,
+MIXER POLY) run four voices per lane group in poly; mono stays on the plain
+path. **SIMD vs plain C: worst difference 0** over 2 / 5 / 8 / 16 voices at
+1x, 2x and 4x (stated tolerance 1e-6 V, for other back ends). Speed-up at
+16 voices, interleaved best-of runs: LADDER 1.95x (ECO) / 2.4x (HIGH), the
+saturator 2.0x.
+
+**CPU** (`fernwire_tests cpu_table`), % of one core on this laptop at
+48 kHz, whole engine, every voice sounding, best of three 1-second runs
+(measured with another Fernwire running; a cold run is a little lower):
+
+| | ECO | HIGH |
+|---|---|---|
+| poly pad, 1 voice | 15-17% | 20-21% |
+| poly pad, 8 voices | 43-44% | 63-68% |
+| poly pad, 16 voices | 87-93% | 127-138% |
+| LADDER alone, 16 voices, SSE2 | 23-25% | 33-35% |
+| LADDER alone, 16 voices, plain C | 42-44% | 74-84% |
+
+Per voice the poly pad's cost is now mostly its two VCOs (32 oscillators at
+16 voices; the HIGH event-timed BLEP path is about twice ECO's), then
+LADDER, VCA and MIXER. **16 voices of the poly pad do not fit in real time
+at HIGH on this laptop: use ECO for 16-voice chords**, or 8 voices at HIGH.
+The VCO's SIMD path is the next step (ROADMAP, Future).
 
 ## Sequencers and the drum machine
 
@@ -980,7 +1080,7 @@ re-renders the visible panels once.
 | File | What it does |
 |---|---|
 | `VISION.md` | Product vision and priorities |
-| `ROADMAP.md` | Milestones 1–8 and future work |
+| `ROADMAP.md` | Milestones 1–14 and future work |
 | `README.md` | This file: build, play, architecture, file list |
 | `Makefile` | Builds the app and tests; enforces the dsp rules (`check-dsp`) |
 | `.gitignore` | Ignores `build/`, `recordings/`, screenshots |
@@ -994,10 +1094,12 @@ re-renders the visible panels once.
 | `src/dsp/drift.h/.c` | Smooth random wander for analog drift (ported from instrument-lab) |
 | `src/dsp/vco.h/.c` | VCO: saw, pulse+PWM, triangle, sine; 1 V/oct, coarse/fine, expo + through-zero linear FM, hard / soft sync, event-timed BLEP/BLAMP corrections, drift, ANALOG |
 | `src/dsp/vcf.h/.c` | VCF: TPT state-variable resonant filter (LP/BP/HP), cutoff CV, keytracking, oversampled DRIVE mode, ANALOG |
-| `src/dsp/ladder.h/.c` | LADDER: 4-pole ladder-style lowpass, ZDF with per-stage saturation, oversampled; RES to self-oscillation, DRIVE, BASS, 2/4 poles, CV, keytrack, ANALOG |
+| `src/dsp/ladder.h/.c` | LADDER: 4-pole ladder-style lowpass, ZDF with per-stage saturation, oversampled; RES to self-oscillation, DRIVE, BASS, 2/4 poles, CV, keytrack, ANALOG; poly: four voices per SIMD lane group |
 | `src/dsp/blep.h/.c` | Band-limited step / ramp residual tables (6-sample Kaiser kernel; the 2-sample polynomial one for ECO) |
 | `src/dsp/analog.h/.c` | ANALOG: per-module part tolerances from the seed, wander, per-note variation, the knob curve and headroom |
-| `src/dsp/saturator.h/.c` | Oversampled soft saturation with exact bypass at 0 and a click-free fade (VCA, MIXER, CHORUS) |
+| `src/dsp/saturator.h/.c` | Oversampled soft saturation with exact bypass at 0 and a click-free fade (VCA, MIXER, CHORUS); four voices per SIMD lane group in poly |
+| `src/dsp/simd.h` | 7a: four-float vectors, SSE2 / NEON / plain C back ends, bit-identical to scalar code |
+| `src/dsp/poly_utils.h/.c` | 7a: MERGE, SPLIT, POLY SUM (equal-power placement by pan input or by channel) |
 | `src/dsp/quality.h/.c` | Global ECO / HIGH quality: oversampling factor, names, parsing |
 | `src/dsp/adsr.h/.c` | ADSR: analog-style exponential envelope with gate + retrigger inputs |
 | `src/dsp/vca.h/.c` | VCA: gain knob + CV, linear-to-exponential response blend, ANALOG (gain tolerance, headroom saturation) |
@@ -1043,7 +1145,7 @@ re-renders the visible panels once.
 | `src/midi/midi_inbox.h/.c` | Timestamped per-source SPSC queues; places events on their sample in the block (smoothed block clock) |
 | `src/midi/midi_learn.h/.c` | Lock-free CC → (module id, param) table, learn capture |
 | `src/midi/midi_router.h/.c` | Sends MIDI to the patch's MIDI modules (note claiming, clock), learned CCs to knobs; monitor ring |
-| `src/midi/midi_cv.h/.c` | MIDI-CV module: pitch, gate, retrig, velocity, mod wheel, bend; channel, last-note priority, glide |
+| `src/midi/midi_cv.h/.c` | MIDI-CV module: pitch, gate, retrig, velocity, mod wheel, bend; channel, last-note priority, glide; 7a: CHANNELS 1-16, ALLOC rotate / reuse / lowest, click-free stealing, UNISON (DETUNE, SPREAD, pan output), sustain pedal |
 | `src/midi/midi_trig.h/.c` | MIDI-TRIG module: one note + channel → trigger and accent, with trig/accent thru |
 | `src/midi/gamepad.h/.c` | GAMEPAD module: button events (status 0xF4, through the inbox like MIDI) → trig + accent, stick shaping (deadzone, invert, range, slew, semitone quantize with hysteresis), L2 / R2 CV, the PADS mapping |
 | `src/midi/pads.h/.c` | PADS module: 16 pads hit from the UI (atomics) or MIDI notes, trig + accent jacks for pads 1-8, note repeat on the clock, MIDI learn, a hit log for live record |
@@ -1052,7 +1154,7 @@ re-renders the visible panels once.
 | `src/engine/registry.h/.c` | Module type registry: create/destroy, category, colour, default label, description |
 | `src/engine/graph.h/.c` | Patch graph (modules, cables), topological sort with feedback, plan compile and lock-free hand-off, two-phase removal, garbage return |
 | `src/engine/engine.h/.c` | Render callback: plan adoption with load crossfade, sub-blocks, cable crossfades, feedback history, MIDI events at their sample, recorder |
-| `src/engine/patch_file.h/.c` | `.fwp` patch text format (version 3: rack positions, ANALOG): save (atomic rename), tolerant load, the built-in patches (default, keys and drums, sync lead) |
+| `src/engine/patch_file.h/.c` | `.fwp` patch text format (version 3: rack positions, ANALOG): save (atomic rename), tolerant load, the built-in patches (default, keys and drums, sync lead, poly pad, unison lead) |
 | `src/engine/panel.h`, `src/engine/panels.c` | Panel layout data (HP width, knobs, jacks, lights, labels, meter, pads, step grids, scale box) for every module, referenced from the registry |
 | `src/rack/view.h/.c` | Rack view: world ↔ screen, zoom around a point, fit, panel geometry (incl. generated layouts), hit-testing |
 | `src/rack/layout.h/.c` | Grid snapping, no-overlap placement (push neighbours aside), insert, layout check / fix, packing into rows |
@@ -1109,5 +1211,7 @@ re-renders the visible panels once.
 | `tests/test_drums.c` | SNARE and HAT: levels, accent, timing, no DC, click-free choke, manual hits |
 | `tests/test_pads.c` | PADS: click / key velocity, keypad layout, MIDI note mapping, channel, claiming, learn + undo, the pad menu, note repeat timing against the clock (every rate, two tempos, to the sample), live record quantize (swing, skip-once), recording without a PADS clock, one undo step per record pass, pad labels |
 | `tests/test_gamepad.c` | GAMEPAD: button edges (a hold is one press, every one-frame tap seen, chords), hot-plug (unplug releases held buttons, replug in another slot by name, held-at-connect not a hit, a named controller waits, auto moves on), the untouched-trigger fix, OPTIONS / SHARE (one toggle per press, switches off), deadzone / curve / invert / range, semitone quantize with hysteresis, accent threshold (exactly halfway is not), the module's trig / accent / CV outputs and slew, events placed like MIDI, routing (GAMEPAD and PADS only, a stray 0xF4 dropped), the settings line, poll timing and press delay |
+| `tests/test_null_7a.c` | 7a null test: every built-in and saved patch (patches/, patches/mine/) rendered at ECO and HIGH with a MIDI scenario, hashed bit for bit against the pre-7a reference in `tests/data/null_7a.txt` |
+| `tests/test_poly.c` | 7a: channel propagation through every poly-aware module (with ANALOG 0, channel *c* equals a mono module fed channel *c* bit for bit; channel 1 always), per-voice ANALOG, NOISE / LFO channels, VCO voice pitches, summing (OUTPUT, MIXER, POLY SUM), MERGE / SPLIT, MIDI-CV allocation in each mode, stealing without clicks, unison detune / spread, sustain / bend / wheel, the built-in poly patches, the mono rule and feedback through the engine, a live poly-cable edit without a click, 16 voices without allocation, LADDER and saturator SIMD vs plain C, the CPU table |
 | `tests/test_steps.c` | Step grid hit-testing, click / drag / menu edits and their undo, playhead, sequencer data through `.fwp` |
 | `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, MIDI-TRIG, router, learn by module id, settings round trip (device, quality), fake MIDI device through the default patch |

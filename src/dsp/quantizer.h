@@ -28,11 +28,16 @@ typedef struct {
     atomic_uint data[FW_SCALE_WORDS]; // the scale (see dsp/scale.h)
     FwScale scale;                    // audio thread's copy
     unsigned seen_seq;                // data_seq of that copy
-    int have_note;
-    int64_t note;                     // current note index (fw_scale_quantize)
-    float note_cents;                 // its pitch, before TRANSPOSE
-    float out_v;
-    int trig_high, changed_left;
+    // Poly (7a): one quantizer per channel of in / trig.
+    struct FwQuantVoice {
+        int have_note;
+        int64_t note;     // current note index (fw_scale_quantize)
+        float note_cents; // its pitch, before TRANSPOSE
+        float out_v;
+        int trig_high, changed_left;
+    } v[FW_MAX_CHANNELS];
+    int n_ch;
+    float poly[FW_QUANT_NUM_OUT][FW_MAX_CHANNELS - 1][FW_BLOCK];
 } FwQuantizer;
 
 extern const FwModuleClass fw_quantizer_class;

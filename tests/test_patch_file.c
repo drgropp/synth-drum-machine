@@ -335,8 +335,8 @@ void test_patch_keys_and_drums(void) {
     fw_free(a);
     fw_free(b);
     CHECK(same_patch(&g_kd, &g_kf));
-    CHECK(fw_patch_builtin_count() == 3 && fw_patch_builtin_text(1) == fw_keys_drums_patch_text &&
-          fw_patch_builtin_text(0) == fw_default_patch_text && fw_patch_builtin_name(3) == NULL);
+    CHECK(fw_patch_builtin_count() == 5 && fw_patch_builtin_text(1) == fw_keys_drums_patch_text &&
+          fw_patch_builtin_text(0) == fw_default_patch_text && fw_patch_builtin_name(5) == NULL);
     tu_adopt(&g_kd);
     FwEngine* e = &g_kd;
 
@@ -443,7 +443,7 @@ void test_patch_sync_lead(void) {
     tu_engine_empty(&g_sl, 48000);
     CHECK(fw_patch_load_text(&g_sl, fw_sync_lead_patch_text, &info) == 0 && info.skipped == 0 && info.version == 3);
     CHECK(info.modules == 9 && info.cables == 17);
-    CHECK(fw_patch_builtin_count() == 3 && fw_patch_builtin_text(2) == fw_sync_lead_patch_text);
+    CHECK(fw_patch_builtin_count() == 5 && fw_patch_builtin_text(2) == fw_sync_lead_patch_text);
     tu_adopt(&g_sl);
     FwEngine* e = &g_sl;
     // The wiring: the master's saw syncs the slave, the LFO sweeps it, through the LADDER.

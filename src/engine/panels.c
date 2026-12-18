@@ -13,6 +13,7 @@
 #include "dsp/kick.h"
 #include "midi/gamepad.h"
 #include "dsp/drive.h"
+#include "dsp/poly_utils.h"
 #include "dsp/reverb.h"
 #include "dsp/chorus.h"
 #include "dsp/delay.h"
@@ -84,13 +85,14 @@ static const char* kick_tag(const FwModule* m) { return fw_kick_model((const FwK
 // ---------------------------------------------------------------- MIDI
 
 static const FwPanelWidget fw_panel_midi_cv_w[] = {
-    KNOB(34, 72, 0),  KNOB(86, 72, 1),     // OCTAVE, GLIDE
-    KNOB(34, 140, 3), SKNOB(86, 140, 4),   // BEND, CHANNEL
-    SWITCH(34, 200, 2), SWITCH(86, 200, FW_MCV_P_LISTEN), // RETRIG, LISTEN (PLAY / OWN)
+    SKNOB(22, 66, FW_MCV_P_OCTAVE),    SKNOB(60, 66, FW_MCV_P_GLIDE),     SKNOB(98, 66, FW_MCV_P_BEND),
+    SKNOB(22, 118, FW_MCV_P_CHANNEL),  SWITCH(60, 118, FW_MCV_P_RETRIG),  SWITCH(98, 118, FW_MCV_P_LISTEN),
+    SKNOB(22, 168, FW_MCV_P_CHANNELS), CHOICE(60, 168, FW_MCV_P_ALLOC),   SKNOB(98, 168, FW_MCV_P_UNISON),
+    SKNOB(40, 216, FW_MCV_P_DETUNE),   SKNOB(80, 216, FW_MCV_P_SPREAD),
     LIGHT(100, 34, "GATE", l_gate, FW_LIGHT_LEVEL, 0x9EE08A),
-    OUT(34, 262, 0), OUT(86, 262, 1),      // pitch, gate
-    OUT(34, 310, 2), OUT(86, 310, 3),      // retrig, vel
-    OUT(34, 358, 4), OUT(86, 358, 5),      // mod, bend
+    OUT(22, 262, FW_MCV_OUT_PITCH), OUT(60, 262, FW_MCV_OUT_GATE), OUT(98, 262, FW_MCV_OUT_TRIG),
+    OUT(22, 310, FW_MCV_OUT_VEL),   OUT(60, 310, FW_MCV_OUT_MOD),  OUT(98, 310, FW_MCV_OUT_BEND),
+    OUT(60, 358, FW_MCV_OUT_PAN),
 };
 LAYOUT(fw_panel_midi_cv, 8, NULL);
 
@@ -127,7 +129,7 @@ static const FwPanelWidget fw_panel_vco_w[] = {
 LAYOUT(fw_panel_vco, 10, NULL);
 
 static const FwPanelWidget fw_panel_noise_w[] = {
-    SKNOB(30, 74, 0),
+    SKNOB(30, 74, 0), SKNOB(30, 150, 1), // LEVEL, CHANNELS
     OUT(30, 262, 0), OUT(30, 340, 1), // white, pink
 };
 LAYOUT(fw_panel_noise, 4, NULL);
@@ -140,7 +142,7 @@ static const FwPanelWidget fw_panel_mixer_w[] = {
     SKNOB(36, 178, 2), IN(88, 178, 2),
     SKNOB(36, 234, 3), IN(88, 234, 3),
     KNOB(36, 316, 4),  OUT(88, 340, 0), // MASTER, out
-    SKNOB(88, 280, FW_MIX_P_ANALOG),
+    SKNOB(88, 280, FW_MIX_P_ANALOG), SWITCH(36, 272, FW_MIX_P_MODE),
 };
 LAYOUT(fw_panel_mixer, 8, NULL);
 
@@ -192,6 +194,7 @@ static const FwPanelWidget fw_panel_lfo_w[] = {
     SWITCH(34, 132, FW_LFO_P_SYNC),  SKNOB(86, 132, FW_LFO_P_DIV),
     SKNOB(34, 186, FW_LFO_P_PHASE),  SWITCH(86, 186, FW_LFO_P_BIPOLAR),
     LIGHT(60, 222, "LFO", l_lfo, FW_LIGHT_LEVEL, 0),
+    SKNOB(24, 232, FW_LFO_P_CHANNELS), SKNOB(96, 232, FW_LFO_P_POLY_PHASE),
     IN(22, 270, 0), IN(60, 270, 1), IN(98, 270, 2), // clock, reset, rate
     OUT(60, 345, 0),
 };
@@ -404,6 +407,40 @@ static const FwPanelWidget fw_panel_drive_w[] = {
     OUT(34, 345, FW_DRV_OUT_L),     OUT(86, 345, FW_DRV_OUT_R),
 };
 LAYOUT(fw_panel_drive, 8, NULL);
+
+// ---------------------------------------------------------------- poly (7a)
+
+static const FwPanelWidget fw_panel_merge_w[] = {
+    SKNOB(60, 64, FW_MERGE_P_CHANNELS),
+    IN(18, 112, 0),  IN(46, 112, 1),  IN(74, 112, 2),  IN(102, 112, 3),
+    IN(18, 156, 4),  IN(46, 156, 5),  IN(74, 156, 6),  IN(102, 156, 7),
+    IN(18, 200, 8),  IN(46, 200, 9),  IN(74, 200, 10), IN(102, 200, 11),
+    IN(18, 244, 12), IN(46, 244, 13), IN(74, 244, 14), IN(102, 244, 15),
+    OUT(60, 340, FW_MERGE_OUT),
+};
+LAYOUT(fw_panel_merge, 8, NULL);
+
+static float l_split(const FwModule* m) { return (float)fw_split_channels((const FwSplit*)m); }
+static float l_psum(const FwModule* m) { return (float)fw_poly_sum_channels((const FwPolySum*)m); }
+
+static const FwPanelWidget fw_panel_split_w[] = {
+    IN(75, 72, FW_SPLIT_IN),
+    LIGHT(130, 40, "CH", l_split, FW_LIGHT_COUNT, 0x9EE08A),
+    OUT(24, 140, 0),  OUT(58, 140, 1),  OUT(92, 140, 2),  OUT(126, 140, 3),
+    OUT(24, 192, 4),  OUT(58, 192, 5),  OUT(92, 192, 6),  OUT(126, 192, 7),
+    OUT(24, 244, 8),  OUT(58, 244, 9),  OUT(92, 244, 10), OUT(126, 244, 11),
+    OUT(24, 296, 12), OUT(58, 296, 13), OUT(92, 296, 14), OUT(126, 296, 15),
+};
+LAYOUT(fw_panel_split, 10, NULL);
+
+static const FwPanelWidget fw_panel_poly_sum_w[] = {
+    KNOB(34, 74, FW_PSUM_P_LEVEL),  KNOB(86, 74, FW_PSUM_P_SPREAD),
+    LIGHT(100, 36, "CH", l_psum, FW_LIGHT_COUNT, 0x9EE08A),
+    IN(34, 190, FW_PSUM_IN),        IN(86, 190, FW_PSUM_IN_PAN),
+    OUT(60, 280, FW_PSUM_OUT_MONO),
+    OUT(34, 345, FW_PSUM_OUT_L),    OUT(86, 345, FW_PSUM_OUT_R),
+};
+LAYOUT(fw_panel_poly_sum, 8, NULL);
 
 // ---------------------------------------------------------------- output
 

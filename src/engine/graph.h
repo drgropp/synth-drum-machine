@@ -25,7 +25,10 @@
 // removed (and fade out), then, once the audio thread has finished those
 // fades, a plan without the module is published.
 //
-// Polyphony (milestone 7): cables carry a channel count; it is 1 now.
+// Polyphony (milestone 7a): a binding also carries its source's channels
+// 2..16 and live channel count (dsp/module.h); crossfades and feedback
+// rings handle every channel. The UI reads a cable's channel count from its
+// source output (fw_out_channels).
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -41,11 +44,18 @@
 
 // --- audio-thread state of one node (allocated with it; touched only by audio) ---
 
+#define FW_POLY_EXTRA (FW_MAX_CHANNELS - 1)
+
 typedef struct {
     const float* src; // NULL = the input's normal
     int fb;           // read through the history ring (a feedback cable)
+    const float* poly;          // source channels 2.. (NULL: mono source)
+    const atomic_uchar* ch;     // source channel count (NULL: mono source)
+    int hist_ch;                // channels recorded in the ring (feedback)
     float hist[FW_FB_RING];
     float tmp[FW_BLOCK];
+    float hist_p[FW_POLY_EXTRA][FW_FB_RING];
+    float tmp_p[FW_POLY_EXTRA][FW_BLOCK];
 } FwSrcSlot;
 
 typedef struct {
@@ -53,11 +63,12 @@ typedef struct {
     int cur;
     int fade_left;     // samples of crossfade left
     float buf[FW_BLOCK];
+    float buf_p[FW_POLY_EXTRA][FW_BLOCK];
 } FwInputState;
 
 typedef struct {
     int started;
-    FwInputState in[FW_MAX_IN];
+    FwInputState in[]; // one per input of the module's class
 } FwNodeAudio;
 
 // --- graph (UI thread) ---
@@ -80,7 +91,7 @@ typedef struct FwNode {
 typedef struct {
     int src_id, src_port;
     int dst_id, dst_port;
-    int channels; // 1 (polyphonic cables: milestone 7)
+    int channels; // (unused: a cable's channel count is live, see fw_out_channels)
 } FwCable;
 
 // --- plan (built by the UI thread, read-only for the audio thread) ---
@@ -88,6 +99,8 @@ typedef struct {
 typedef struct {
     const float* src; // NULL = normal
     int fb;
+    const float* poly;      // source channels 2.. (NULL: mono-only output)
+    const atomic_uchar* ch; // source channel count
 } FwBinding;
 
 typedef struct {

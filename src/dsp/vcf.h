@@ -37,7 +37,6 @@ enum {
 };
 
 typedef struct {
-    FwModule m;
     float ic1eq, ic2eq; // integrator states (the clean filter)
     // The driven filter (oversampled), running while DRIVE > 0 or fading.
     float d1, d2;
@@ -46,7 +45,15 @@ typedef struct {
     FwOversampler os_in, os_lp, os_bp, os_hp;
     FwAnalog analog;
     float an_drift_from;
+} FwVcfVoice;
+
+// Poly (7a): one filter per channel, each its own analog part.
+typedef struct {
+    FwModule m;
+    FwVcfVoice v[FW_MAX_CHANNELS];
+    int n_ch;
     int force_1x; // tests: the driven filter without oversampling
+    float poly[FW_VCF_NUM_OUT][FW_MAX_CHANNELS - 1][FW_BLOCK];
 } FwVcf;
 
 extern const FwModuleClass fw_vcf_class;

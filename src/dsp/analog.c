@@ -2,6 +2,14 @@
 
 #include <math.h>
 
+uint32_t fw_analog_voice_seed(uint32_t seed, int channel) {
+    return channel == 0 ? seed : fw_seed_mix(seed ^ 0x5EED7A00u, 0x9E37u + (uint32_t)channel * 0x632Bu);
+}
+
+void fw_analog_seed_voices(FwAnalog* a0, size_t stride, int n, uint32_t seed) {
+    for (int c = 0; c < n; ++c) fw_analog_seed((FwAnalog*)((char*)a0 + (size_t)c * stride), fw_analog_voice_seed(seed, c));
+}
+
 void fw_analog_seed(FwAnalog* a, uint32_t seed) {
     FwRng r;
     fw_rng_seed(&r, fw_seed_mix(seed, 0xA4A1u));

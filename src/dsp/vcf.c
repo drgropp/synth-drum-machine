@@ -48,8 +48,7 @@ float fw_vcf_damping(float res) {
     return K_MIN + (K_MAX - K_MIN) * (1.0f - res) * (1.0f - res);
 }
 
-static void vcf_reset(FwModule* m) {
-    FwVcf* f = (FwVcf*)m;
+static void voice_reset(FwVcfVoice* f) {
     f->ic1eq = f->ic2eq = 0.0f;
     f->d1 = f->d2 = 0.0f;
     f->fade = 0.0f;
@@ -57,12 +56,18 @@ static void vcf_reset(FwModule* m) {
     f->an_drift_from = 0.0f;
 }
 
+static void vcf_reset(FwModule* m) {
+    FwVcf* f = (FwVcf*)m;
+    for (int c = 0; c < FW_MAX_CHANNELS; ++c) voice_reset(&f->v[c]);
+    f->n_ch = 1;
+}
+
 static inline float sat(float v) { return v * fw_rsqrt1p(v * v); }
 
 // The driven filter for one base-rate sample: x in volts, g at the base
 // rate's cutoff (prewarped at the oversampled rate here), out lp / bp / hp.
-static void driven(FwVcf* f, float x, float fc, float k, float drive, float sr, float* o) {
-    const int factor = f->force_1x ? 1 : f->os_in.factor;
+static void driven(FwVcfVoice* f, int force_1x, float x, float fc, float k, float drive, float sr, float* o) {
+    const int factor = force_1x ? 1 : f->os_in.factor;
     const float rate = sr * (float)factor;
     const float g = fw_tan_pi(fw_minf(fc / rate, 0.49f));
     const float gd = 1.0f + DRIVE_GAIN * drive * drive;
@@ -100,7 +105,7 @@ static void driven(FwVcf* f, float x, float fc, float k, float drive, float sr, 
     o[2] = fw_osn_down(&f->os_hp, hp);
 }
 
-static void start_driving(FwVcf* f) {
+static void start_driving(FwVcfVoice* f) {
     const int factor = fw_quality_os_factor(fw_quality());
     fw_osn_init(&f->os_in, factor);
     fw_osn_init(&f->os_lp, factor);
@@ -110,33 +115,56 @@ static void start_driving(FwVcf* f) {
     f->driving = 1;
 }
 
+typedef struct {
+    float cutoff[FW_BLOCK], res[FW_BLOCK], cv_amt[FW_BLOCK], keytrk[FW_BLOCK], mod_amt[FW_BLOCK], drive[FW_BLOCK];
+    float an, an_curve, an_note;
+    int on;
+} Knobs;
+
+static void voice_run(FwVcf* vf, FwVcfVoice* f, const Knobs* kn, const float* in, const float* cv, const float* pitch,
+                      const float* mod, float* lp, float* bp, float* hp, int n);
+
 static void vcf_process(FwModule* m, int n) {
-    FwVcf* f = (FwVcf*)m;
-    const float sr = m->sample_rate;
-    const float max_fc = 0.45f * sr;
-    const float* in = m->in[FW_VCF_IN_AUDIO];
-    const float* cv = m->in[FW_VCF_IN_CV];
-    const float* pitch = m->in[FW_VCF_IN_PITCH];
-    const float* mod = m->in[FW_VCF_IN_MOD];
-    float* lp = m->out[FW_VCF_OUT_LP];
-    float* bp = m->out[FW_VCF_OUT_BP];
-    float* hp = m->out[FW_VCF_OUT_HP];
-    float ic1 = f->ic1eq, ic2 = f->ic2eq;
-
+    FwVcf* vf = (FwVcf*)m;
+    Knobs kn;
     // ANALOG (skipped at 0).
-    const float an = m->params[FW_VCF_P_ANALOG].value;
+    kn.an = m->params[FW_VCF_P_ANALOG].value;
     fw_param_advance(&m->params[FW_VCF_P_ANALOG], n);
-    const float an_curve = fw_analog_curve(an);
-    const float ad0 = f->an_drift_from; // wander, cents
-    const float ad1 = an > 0.0f ? fw_analog_wander(&f->analog, an, (float)n / sr) * an_curve * AN_WANDER_CT : 0.0f;
-    f->an_drift_from = ad1;
-    const float an_note = an_curve * AN_NOTE_CT;
-
+    kn.an_curve = fw_analog_curve(kn.an);
+    kn.an_note = kn.an_curve * AN_NOTE_CT;
     // DRIVE: the driven filter runs while DRIVE > 0 or the crossfade is on.
     // It follows the knob's target: back to the clean filter 10 ms after
     // DRIVE is set to 0 (the smoothed value may take longer to land).
     FwParam* pdrive = &m->params[FW_VCF_P_DRIVE];
-    const int on = fw_param_target_value(pdrive) > 0.0f;
+    kn.on = fw_param_target_value(pdrive) > 0.0f;
+    for (int s = 0; s < n; ++s) {
+        kn.cutoff[s] = fw_param_next(&m->params[FW_VCF_P_CUTOFF]);
+        kn.res[s] = fw_param_next(&m->params[FW_VCF_P_RES]);
+        kn.cv_amt[s] = fw_param_next(&m->params[FW_VCF_P_CV_AMT]);
+        kn.keytrk[s] = fw_param_next(&m->params[FW_VCF_P_KEYTRACK]);
+        kn.mod_amt[s] = fw_param_next(&m->params[FW_VCF_P_MOD_AMT]);
+        kn.drive[s] = fw_param_next(pdrive);
+    }
+    const int nch = fw_poly_channels(m);
+    for (int c = vf->n_ch; c < nch; ++c) voice_reset(&vf->v[c]);
+    vf->n_ch = nch;
+    for (int c = 0; c < nch; ++c)
+        voice_run(vf, &vf->v[c], &kn, fw_in_c(m, FW_VCF_IN_AUDIO, c), fw_in_c(m, FW_VCF_IN_CV, c), fw_in_c(m, FW_VCF_IN_PITCH, c),
+                  fw_in_c(m, FW_VCF_IN_MOD, c), fw_out_c(m, FW_VCF_OUT_LP, c), fw_out_c(m, FW_VCF_OUT_BP, c),
+                  fw_out_c(m, FW_VCF_OUT_HP, c), n);
+    for (int j = 0; j < FW_VCF_NUM_OUT; ++j) fw_set_out_channels(m, j, nch);
+}
+
+static void voice_run(FwVcf* vf, FwVcfVoice* f, const Knobs* kn, const float* in, const float* cv, const float* pitch,
+                      const float* mod, float* lp, float* bp, float* hp, int n) {
+    const float sr = vf->m.sample_rate;
+    const float max_fc = 0.45f * sr;
+    float ic1 = f->ic1eq, ic2 = f->ic2eq;
+    const float an = kn->an, an_curve = kn->an_curve, an_note = kn->an_note;
+    const int on = kn->on;
+    const float ad0 = f->an_drift_from; // wander, cents
+    const float ad1 = an > 0.0f ? fw_analog_wander(&f->analog, an, (float)n / sr) * an_curve * AN_WANDER_CT : 0.0f;
+    f->an_drift_from = ad1;
     if (on && !f->driving) start_driving(f);
     if (f->driving) {
         const int factor = fw_quality_os_factor(fw_quality());
@@ -148,11 +176,11 @@ static void vcf_process(FwModule* m, int n) {
     const float fade_step = 1.0f / (FADE_MS * 0.001f * sr);
 
     for (int s = 0; s < n; ++s) {
-        const float cutoff = fw_param_next(&m->params[FW_VCF_P_CUTOFF]);
-        const float res = fw_param_next(&m->params[FW_VCF_P_RES]);
-        const float cv_amt = fw_param_next(&m->params[FW_VCF_P_CV_AMT]);
-        const float keytrk = fw_param_next(&m->params[FW_VCF_P_KEYTRACK]);
-        const float mod_amt = fw_param_next(&m->params[FW_VCF_P_MOD_AMT]);
+        const float cutoff = kn->cutoff[s];
+        const float res = kn->res[s];
+        const float cv_amt = kn->cv_amt[s];
+        const float keytrk = kn->keytrk[s];
+        const float mod_amt = kn->mod_amt[s];
 
         float oct = cv[s] * cv_amt + pitch[s] * keytrk + mod[s] * mod_amt;
         oct = fw_clampf(oct, -12.0f, 12.0f);
@@ -188,17 +216,15 @@ static void vcf_process(FwModule* m, int n) {
         hp[s] = v0 - k * v1 - v2;
 
         if (f->driving) {
-            const float drive = fw_param_next(pdrive);
+            const float drive = kn->drive[s];
             float o[3];
-            driven(f, in[s], fc, k, drive, sr, o);
+            driven(f, vf->force_1x, in[s], fc, k, drive, sr, o);
             f->fade = on ? fw_minf(f->fade + fade_step, 1.0f) : fw_maxf(f->fade - fade_step, 0.0f);
             const float w = f->fade;
             lp[s] += w * (o[0] - lp[s]);
             bp[s] += w * (o[1] - bp[s]);
             hp[s] += w * (o[2] - hp[s]);
             if (w == 0.0f && !on) f->driving = 0;
-        } else {
-            fw_param_next(pdrive);
         }
     }
     // Flush tiny states to zero (no denormals when the input goes silent).
@@ -209,13 +235,14 @@ static void vcf_process(FwModule* m, int n) {
 }
 
 const FwModuleClass fw_vcf_class = {
-    "VCF", FW_VCF_NUM_IN, FW_VCF_NUM_OUT, FW_VCF_NUM_PARAMS, k_in, k_out, k_params, vcf_reset, vcf_process, NULL, 0, NULL, 0, 0, NULL, 0, NULL,
+    "VCF", FW_VCF_NUM_IN, FW_VCF_NUM_OUT, FW_VCF_NUM_PARAMS, k_in, k_out, k_params, vcf_reset, vcf_process, NULL, FW_MODF_POLY, NULL, 0, 0, NULL, 0, NULL,
 };
 
 void fw_vcf_init(FwVcf* f, const char* label, float sample_rate) {
-    fw_analog_seed(&f->analog, 0);
+    fw_vcf_seed(f, 0);
     f->force_1x = 0;
     fw_module_init(&f->m, &fw_vcf_class, label, sample_rate);
+    for (int j = 0; j < FW_VCF_NUM_OUT; ++j) fw_module_poly_out(&f->m, j, f->poly[j]);
 }
 
-void fw_vcf_seed(FwVcf* f, uint32_t seed) { fw_analog_seed(&f->analog, seed); }
+void fw_vcf_seed(FwVcf* f, uint32_t seed) { fw_analog_seed_voices(&f->v[0].analog, sizeof f->v[0], FW_MAX_CHANNELS, seed); }

@@ -7,12 +7,18 @@
 
 enum { FW_NOISE_NUM_IN = 0 };
 enum { FW_NOISE_OUT_WHITE, FW_NOISE_OUT_PINK, FW_NOISE_NUM_OUT };
-enum { FW_NOISE_P_LEVEL, FW_NOISE_NUM_PARAMS };
+enum { FW_NOISE_P_LEVEL, FW_NOISE_P_CHANNELS, FW_NOISE_NUM_PARAMS };
 
 typedef struct {
-    FwModule m;
     FwRng rng;
     float b[7]; // pink filter states
+} FwNoiseVoice;
+
+// Poly (7a): CHANNELS independent noise sources (channel 1 the original).
+typedef struct {
+    FwModule m;
+    FwNoiseVoice v[FW_MAX_CHANNELS];
+    float poly[FW_NOISE_NUM_OUT][FW_MAX_CHANNELS - 1][FW_BLOCK];
 } FwNoise;
 
 extern const FwModuleClass fw_noise_class;

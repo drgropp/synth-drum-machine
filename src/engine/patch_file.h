@@ -61,6 +61,8 @@ extern const char* const fw_keys_drums_patch_text;
 // Milestone 6a's demo: a hard-sync lead (VCO -> VCO sync swept by an LFO ->
 // LADDER -> VCA), played from MIDI.
 extern const char* const fw_sync_lead_patch_text;
+extern const char* const fw_poly_pad_patch_text;
+extern const char* const fw_unison_lead_patch_text;
 // The built-in patches, for the LOAD dialog: 0 = default, 1 = keys and
 // drums, 2 = sync lead.
 int fw_patch_builtin_count(void);

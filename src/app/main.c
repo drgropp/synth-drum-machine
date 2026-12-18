@@ -29,6 +29,7 @@
 #include "io/patch_list.h"
 #include "midi/gamepad.h"
 #include "midi/midi_cv.h"
+#include "dsp/poly_utils.h"
 #include "midi/midi_learn.h"
 #include "midi/pads.h"
 #include "platform/audio_out.h"
@@ -1326,6 +1327,22 @@ int main(void) {
                        "audio CPU %.0f%% | allocations on the audio thread: %ld\n",
                        n, pm, p99, pw, dm, d99, dw, jit, 1000.0f * (float)fw_audio_period_frames() / FW_SAMPLE_RATE, a->cpu_avg * 100.0f,
                        fw_alloc_audio_violations());
+                // 7a: the built-in poly pad, a chord from the MIDI path (poly cables drawn thick, their channel counts).
+                load_builtin(a, 3);
+                rack_ui_fit(&a->rack);
+            }
+            if (frame == 904) {
+                const int chord[4] = {57, 60, 64, 67};
+                for (int i = 0; i < 4; ++i) send_ui(fw_midi_note_on(midi_ui_synth_channel(&a->midi), chord[i], 100));
+            }
+            if (frame == 930) {
+                TakeScreenshot(TextFormat("%s-polypad.png", shot_base));
+                FwNode* vn = fw_graph_find_type(&g_engine.graph, "VCA");
+                FwNode* pn = fw_graph_find_type(&g_engine.graph, "POLY SUM");
+                printf("smoke: poly pad (%s): VCA %d channels, POLY SUM %d channels | layout %s | audio CPU %.0f%% | "
+                       "allocations on the audio thread: %ld\n",
+                       a->status, vn ? fw_out_channels(vn->m, 0) : -1, pn ? fw_poly_sum_channels((FwPolySum*)pn->m) : -1,
+                       rk_layout_ok(&g_engine.graph) ? "ok" : "OVERLAP", a->cpu_avg * 100.0f, fw_alloc_audio_violations());
                 break;
             }
         }

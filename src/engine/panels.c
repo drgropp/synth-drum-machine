@@ -11,6 +11,7 @@
 #include "dsp/drum_seq.h"
 #include "dsp/hat.h"
 #include "dsp/kick.h"
+#include "midi/gamepad.h"
 #include "dsp/drive.h"
 #include "dsp/reverb.h"
 #include "dsp/chorus.h"
@@ -57,7 +58,8 @@ void fw_panel_widget_rect(const FwPanelWidget* w, float* x, float* y, float* wd,
     case FW_W_METER:
     case FW_W_PAD:
     case FW_W_GRID:
-    case FW_W_SCALE: *x = w->x, *y = w->y, *wd = w->w, *ht = w->h; return;
+    case FW_W_SCALE:
+    case FW_W_GAMEPAD: *x = w->x, *y = w->y, *wd = w->w, *ht = w->h; return;
     }
     *x = w->x - hw, *y = w->y - hh, *wd = 2 * hw, *ht = 2 * hh;
 }
@@ -312,6 +314,59 @@ static const FwPanelWidget fw_panel_epiano_w[] = {
     CHOICE(235, 296, FW_EP_P_MOD_DEST),
 };
 LAYOUT(fw_panel_epiano, 18, ep_tag);
+
+// ---------------------------------------------------------------- GAMEPAD
+
+static const char* gp_tag(const FwModule* m) { return ((const FwGamepad*)m)->status; }
+#define GP_LIGHT_FN(b) \
+    static float l_gp_##b(const FwModule* m) { return (fw_gamepad_held((const FwGamepad*)m) >> (b)) & 1u ? 1.0f : 0.0f; }
+GP_LIGHT_FN(0)
+GP_LIGHT_FN(1)
+GP_LIGHT_FN(2)
+GP_LIGHT_FN(3)
+GP_LIGHT_FN(4)
+GP_LIGHT_FN(5)
+GP_LIGHT_FN(6)
+GP_LIGHT_FN(7)
+GP_LIGHT_FN(8)
+GP_LIGHT_FN(9)
+#define GP_DISPLAY(px, py, ww, hh, part) {.kind = FW_W_GAMEPAD, .x = (px), .y = (py), .w = (ww), .h = (hh), .index = (part)}
+#define GP_OUT_X(i) (25 + 34 * (i))
+
+static const FwPanelWidget fw_panel_gamepad_w[] = {
+    GP_DISPLAY(10, 34, 370, 16, FW_GPW_NAME),
+    GP_DISPLAY(12, 58, 72, 72, FW_GPW_LSTICK),
+    GP_DISPLAY(92, 58, 10, 72, FW_GPW_L2),
+    GP_DISPLAY(288, 58, 10, 72, FW_GPW_R2),
+    GP_DISPLAY(306, 58, 72, 72, FW_GPW_RSTICK),
+    LIGHT(140, 66, "UP", l_gp_4, FW_LIGHT_LEVEL, 0xF0BA46),
+    LIGHT(122, 86, "LT", l_gp_6, FW_LIGHT_LEVEL, 0xF0BA46),
+    LIGHT(158, 86, "RT", l_gp_7, FW_LIGHT_LEVEL, 0xF0BA46),
+    LIGHT(140, 106, "DN", l_gp_5, FW_LIGHT_LEVEL, 0xF0BA46),
+    LIGHT(182, 66, "SHARE", l_gp_9, FW_LIGHT_LEVEL, 0x7FB8E0),
+    LIGHT(210, 66, "OPT", l_gp_8, FW_LIGHT_LEVEL, 0x7FB8E0),
+    LIGHT(252, 66, "TRI", l_gp_0, FW_LIGHT_LEVEL, 0xF0BA46),
+    LIGHT(234, 86, "SQR", l_gp_2, FW_LIGHT_LEVEL, 0xF0BA46),
+    LIGHT(270, 86, "CIR", l_gp_1, FW_LIGHT_LEVEL, 0xF0BA46),
+    LIGHT(252, 106, "X", l_gp_3, FW_LIGHT_LEVEL, 0xF0BA46),
+    SKNOB(30, 164, FW_GP_P_L_DEAD),   SKNOB(75, 164, FW_GP_P_L_SLEW),   SKNOB(120, 164, FW_GP_P_L_RANGE),
+    KNOB(195, 166, FW_GP_P_KEY_VEL),
+    SKNOB(270, 164, FW_GP_P_R_DEAD),  SKNOB(315, 164, FW_GP_P_R_SLEW),  SKNOB(360, 164, FW_GP_P_R_RANGE),
+    CHOICE(45, 226, FW_GP_P_L_INV),   CHOICE(100, 226, FW_GP_P_L_QUANT),
+    SWITCH(155, 226, FW_GP_P_OPTIONS), SWITCH(195, 226, FW_GP_P_SHARE), SWITCH(235, 226, FW_GP_P_TO_PADS),
+    CHOICE(290, 226, FW_GP_P_R_INV),  CHOICE(345, 226, FW_GP_P_R_QUANT),
+    OUT(GP_OUT_X(0), 292, FW_GP_OUT_TRIG(0)), OUT(GP_OUT_X(1), 292, FW_GP_OUT_TRIG(1)),
+    OUT(GP_OUT_X(2), 292, FW_GP_OUT_TRIG(2)), OUT(GP_OUT_X(3), 292, FW_GP_OUT_TRIG(3)),
+    OUT(GP_OUT_X(4), 292, FW_GP_OUT_TRIG(4)), OUT(GP_OUT_X(5), 292, FW_GP_OUT_TRIG(5)),
+    OUT(GP_OUT_X(6), 292, FW_GP_OUT_TRIG(6)), OUT(GP_OUT_X(7), 292, FW_GP_OUT_TRIG(7)),
+    OUT(GP_OUT_X(8), 292, FW_GP_OUT_LX), OUT(GP_OUT_X(9), 292, FW_GP_OUT_LY), OUT(GP_OUT_X(10), 292, FW_GP_OUT_L2),
+    OUT(GP_OUT_X(0), 347, FW_GP_OUT_ACC(0)), OUT(GP_OUT_X(1), 347, FW_GP_OUT_ACC(1)),
+    OUT(GP_OUT_X(2), 347, FW_GP_OUT_ACC(2)), OUT(GP_OUT_X(3), 347, FW_GP_OUT_ACC(3)),
+    OUT(GP_OUT_X(4), 347, FW_GP_OUT_ACC(4)), OUT(GP_OUT_X(5), 347, FW_GP_OUT_ACC(5)),
+    OUT(GP_OUT_X(6), 347, FW_GP_OUT_ACC(6)), OUT(GP_OUT_X(7), 347, FW_GP_OUT_ACC(7)),
+    OUT(GP_OUT_X(8), 347, FW_GP_OUT_RX), OUT(GP_OUT_X(9), 347, FW_GP_OUT_RY), OUT(GP_OUT_X(10), 347, FW_GP_OUT_R2),
+};
+LAYOUT(fw_panel_gamepad, 26, gp_tag);
 
 // ---------------------------------------------------------------- effects
 

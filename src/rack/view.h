@@ -92,6 +92,7 @@ typedef enum {
     RK_HIT_PAD,    // a drum pad
     RK_HIT_GRID,   // a sequencer step grid cell (row, col)
     RK_HIT_SCALE,  // the quantizer's scale chooser
+    RK_HIT_GAMEPAD, // GAMEPAD's controller name (click: the picker)
 } RkHitKind;
 
 typedef struct {

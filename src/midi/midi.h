@@ -13,8 +13,14 @@ typedef struct FwMidiMsg {
     uint8_t status, d1, d2, len;
 } FwMidiMsg;
 
-// Where an event came from (each source has its own lock-free queue).
-enum { FW_MIDI_SRC_DEVICE = 0, FW_MIDI_SRC_UI = 1, FW_MIDI_NUM_SRC };
+// Where an event came from (each source has its own lock-free queue). The
+// game controller (midi/gamepad.h) rides the same timed path as MIDI, in
+// its own queue, so it can move to a thread of its own later.
+enum { FW_MIDI_SRC_DEVICE = 0, FW_MIDI_SRC_UI = 1, FW_MIDI_SRC_GAMEPAD = 2, FW_MIDI_NUM_SRC };
+
+// Game-controller button events travel as this status byte (0xF4 is
+// undefined in MIDI, so no device sends it); see midi/gamepad.h.
+#define FW_GAMEPAD_STATUS 0xF4
 
 typedef enum {
     FW_MIDI_EV_OTHER,     // anything we don't act on (program change, song position...)

@@ -46,7 +46,7 @@
 
 #define FW_BLOCK 64
 #define FW_MAX_IN 8
-#define FW_MAX_OUT 16
+#define FW_MAX_OUT 24
 #define FW_MAX_PARAMS 24
 #define FW_MAX_CHANNELS 16 // polyphonic cables, milestone 7 (mono for now)
 
@@ -69,6 +69,7 @@ struct FwMidiMsg; // midi/midi.h
 
 // Module flags.
 #define FW_MODF_MIDI_CLAIMS_NOTES 1u // its midi() may claim notes (others then don't get them)
+#define FW_MODF_GAMEPAD 2u           // its midi() takes game-controller events (midi/gamepad.h)
 
 typedef struct FwModuleClass {
     const char* name; // type name, e.g. "VCO"

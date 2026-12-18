@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "app/fastdraw.h"
+#include "app/gamepad_ui.h"
 #include "app/midi_ui.h"
 #include "app/rack_ui.h"
 #include "app/ui.h"
@@ -26,6 +27,7 @@
 #include "engine/patch_file.h"
 #include "engine/registry.h"
 #include "io/patch_list.h"
+#include "midi/gamepad.h"
 #include "midi/midi_cv.h"
 #include "midi/midi_learn.h"
 #include "midi/pads.h"
@@ -69,6 +71,7 @@ typedef struct {
     UiState ui;
     RackUi rack;
     MidiUi midi;
+    GamepadUi gamepad;
     bool show_piano;
     bool key_down[FW_KB_NOTES]; // held on the computer keyboard
     int mouse_note;             // held with the mouse on the piano, -1 = none
@@ -286,6 +289,57 @@ static void load_patch(App* a, const char* path) {
 // its file in the patch folder.
 // Smoke run: the milestone 6b chain, a RUMBLE kick (COLOUR, WIDTH) through
 // every effect, the delay synced to the clock.
+// Smoke: GAMEPAD's cross playing a KICK (trig + accent), TO PADS on, a PADS,
+// a stopped CLOCK for OPTIONS to start.
+static const char* const k_smoke_gp_patch =
+    "fernwire-patch 3\n"
+    "module 1 CLOCK 0 0 \"CLOCK\"\n"
+    "module 2 GAMEPAD 8 0 \"GAMEPAD\"\n"
+    "module 3 KICK 34 0 \"KICK\" seed=0xB00D\n"
+    "module 4 OUTPUT 54 0 \"OUTPUT\"\n"
+    "module 5 PADS 0 1 \"PADS\"\n"
+    "param 1 RUN 0\n"
+    "param 1 \"MIDI SYNC\" 0\n"
+    "param 2 \"TO PADS\" 1\n"
+    "param 2 \"L QUANT\" 1\n"
+    "param 2 \"L RANGE\" 2\n"
+    "cable 2 x 3 trig\n"
+    "cable 2 x.a 3 accent\n"
+    "cable 3 out 4 l\n";
+
+// Smoke: a scripted controller (frames 300-360) instead of raylib's.
+typedef struct {
+    int frame, present;
+} SmokePad;
+static SmokePad g_smoke_pad;
+static int sp_available(void* c, int s) { return s == 1 && ((SmokePad*)c)->present; }
+static int sp_name(void* c, int s, char* buf, int len) {
+    (void)c, (void)s;
+    snprintf(buf, (size_t)len, "Smoke Test Controller");
+    return 0;
+}
+static int sp_button(void* c, int s, int b) {
+    (void)s;
+    const int f = ((SmokePad*)c)->frame;
+    switch (b) {
+    case FW_GP_CROSS: return (f >= 300 && f < 303) || (f >= 304 && f < 305) || (f >= 348 && f < 356); // a hold, a one-frame tap, held across the replug
+    case FW_GP_SQUARE: return f >= 306 && f < 308;
+    case FW_GP_OPTIONS: return f >= 310 && f < 320;  // held 10 frames: one toggle
+    case FW_GP_SHARE: return f >= 322 && f < 324;
+    default: return 0;
+    }
+}
+static float sp_axis(void* c, int s, int a) {
+    (void)s;
+    const int f = ((SmokePad*)c)->frame;
+    if (a == FW_GP_AXIS_LX) return f >= 300 ? 0.62f : 0.0f;  // L QUANT X, RANGE 2: a semitone
+    if (a == FW_GP_AXIS_LY) return f >= 300 ? -0.35f : 0.0f; // pushed up a little
+    if (a == FW_GP_AXIS_RX) return f >= 300 ? -0.8f : 0.0f;
+    if (a == FW_GP_AXIS_R2) return f >= 300 && f < 303 ? 0.6f : -1.0f; // the first hit accented
+    if (a == FW_GP_AXIS_L2) return f >= 300 ? 0.0f : -1.0f;           // half
+    return 0.0f;
+}
+
 static const char* const k_smoke_fx_patch =
     "fernwire-patch 3\n"
     "module 1 CLOCK 0 0 \"CLOCK\"\n"
@@ -881,6 +935,7 @@ int main(void) {
         snprintf(up, sizeof up, "%s../", GetApplicationDirectory());
         const char* const legacy[] = {here, up, NULL};
         midi_ui_init(&a->midi, &g_engine, a->persist, config, legacy);
+        gamepad_ui_init(&a->gamepad, &g_engine, &a->rack, a->persist, a->midi.path);
     }
     a->audio_ok = fw_audio_start(FW_SAMPLE_RATE, PERIOD_FRAMES, fw_engine_render, &g_engine) == 0;
 
@@ -1085,6 +1140,7 @@ int main(void) {
 
         fw_recorder_pump(&g_engine.rec);
         midi_ui_update(&a->midi);
+        gamepad_ui_frame(&a->gamepad, t_frame, a->status, sizeof a->status);
         rack_ui_update(&a->rack, picker || menu || modal, typing);
 
         BeginDrawing();
@@ -1206,6 +1262,70 @@ int main(void) {
                        "allocations on the audio thread: %ld\n",
                        kn ? fw_kick_model((FwKick*)kn->m)->name : "-", kn ? fw_kick_hits((FwKick*)kn->m) : 0u,
                        rk_layout_ok(&g_engine.graph) ? "ok" : "OVERLAP", a->cpu_avg * 100.0f, fw_alloc_audio_violations());
+            }
+            static FwGamepadApi real_pad;
+            if (frame == 292) { // GAMEPAD, through the app's whole path, with a scripted controller
+                char names[4][FW_GP_NAME];
+                const int k = fw_gp_input_list(&a->gamepad.in, names, 4);
+                printf("smoke: game controllers connected: %d%s%s%s%s\n", k, k ? " (" : "", k ? names[0] : "",
+                       k > 1 ? ", ..." : "", k ? ")" : "");
+                FwPatchLoadInfo gp_info;
+                const int rc = fw_patch_load_text(&g_engine, k_smoke_gp_patch, &gp_info);
+                rack_ui_fit(&a->rack);
+                printf("smoke: GAMEPAD patch loaded (%s): %d modules, %d cables, %d skipped\n", rc == 0 ? "ok" : gp_info.problem,
+                       gp_info.modules, gp_info.cables, gp_info.skipped);
+                real_pad = a->gamepad.in.api;
+                g_smoke_pad.present = 1;
+                a->gamepad.in.api = (FwGamepadApi){&g_smoke_pad, sp_available, sp_name, sp_button, sp_axis};
+            }
+            g_smoke_pad.frame = frame;
+            static unsigned pad_base[3], kick_at_unplug;
+            if (frame == 299) {
+                FwNode* pn = fw_graph_find_type(&g_engine.graph, "PADS");
+                for (int k = 0; k < 3 && pn; ++k) pad_base[k] = atomic_load(&((FwPads*)pn->m)->hits[k]);
+            }
+            if (frame == 345) {
+                FwNode* kn = fw_graph_find_type(&g_engine.graph, "KICK");
+                kick_at_unplug = kn ? fw_kick_hits((FwKick*)kn->m) : 0u;
+                printf("smoke: GAMEPAD unplugged: %s\n", a->gamepad.in.state == FW_GP_STATE_NONE ? "no controller" : "?");
+            }
+            if (frame == 340) g_smoke_pad.present = 0; // unplugged (cross goes down at 348 ... )
+            if (frame == 352) g_smoke_pad.present = 1; // ... replugged with cross held: not a hit
+            if (frame == 359) {
+                FwNode* kn = fw_graph_find_type(&g_engine.graph, "KICK");
+                printf("smoke: GAMEPAD replugged with cross held: %s | KICK hits since the unplug %u (cross held at connect: 0 expected)\n",
+                       a->gamepad.in.state == FW_GP_STATE_CONNECTED ? a->gamepad.in.name : "?",
+                       (kn ? fw_kick_hits((FwKick*)kn->m) : 0u) - kick_at_unplug);
+            }
+            if (frame == 336) {
+                FwNode* gn = fw_graph_find_type(&g_engine.graph, "GAMEPAD");
+                FwNode* kn = fw_graph_find_type(&g_engine.graph, "KICK");
+                FwNode* pn = fw_graph_find_type(&g_engine.graph, "PADS");
+                FwNode* cn = fw_graph_find_type(&g_engine.graph, "CLOCK");
+                const FwGamepad* gp = gn ? (const FwGamepad*)gn->m : NULL;
+                const FwPads* pads = pn ? (const FwPads*)pn->m : NULL;
+                printf("smoke: GAMEPAD: %u presses sent, module %u hits, KICK %u hits, PADS (since) pad 1 %u hits (last vel %d) pad 3 %u | "
+                       "OPTIONS -> CLOCK RUN %.0f, SHARE -> PADS RECORD %.0f | lx %.3f V (%.1f st) ly %.2f rx %.2f l2 %.2f V | %s\n",
+                       a->gamepad.presses, gp ? atomic_load(&((FwGamepad*)gp)->hits) : 0u, kn ? fw_kick_hits((FwKick*)kn->m) : 0u,
+                       pads ? atomic_load(&((FwPads*)pads)->hits[0]) - pad_base[0] : 0u,
+                       pads ? atomic_load(&((FwPads*)pads)->last_vel[0]) : 0, pads ? atomic_load(&((FwPads*)pads)->hits[2]) - pad_base[2] : 0u,
+                       cn ? fw_param_target_value(&cn->m->params[FW_CLOCK_P_RUN]) : -1.0f,
+                       pn ? fw_param_target_value(&pn->m->params[FW_PADS_P_RECORD]) : -1.0f, gp ? fw_gamepad_out(gp, FW_GP_AXIS_LX) : 0.0f,
+                       gp ? fw_gamepad_out(gp, FW_GP_AXIS_LX) * 12.0f : 0.0f, gp ? fw_gamepad_out(gp, FW_GP_AXIS_LY) : 0.0f,
+                       gp ? fw_gamepad_out(gp, FW_GP_AXIS_RX) : 0.0f, gp ? fw_gamepad_out(gp, FW_GP_AXIS_L2) : 0.0f,
+                       gp ? gp->status : "-");
+                TakeScreenshot(TextFormat("%s-gamepad.png", shot_base));
+            }
+            if (frame == 360) a->gamepad.in.api = real_pad; // the real controller (if any) for the timing run
+            if (frame == 900) {
+                float pm, p99, pw, dm, d99, dw;
+                const int n = fw_gp_input_poll_stats(&a->gamepad.in, &pm, &p99, &pw);
+                const float jit = fw_gp_input_press_delay(&a->gamepad.in, &dm, &d99, &dw);
+                printf("smoke: controller timing over %d polls (one a frame): poll interval %.2f ms avg, %.2f p99, %.2f worst | "
+                       "press -> detected %.1f ms avg, %.1f p99, %.1f worst | jitter %.1f ms (+ a fixed one-period %.1f ms in the inbox) | "
+                       "audio CPU %.0f%% | allocations on the audio thread: %ld\n",
+                       n, pm, p99, pw, dm, d99, dw, jit, 1000.0f * (float)fw_audio_period_frames() / FW_SAMPLE_RATE, a->cpu_avg * 100.0f,
+                       fw_alloc_audio_violations());
                 break;
             }
         }

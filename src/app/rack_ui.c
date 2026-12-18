@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "dsp/dsp_math.h"
 #include "dsp/hat.h"
 #include "dsp/kick.h"
 #include "dsp/output.h"
@@ -15,6 +16,7 @@
 #include "dsp/step_seq.h"
 #include "io/scale_file.h"
 #include "midi/midi.h"
+#include "midi/gamepad.h"
 #include "midi/pads.h"
 #include "rack/browser.h"
 #include "rack/jack_info.h"
@@ -227,6 +229,21 @@ static void draw_art(const FwNode* n, float s, int w_px, int h_px) {
                          w->x + w->w / 2, w->y + w->h + 6, 7, UI_TEXT_DIM);
             }
             break;
+        case FW_W_GAMEPAD: {
+            const Rectangle br = {w->x * s, w->y * s, w->w * s, w->h * s};
+            DrawRectangleRounded(br, 0.12f, 4, (Color){14, 16, 15, 255});
+            DrawRectangleRoundedLinesEx(br, 0.12f, 4, fmaxf(1.0f, s * 0.75f), (Color){60, 66, 62, 255});
+            if (w->index == FW_GPW_LSTICK || w->index == FW_GPW_RSTICK) {
+                const Vector2 sc = {br.x + br.width / 2, br.y + br.height / 2};
+                DrawCircleLinesV(sc, br.width / 2 - 3 * s, (Color){70, 78, 72, 255});
+                DrawLineV((Vector2){sc.x - 4 * s, sc.y}, (Vector2){sc.x + 4 * s, sc.y}, (Color){70, 78, 72, 255});
+                DrawLineV((Vector2){sc.x, sc.y - 4 * s}, (Vector2){sc.x, sc.y + 4 * s}, (Color){70, 78, 72, 255});
+                art_text(&a, w->index == FW_GPW_LSTICK ? "LEFT STICK" : "RIGHT STICK", w->x + w->w / 2, w->y + w->h + 3, 7, UI_TEXT_DIM);
+            } else if (w->index == FW_GPW_L2 || w->index == FW_GPW_R2) {
+                art_text(&a, w->index == FW_GPW_L2 ? "L2" : "R2", w->x + w->w / 2, w->y + w->h + 3, 7, UI_TEXT_DIM);
+            }
+            break;
+        }
         case FW_W_SCALE: {
             const Rectangle br = {w->x * s, w->y * s, w->w * s, w->h * s};
             DrawRectangleRounded(br, 0.2f, 4, (Color){20, 23, 21, 255});
@@ -646,6 +663,80 @@ static void draw_scale(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k
         DrawRectangleLinesEx((Rectangle){tl.x, tl.y, w->w * z, w->h * z}, 1.5f, UI_TEXT_DIM);
 }
 
+// GAMEPAD's display: the controller's name, the sticks (where the CV is,
+// after deadzone / invert / range; the deadzone as a ring), L2 / R2.
+#define RK_MENU_GAMEPAD (-10) // step_menu_kind of the controller picker
+static void draw_gamepad(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k) {
+    const FwGamepad* g = (const FwGamepad*)n->m;
+    const RkRect pr = rk_node_rect(n);
+    const float z = r->view.zoom;
+    const RkVec tl = rk_to_screen(&r->view, (RkVec){pr.x + w->x, pr.y + w->y});
+    const Rectangle box = {tl.x, tl.y, w->w * z, w->h * z};
+    const int connected = atomic_load_explicit(&((FwGamepad*)g)->connected, memory_order_relaxed);
+    const Color lit = {240, 186, 70, 255};
+    switch (w->index) {
+    case FW_GPW_NAME: {
+        int fs = (int)(9 * z);
+        const char* t = TextFormat("%s   (click: choose the controller)", g->status);
+        while (fs > 5 && MeasureText(t, fs) > (w->w - 8) * z) --fs;
+        DrawText(t, (int)(tl.x + 4 * z), (int)(tl.y + (w->h * z - fs) / 2), fs, connected ? UI_FERN : UI_TEXT_DIM);
+        if (is_hover(r, n->id, k)) DrawRectangleLinesEx(box, 1.5f, UI_TEXT_DIM);
+        break;
+    }
+    case FW_GPW_LSTICK:
+    case FW_GPW_RSTICK: {
+        const int st = w->index == FW_GPW_RSTICK;
+        const float range = fw_param_target_value(&n->m->params[st ? FW_GP_P_R_RANGE : FW_GP_P_L_RANGE]);
+        const float dead = fw_param_target_value(&n->m->params[st ? FW_GP_P_R_DEAD : FW_GP_P_L_DEAD]);
+        const float x = range > 1e-3f ? fw_gamepad_out(g, 2 * st) / range : 0.0f;
+        const float y = range > 1e-3f ? fw_gamepad_out(g, 2 * st + 1) / range : 0.0f;
+        const Vector2 c = {box.x + box.width / 2, box.y + box.height / 2};
+        const float rad = box.width / 2 - 3 * z;
+        if (dead > 0.0f) DrawCircleLinesV(c, rad * dead, (Color){70, 78, 72, 255});
+        const Vector2 dot = {c.x + x * rad, c.y - y * rad};
+        DrawLineEx(c, dot, fmaxf(1.0f, z), (Color){120, 110, 80, 255});
+        DrawCircleV(dot, 3.5f * z, connected ? lit : UI_TEXT_DIM);
+        break;
+    }
+    case FW_GPW_L2:
+    case FW_GPW_R2: {
+        const float v = fw_gamepad_out(g, w->index == FW_GPW_R2 ? FW_GP_AXIS_R2 : FW_GP_AXIS_L2) / FW_GATE_HIGH_V;
+        const float h = fminf(fmaxf(v, 0.0f), 1.0f) * (box.height - 2 * z);
+        DrawRectangleRec((Rectangle){box.x + z, box.y + box.height - z - h, box.width - 2 * z, h}, connected ? lit : UI_TEXT_DIM);
+        if (w->index == FW_GPW_R2) // the accent threshold
+            DrawLineEx((Vector2){box.x - 2 * z, box.y + box.height / 2}, (Vector2){box.x + box.width + 2 * z, box.y + box.height / 2},
+                       fmaxf(1.0f, z * 0.75f), UI_REC);
+        break;
+    }
+    default: break;
+    }
+}
+
+// The controller picker: auto + the connected controllers.
+static void open_gamepad_menu(RackUi* r, const FwNode* n) {
+    r->n_step_items = 0;
+    if (!r->gamepad) return;
+    RkMenuItem* it = &r->step_items[r->n_step_items++];
+    snprintf(it->label, sizeof it->label, "Auto (the first connected)");
+    it->action = RK_ACT_CLEAR, it->value = -1, it->checked = r->gamepad->want[0] == '\0';
+    char names[RK_MENU_MAX][FW_GP_NAME];
+    const int k = fw_gp_input_list(r->gamepad, names, RK_MENU_MAX - 2);
+    for (int i = 0; i < k; ++i) {
+        snprintf(r->gp_names[i], FW_GP_NAME, "%s", names[i]);
+        it = &r->step_items[r->n_step_items++];
+        snprintf(it->label, sizeof it->label, "%d: %.26s", (i + 1) % 10, names[i]);
+        it->action = RK_ACT_CLEAR, it->value = i, it->checked = strcmp(r->gamepad->want, names[i]) == 0;
+    }
+    if (k == 0) {
+        it = &r->step_items[r->n_step_items++];
+        snprintf(it->label, sizeof it->label, "(no controller connected)");
+        it->action = RK_ACT_CLEAR, it->value = -2, it->checked = 0;
+    }
+    r->step_menu_open = true;
+    r->step_menu_id = n->id, r->step_menu_kind = RK_MENU_GAMEPAD;
+    r->step_menu_pos = r->mouse;
+}
+
 // Next (+1) or previous (-1) scale on a QUANTIZER: one undo step.
 static void step_scale(RackUi* r, const FwNode* n, int dir) {
     list_scales(r);
@@ -925,6 +1016,7 @@ void rack_ui_draw(RackUi* r) {
                 else draw_grid(r, n, w);
                 break;
             case FW_W_SCALE: draw_scale(r, n, w, k); break;
+            case FW_W_GAMEPAD: draw_gamepad(r, n, w, k); break;
             case FW_W_IN:
             case FW_W_OUT:
                 if (is_hover(r, n->id, k) && r->mode != RACK_CABLE)
@@ -1116,7 +1208,8 @@ void rack_ui_draw_popups(RackUi* r) {
         DrawRectangleRec(m, (Color){40, 44, 42, 255});
         DrawRectangleLinesEx(m, 1.0f, UI_PANEL_EDGE);
         const int menu_pad = rk_pads_pad_at(r->step_menu_row, r->step_menu_col);
-        const char* title = r->step_menu_kind == FW_GRID_PADS ? TextFormat("PAD %d  (key %s)", menu_pad + 1, rk_pads_key_label(menu_pad))
+        const char* title = r->step_menu_kind == RK_MENU_GAMEPAD ? "CONTROLLER (GAMEPAD)"
+                            : r->step_menu_kind == FW_GRID_PADS ? TextFormat("PAD %d  (key %s)", menu_pad + 1, rk_pads_key_label(menu_pad))
                             : r->step_menu_kind == FW_GRID_DRUM_SEQ
                                 ? TextFormat("TRACK %d, STEP %d", r->step_menu_row + 1, r->step_menu_col + 1)
                                 : TextFormat("STEP %d", r->step_menu_col + 1);
@@ -1245,6 +1338,9 @@ static void hover_info(RackUi* r) {
             snprintf(r->hover_text, sizeof r->hover_text, "%s pattern %c, step %d: %+d st%s%s%s x%d %d%%   (click, drag, right-click)",
                      n->label, 'A' + pat, r->hover.col + 1, v.pitch, v.on ? " gate" : " rest", v.accent ? " accent" : "",
                      v.slide ? " slide" : "", v.ratchet, v.prob);
+    } else if (n && r->hover.kind == RK_HIT_GAMEPAD) {
+        snprintf(r->hover_text, sizeof r->hover_text, "%.30s: %.50s   (click: choose the controller)",
+                 n->label, ((const FwGamepad*)n->m)->status);
     } else if (n && r->hover.kind == RK_HIT_SCALE) {
         snprintf(r->hover_text, sizeof r->hover_text, "%s: click for the next scale, right-click for the previous (scales/*.scl too)", n->label);
     } else if (n && r->hover.kind == RK_HIT_PAD) {
@@ -1423,7 +1519,13 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
         const int item = step_menu_hit(r, NULL);
         if (IsKeyPressed(KEY_ESCAPE)) r->step_menu_open = false;
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
-            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && item >= 0 && fw_graph_node(g, r->step_menu_id)) {
+            if (r->step_menu_kind == RK_MENU_GAMEPAD) {
+                const int v = item >= 0 ? r->step_items[item].value : -2;
+                if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && v >= -1 && r->gamepad) {
+                    fw_gp_input_select(r->gamepad, v < 0 ? "" : r->gp_names[v]);
+                    set_status(r, v < 0 ? "Controller: auto (the first connected)" : TextFormat("Controller: %s", r->gp_names[v]));
+                }
+            } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && item >= 0 && fw_graph_node(g, r->step_menu_id)) {
                 rk_grid_menu_apply(&r->edit, r->step_menu_id, r->step_menu_kind, r->step_menu_row, r->step_menu_col,
                                    &r->step_items[item]);
                 set_status(r, TextFormat("%s  (Ctrl+Z to undo)", r->step_items[item].label));
@@ -1626,6 +1728,7 @@ void rack_ui_update(RackUi* r, bool blocked, bool typing) {
             break;
         }
         case RK_HIT_SCALE: step_scale(r, n, +1); break;
+        case RK_HIT_GAMEPAD: open_gamepad_menu(r, n); break;
         case RK_HIT_PANEL: {
             r->selected = n->id;
             const RkVec w = rk_to_world(&r->view, rk(r->mouse));

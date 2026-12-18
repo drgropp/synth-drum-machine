@@ -509,6 +509,62 @@ then up, and the numeric keypad plays them in its own shape:
   Pads light on a hit (brighter = harder, accents in amber); a pad waiting
   for MIDI learn glows blue.
 
+## GAMEPAD
+
+**GAMEPAD** (`midi/gamepad.h`, in the INSTRUMENTS category) turns a game
+controller (a PS4 controller over USB or Bluetooth, or any controller
+Windows sees as a gamepad) into an instrument.
+
+- **Which controller.** The strip at the top of the panel shows it; click it
+  for the picker: *Auto* (the first connected) or one by name. The choice is
+  remembered on this computer (a `gamepad` line in the settings file, next
+  to the MIDI device). Hot-plug safe, like the MIDI device: unplug it and the
+  panel says `not connected`, every held button is released (no stuck
+  notes) and the sticks centre; plug it back in (any USB port, or Bluetooth)
+  and it is picked up again on the next frame. Buttons already held when it
+  comes back are not hits.
+- **Buttons → triggers.** Triangle, circle, square, cross and the d-pad each
+  have a trigger jack (`tri`, `cir`, `sqr`, `x`, `up`, `dn`, `lt`, `rt`: a
+  2 ms 10 V pulse per press, never two for one press) and an accent jack
+  (`tri.a` ... : velocity as 0–10 V, held until the next hit). Velocity is
+  the `KEY VEL` knob; holding **R2 past halfway** makes a hit accented (127,
+  10 V; the red mark on the R2 bar is the threshold).
+- **Sticks → CV.** `lx ly rx ry`: bipolar, up and right positive. Per stick:
+  `DEAD` (a round deadzone; outside it the travel is rescaled, so there is
+  no jump at its edge), `SLEW` (smoothing, 2 ms – 1 s), `RANGE` (0–5 V at
+  full throw), `INV` (X, Y or both) and `QUANT` (X, Y or both to whole
+  semitones, 1 V/oct, with hysteresis so a resting stick doesn't flicker
+  between two notes). Point a quantized stick into a VCO's pitch to play
+  melodies with it.
+- **L2 / R2 → CV.** `l2`, `r2`: 0–10 V, pressure / expression (lightly
+  smoothed, 5 ms).
+- **OPTIONS / SHARE.** OPTIONS starts and stops the transport (every
+  CLOCK's `RUN`), SHARE arms and disarms PADS `RECORD` — one toggle per
+  press, each an undo step, each with its own switch on the panel to turn it
+  off. **L1 is not used for anything.**
+- **TO PADS.** With it on, the 8 buttons also play the PADS module's pads
+  1–8 (cross 1, circle 2, square 3, triangle 4, d-pad down 5, right 6,
+  left 7, up 8; at PADS's `KEY VEL`, R2 = accent), so you can finger-drum and
+  live-record into DRUM SEQ from the controller; holding a button
+  note-repeats like holding a pad.
+- **Panel.** The stick positions as they leave the jacks (after deadzone,
+  invert, range; the deadzone as a ring), the L2 / R2 levels and a light for
+  every button.
+
+**Timing.** The app reads the controller once a frame, timestamps every
+press with that frame's time and puts it on the audio thread the way MIDI
+is: through its own inbox queue, placed on its sample exactly one audio
+period later, so presses keep their spacing as they were read. What is not
+exact is the reading itself: a press waits for the next frame to be seen.
+Measured on this laptop (smoke run, 512 frames, 60 fps): frames 16.8 ms
+apart on average, 20.4 ms p99, 24.4 ms worst (39 ms in another run): a
+press is seen 8.4 ms after it happens on average, 16.7 ms p99, 23 ms worst —
+**about 17 ms of press-to-sound jitter normally, more on a slow frame** (plus
+a fixed one audio period, 10 ms here). That is above the 4 ms where fast
+finger drumming starts to feel loose; the cure is reading the controller on
+its own fast thread (see ROADMAP). A tap shorter than one frame (~17 ms)
+can be missed between two frames.
+
 ## Instruments: PLAY and EPIANO
 
 An *instrument* is a module the keyboard plays: **SYNTH** (MIDI-CV, the
@@ -979,7 +1035,8 @@ re-renders the visible panels once.
 | `src/io/wav_writer.h/.c` | 24-bit PCM WAV writer with TPDF dither |
 | `src/io/recorder.h/.c` | Real-time-safe recorder: audio thread → ring → WAV file on the UI thread |
 | `src/io/patch_list.h/.c` | The LOAD dialog's sections (patches/, mine/, other subfolders) and where SAVE / SAVE AS write |
-| `src/io/midi_settings.h/.c` | This computer's settings as a plain text file: the MIDI device, the quality |
+| `src/io/midi_settings.h/.c` | This computer's settings as a plain text file: the MIDI device, the quality, the game controller (other lines kept) |
+| `src/io/gamepad_input.h/.c` | Game controller reading (UI thread, no OS calls): which controller by name, hot-plug, button edges, OPTIONS / SHARE actions, the untouched-trigger fix, poll timing and the press-delay model |
 | `src/io/midi_conn.h/.c` | The MIDI input connection: wanted device by name, real state and label, reconnect polling (ports through a function table; a fake in the tests) |
 | `src/midi/midi.h/.c` | MIDI message types, decoding (vel-0 note-on = off, 14-bit bend), constructors, monitor text |
 | `src/midi/midi_parser.h/.c` | Byte-stream parser: running status, realtime anywhere, sysex skipped, Windows packed messages |
@@ -988,6 +1045,7 @@ re-renders the visible panels once.
 | `src/midi/midi_router.h/.c` | Sends MIDI to the patch's MIDI modules (note claiming, clock), learned CCs to knobs; monitor ring |
 | `src/midi/midi_cv.h/.c` | MIDI-CV module: pitch, gate, retrig, velocity, mod wheel, bend; channel, last-note priority, glide |
 | `src/midi/midi_trig.h/.c` | MIDI-TRIG module: one note + channel → trigger and accent, with trig/accent thru |
+| `src/midi/gamepad.h/.c` | GAMEPAD module: button events (status 0xF4, through the inbox like MIDI) → trig + accent, stick shaping (deadzone, invert, range, slew, semitone quantize with hysteresis), L2 / R2 CV, the PADS mapping |
 | `src/midi/pads.h/.c` | PADS module: 16 pads hit from the UI (atomics) or MIDI notes, trig + accent jacks for pads 1-8, note repeat on the clock, MIDI learn, a hit log for live record |
 | `src/midi/midi_demo.h/.c` | The built-in test player's 4-bar MIDI loop as raw bytes |
 | `src/engine/alloc.h/.c` | Counting allocator: flags any allocation made on the audio thread |
@@ -1013,6 +1071,7 @@ re-renders the visible panels once.
 | `src/platform/midi_in.h/.c` | MIDI ports: platform-neutral API (in/out listing), WinMM input backend, built-in test player port, open errors (busy / missing) and unplug notices |
 | `src/platform/paths.h/.c` | The per-user settings folder (`%APPDATA%\Fernwire\`) |
 | `src/app/ui.h/.c` | raylib widgets: knob, on/off toggle, buttons, segmented dB meter, palette, input blocking for popups |
+| `src/app/gamepad_ui.h/.c` | The controller in the app: raylib adapter, edges into the engine (timestamped), the sticks to every GAMEPAD, OPTIONS → CLOCK RUN, SHARE → PADS RECORD, the choice saved |
 | `src/app/midi_ui.h/.c` | MIDI device picker (ports, monitor, clock status), learn menu and knob badges, device autosave |
 | `src/app/rack_ui.h/.c` | The rack: cached panel textures, moving parts, cable layer, drag / pan / zoom / knob / pad input, module browser and menu |
 | `src/app/fastdraw.h/.c` | Batched triangle circles, rings, lines and cable curves; the large multi-buffered render batch |
@@ -1049,5 +1108,6 @@ re-renders the visible panels once.
 | `tests/test_epiano.c` | EPIANO: pitch bend (range 2/7/12 st both ways and models, glide of a coarse bend, no click on a full jump, channel, CC 121), the mod wheel (each destination, knob + wheel = knob, glide), bend and wheel on both instruments and their reset when PLAY switches (LISTEN OWN kept); the two models differ (spectra of the same notes, threshold 6 dB mean / 3 dB least; each model's character: REED's odd bark, dark sustain, thick middle; TINE's ping, pure sustain, growl, long decay), MODEL reaches the engine (edit, undo, patch load) and the header, pitch A0–C8 both models, velocity -> brightness and drive, sustain, click-free stealing and restrike, no DC, tremolo, CPU at 12 voices; PLAY switching with notes held, LISTEN OWN, learned PLAY buttons, PLAY in the patch |
 | `tests/test_drums.c` | SNARE and HAT: levels, accent, timing, no DC, click-free choke, manual hits |
 | `tests/test_pads.c` | PADS: click / key velocity, keypad layout, MIDI note mapping, channel, claiming, learn + undo, the pad menu, note repeat timing against the clock (every rate, two tempos, to the sample), live record quantize (swing, skip-once), recording without a PADS clock, one undo step per record pass, pad labels |
+| `tests/test_gamepad.c` | GAMEPAD: button edges (a hold is one press, every one-frame tap seen, chords), hot-plug (unplug releases held buttons, replug in another slot by name, held-at-connect not a hit, a named controller waits, auto moves on), the untouched-trigger fix, OPTIONS / SHARE (one toggle per press, switches off), deadzone / curve / invert / range, semitone quantize with hysteresis, accent threshold (exactly halfway is not), the module's trig / accent / CV outputs and slew, events placed like MIDI, routing (GAMEPAD and PADS only, a stray 0xF4 dropped), the settings line, poll timing and press delay |
 | `tests/test_steps.c` | Step grid hit-testing, click / drag / menu edits and their undo, playhead, sequencer data through `.fwp` |
 | `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, MIDI-TRIG, router, learn by module id, settings round trip (device, quality), fake MIDI device through the default patch |

@@ -12,6 +12,7 @@
 // knob arcs and pointers, switches, lights, meters, the pad flash, and all
 // cables in one pass (shadows, then cables, then plugs: one batch).
 
+#include "io/gamepad_input.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -105,6 +106,10 @@ typedef struct {
     int step_menu_id, step_menu_kind, step_menu_row, step_menu_col, n_step_items;
     Vector2 step_menu_pos;
     RkMenuItem step_items[RK_MENU_MAX];
+    // The game controller GAMEPAD reads (set by the app; may be NULL), and
+    // the names its picker menu offered.
+    FwGamepadInput* gamepad;
+    char gp_names[RK_MENU_MAX][FW_GP_NAME];
 
     // Scales the QUANTIZER chooser offers: the built-ins, then scales/*.scl.
     FwScale scales[RACK_SCALES_MAX];

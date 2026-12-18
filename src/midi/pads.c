@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 #include "dsp/dsp_math.h"
+#include "midi/gamepad.h"
 #include "midi/midi.h"
 
 static const FwPortDesc k_in[FW_PADS_NUM_IN] = {
@@ -91,6 +92,18 @@ int fw_pads_last_velocity(const FwPads* p, int pad) {
 
 int fw_pads_midi(FwModule* m, const FwMidiMsg* msg) {
     FwPads* p = (FwPads*)m;
+    FwGpMsg gp;
+    if (fw_gp_msg_decode(msg, &gp)) { // a game-controller button (GAMEPAD's TO PADS): pads 1-8, like the numpad
+        const int k = fw_gp_pad_of(gp.button);
+        if (!gp.to_pads || k < 0) return 0;
+        if (gp.pressed) {
+            p->pend_vel[k] = fw_gp_velocity((int)fw_param_target_value(&m->params[FW_PADS_P_KEY_VEL]), gp.accent);
+            p->midi_held[k] = 1;
+        } else {
+            p->midi_held[k] = 0;
+        }
+        return 0;
+    }
     const FwMidiEvent e = fw_midi_decode(*msg);
     if (e.type != FW_MIDI_EV_NOTE_ON && e.type != FW_MIDI_EV_NOTE_OFF) return 0;
     if (e.type == FW_MIDI_EV_NOTE_ON) {
@@ -239,7 +252,7 @@ static void pads_carry(FwModule* to, const FwModule* from) {
 
 const FwModuleClass fw_pads_class = {
     "PADS", FW_PADS_NUM_IN, FW_PADS_NUM_OUT, FW_PADS_NUM_PARAMS, k_in, k_out, k_params, pads_reset, pads_process,
-    fw_pads_midi, FW_MODF_MIDI_CLAIMS_NOTES, pads_carry, FW_PADS_N, offsetof(FwPads, data), NULL, 0, NULL,
+    fw_pads_midi, FW_MODF_MIDI_CLAIMS_NOTES | FW_MODF_GAMEPAD, pads_carry, FW_PADS_N, offsetof(FwPads, data), NULL, 0, NULL,
 };
 
 void fw_pads_init(FwPads* p, const char* label, float sample_rate) {

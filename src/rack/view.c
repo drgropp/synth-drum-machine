@@ -176,7 +176,9 @@ RkVec rk_widget_world(const FwNode* n, const FwPanelWidget* w) {
     float x, y, wd, ht;
     fw_panel_widget_rect(w, &x, &y, &wd, &ht);
     const RkRect r = rk_node_rect(n);
-    if (w->kind == FW_W_METER || w->kind == FW_W_PAD || w->kind == FW_W_GRID || w->kind == FW_W_SCALE) return (RkVec){r.x + x + wd / 2, r.y + y + ht / 2};
+    if (w->kind == FW_W_METER || w->kind == FW_W_PAD || w->kind == FW_W_GRID || w->kind == FW_W_SCALE ||
+        w->kind == FW_W_GAMEPAD)
+        return (RkVec){r.x + x + wd / 2, r.y + y + ht / 2};
     return (RkVec){r.x + w->x, r.y + w->y};
 }
 
@@ -236,6 +238,14 @@ RkHit rk_hit(const FwGraph* g, const RkView* v, RkVec s) {
                 if (rk_rect_contains(pr, p) && best > 0.5f) {
                     best = 0.5f;
                     h.kind = w->kind == FW_W_PAD ? RK_HIT_PAD : RK_HIT_SCALE, h.widget = k;
+                }
+                continue;
+            }
+            case FW_W_GAMEPAD: {
+                const RkRect pr = {r.x + w->x, r.y + w->y, w->w, w->h};
+                if (w->index == FW_GPW_NAME && rk_rect_contains(pr, p) && best > 0.5f) {
+                    best = 0.5f;
+                    h.kind = RK_HIT_GAMEPAD, h.widget = k;
                 }
                 continue;
             }

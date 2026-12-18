@@ -50,6 +50,12 @@ static FwModule* find(const FwRouteTarget* mods, int n, int id) {
 }
 
 void fw_midi_route(FwMidiRouter* r, const FwRouteTarget* mods, int n, FwMidiMsg msg, int source) {
+    if (msg.status == FW_GAMEPAD_STATUS) { // a game-controller button: only to the modules that take them
+        if (msg.len != 3) return;            // (a stray 0xF4 from a MIDI device: not ours)
+        for (int i = 0; i < n; ++i)
+            if (mods[i].m->cls->midi && (mods[i].m->cls->flags & FW_MODF_GAMEPAD)) mods[i].m->cls->midi(mods[i].m, &msg);
+        return;
+    }
     const FwMidiEvent e = fw_midi_decode(msg);
     if (e.type == FW_MIDI_EV_CLOCK) {
         atomic_fetch_add_explicit(&r->clock_ticks, 1u, memory_order_relaxed);

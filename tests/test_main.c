@@ -127,6 +127,18 @@ int g_failures = 0;
     X(test_pads_record_without_clock) \
     X(test_pads_record_pass_undo)     \
     X(test_pads_labels)               \
+    X(test_gamepad_edges) \
+    X(test_gamepad_hot_plug) \
+    X(test_gamepad_triggers_untouched) \
+    X(test_gamepad_actions) \
+    X(test_gamepad_stick_math) \
+    X(test_gamepad_quantize) \
+    X(test_gamepad_accent) \
+    X(test_gamepad_module) \
+    X(test_gamepad_events_placed_like_midi) \
+    X(test_gamepad_routing) \
+    X(test_gamepad_settings_line) \
+    X(test_gamepad_poll_stats) \
     X(test_epiano_pitch)              \
     X(test_epiano_velocity)           \
     X(test_epiano_sustain)            \

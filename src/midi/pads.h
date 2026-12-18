@@ -10,6 +10,9 @@
 //   - MIDI: a note-on of a pad's note on CHANNEL (0 = omni) hits it, its
 //     note-off releases it. Pad notes are claimed, so they never also play a
 //     MIDI-CV.
+//   - a game controller (midi/gamepad.h, when a GAMEPAD's TO PADS is on):
+//     its 8 hit buttons play pads 1-8 at KEY VEL, full with R2 held past
+//     halfway; held buttons note-repeat like held pads.
 //
 //   inputs : clock (CLOCK.16th: one 16th note per rising edge, for note
 //            repeat and live record), reset (CLOCK.reset: the next clock edge

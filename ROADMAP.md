@@ -156,6 +156,17 @@ MIDI-played, saved in the patch).
   (TINE: auto-pan), stereo. With it, **PLAY** in the top bar: which
   instrument the keyboard plays (instruments register themselves; LISTEN
   OWN for layers and splits; MIDI-learnable buttons; saved in the patch).
+- **GAMEPAD** ✅: a game controller (PS4-style, USB or Bluetooth) as an
+  instrument. Done: controller picker, hot-plug safe (unplug / replug, by
+  name, like the MIDI device); 8 buttons (triangle, circle, square, cross,
+  d-pad) as trig + accent jacks at KEY VEL, accent with R2 past halfway;
+  the sticks as 4 bipolar ±5 V CVs with DEADZONE, SLEW, RANGE, INV and
+  semitone QUANT per stick; L2 / R2 as 0-10 V; OPTIONS = transport, SHARE =
+  PADS RECORD (each can be switched off; L1 not used); TO PADS plays pads
+  1-8 for finger drumming and live record; live sticks, triggers and button
+  lights on the panel. Read once a frame (press -> sound jitter measured:
+  0-17 ms, worse on a slow frame); next step if wanted: a dedicated fast
+  controller-reading thread.
 - **SAMPLER**: sample player (load, pitch, loop, envelope). Needed by TAPE KEYS.
 - **TAPE KEYS**: tape-replay keys on top of SAMPLER, using my own recorded
   samples: one tape per key, wow / flutter / wear, and a note time limit

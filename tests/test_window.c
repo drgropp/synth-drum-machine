@@ -21,7 +21,7 @@ static const RkBarItem k_bar[N_BAR] = {
 #define MORE 38.0f // the "..." button and its gap
 
 void test_window_top_bar(void) {
-    const int widths[] = {1900, 1560, 1300, 1100, 950, 800};
+    const int widths[] = {1900, 1560, 1300, 1100, 950, 800, 640};
     int prev_hidden = 0, ok_fit = 1, ok_keep = 1, ok_order = 1, ok_condense_first = 1;
     for (size_t w = 0; w < sizeof widths / sizeof widths[0]; ++w) {
         const float x1 = (float)widths[w] - 8;
@@ -52,7 +52,7 @@ void test_window_top_bar(void) {
         printf("    %4d px: %2d short, %d in \"...\"%s%s; bar ends at %4.0f of %4.0f\n", widths[w], brief, hidden,
                hidden ? ": " : "", hid, end, x1);
         if (widths[w] == 1900) CHECK(hidden == 0 && brief == 0);
-        if (widths[w] == 800) CHECK(hidden > 0);
+        if (widths[w] <= 800) CHECK(hidden > 0);
     }
     CHECK(ok_fit);            // nothing past the right edge
     CHECK(ok_keep);           // LOAD / SAVE, REC and PLAY always in the bar
@@ -77,7 +77,7 @@ void test_window_bottom_strip(void) {
     const RkBottom low = rk_bottom_layout(1200, top + piano + RK_RACK_MIN_H - 1, top, piano, 1, full, brief);
     const RkBottom off = rk_bottom_layout(1560, 800, top, piano, 0, full, brief);
     const RkBottom narrow = rk_bottom_layout(500, 600, top, piano, 1, full, brief);
-    printf("    1560x800: piano %d, keys %.0f px, help %d | 1000x700: help %d | 800x500: piano %d, help %d | "
+    printf("    1560x800: piano %d, keys %.0f px, help %d | 1000x700: help %d | minimum: piano %d, help %d | "
            "rack below %d px: piano %d | 500 px: keys %.1f px\n",
            big.piano, big.key_w, big.help, mid.help, small.piano, small.help, RK_RACK_MIN_H, low.piano, narrow.key_w);
     CHECK(big.piano && big.key_w == 40 && big.help == 2 && big.help_x == 16 + 600 + 24);

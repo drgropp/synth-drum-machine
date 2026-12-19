@@ -146,7 +146,8 @@ MIDI device picker (ports, RESCAN, CONNECT / DISCONNECT, clock status, the
 monitor), PLAY, KEYS, cable opacity, zoom (− / % / + and FIT), ON TOP and
 the patch name.
 
-**Window:** resize it freely (at least 800 x 500) or maximize it; the rack
+**Window:** resize it freely (down to 640 x 400, small enough to sit beside other
+windows) or maximize it; the rack
 fills the space. At narrow widths the top bar condenses - shorter labels
 first (the logo as FW, latency on one line, the CPU bar without its label,
 the patch name cut short), then the least used items move into a **...**

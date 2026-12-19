@@ -44,7 +44,7 @@
 #include "raylib.h"
 
 #define WIN_W 1560 // the first-run size: fits a 1600x900 screen with the title bar and taskbar
-#define WIN_H 800  // (then resizable, RK_WIN_MIN_W x RK_WIN_MIN_H at least; the size is remembered)
+#define WIN_H 800  // (then resizable down to RK_WIN_MIN_W x RK_WIN_MIN_H; the size is remembered)
 #define TOP_H 44
 #define STATUS_H 18
 #define PIANO_H 100
@@ -1620,7 +1620,7 @@ int main(void) {
             static const struct {
                 int frame, w, h;
                 const char* name;
-            } k_sizes[] = {{940, 800, 500, "800"}, {970, 1100, 650, "1100"}, {1000, 0, 0, "max"}, {1030, WIN_W, WIN_H, "1560"}};
+            } k_sizes[] = {{940, 640, 400, "640"}, {970, 1100, 650, "1100"}, {1000, 0, 0, "max"}, {1030, WIN_W, WIN_H, "1560"}};
             for (size_t k = 0; k < sizeof k_sizes / sizeof k_sizes[0]; ++k) {
                 if (frame == k_sizes[k].frame) {
                     if (IsWindowMaximized()) RestoreWindow();
@@ -1641,8 +1641,8 @@ int main(void) {
             }
             if (frame == 962) a->more_open = true;
             if (frame == 966) {
-                TakeScreenshot(TextFormat("%s-win-800-menu.png", shot_base));
-                printf("smoke: \"...\" menu at 800 px: %s, %.0fx%.0f\n", a->more_open ? "open" : "CLOSED", a->more_rect.width,
+                TakeScreenshot(TextFormat("%s-win-640-menu.png", shot_base));
+                printf("smoke: \"...\" menu at 640 px: %s, %.0fx%.0f\n", a->more_open ? "open" : "CLOSED", a->more_rect.width,
                        a->more_rect.height);
                 a->more_open = false;
             }

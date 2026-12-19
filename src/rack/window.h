@@ -5,8 +5,8 @@
 // and its help text at small sizes, the minimum window size, and the saved
 // window geometry (settings file) with its check against the monitors.
 
-#define RK_WIN_MIN_W 800 // the smallest the window can be made
-#define RK_WIN_MIN_H 500
+#define RK_WIN_MIN_W 640 // the smallest the window can be made (small enough to sit
+#define RK_WIN_MIN_H 400 //   beside other windows: half of a 1366 / 1600 px screen)
 #define RK_RACK_MIN_H 180 // below this the piano strip gives way to the rack
 
 // ---------------------------------------------------------------- top bar

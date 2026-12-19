@@ -39,10 +39,12 @@
 #include "rack/layout.h"
 #include "rack/pads.h"
 #include "rack/steps.h"
+#include "rack/window.h"
+#include "io/midi_settings.h"
 #include "raylib.h"
 
-#define WIN_W 1560
-#define WIN_H 800 // fits a 1600x900 screen with the title bar and taskbar
+#define WIN_W 1560 // the first-run size: fits a 1600x900 screen with the title bar and taskbar
+#define WIN_H 800  // (then resizable, RK_WIN_MIN_W x RK_WIN_MIN_H at least; the size is remembered)
 #define TOP_H 44
 #define STATUS_H 18
 #define PIANO_H 100
@@ -95,6 +97,20 @@ typedef struct {
     int n_files;
     int load_scroll;
     char save_name[48];
+
+    // Window (resizable): top bar "..." menu, always on top, the geometry
+    // remembered in the settings file.
+    bool more_open;
+    Rectangle more_rect, more_button;
+    char bar_name[600]; // this frame's patch name for the top bar (the patch hashed once a frame)
+    bool bar_modified;
+    bool on_top;
+    RkWinGeom win_normal;  // the last size / position not maximized or minimized
+    char win_saved[64];    // the "window" settings value last written
+    double win_changed_at; // when the geometry last changed (saved once it settles)
+    int last_w, last_h;
+    double resized_at;     // the size last changed (a fitted view is fitted again once it settles)
+    bool refit_pending;
 
     // Debug list of the graph (F12).
     bool show_graph;
@@ -152,9 +168,38 @@ static void play_button(App* a, Rectangle r, const char* text, int which) {
     midi_ui_knob_overlay(&a->midi, FW_LEARN_ID_PLAY, which, (Vector2){r.x + r.width / 2, r.y + r.height / 2}, r.width / 2);
 }
 
+static float scr_w(void) { return (float)GetScreenWidth(); }
+static float scr_h(void) { return (float)GetScreenHeight(); }
+
+// The piano strip's help text: the full lines and the short ones (narrow windows).
+static const char* const k_help_full[] = {
+    "Z..M = C3..B3   Q..I = C4..C5   UP/DOWN octave   1 = kick   numpad = PADS (Ctrl accent)   or any MIDI input",
+    "drag jacks to patch (Ctrl = another cable)   drag panels to move   right-click / double-click empty rack = add module",
+    "Ctrl+wheel zoom   middle-drag or Space+drag pan   Ctrl+0 fit   Del delete   Ctrl+D duplicate   Ctrl+Z / Ctrl+Y undo / redo",
+    "Ctrl+S save   Ctrl+O load   Ctrl+R record   F2 keys   F12 graph",
+};
+static const char* const k_help_brief[] = {
+    "Z..M  Q..I play   UP/DOWN octave   1 kick",
+    "drag jacks to patch   right-click rack = add",
+    "Ctrl+wheel zoom   Ctrl+0 fit   Ctrl+Z undo",
+    "Ctrl+S save   Ctrl+O load   Ctrl+R record",
+};
+
+static float widest(const char* const* lines, int n) {
+    float w = 0;
+    for (int i = 0; i < n; ++i) w = fmaxf(w, (float)MeasureText(lines[i], 10));
+    return w;
+}
+
+static RkBottom bottom_layout(const App* a) {
+    static float full = 0, brief = 0;
+    if (full == 0) full = widest(k_help_full, 4), brief = widest(k_help_brief, 4);
+    return rk_bottom_layout(scr_w(), scr_h(), TOP_H + STATUS_H, PIANO_H, a->show_piano, full, brief);
+}
+
 static Rectangle rack_area(const App* a) {
     const float top = TOP_H + STATUS_H;
-    return (Rectangle){0, top, WIN_W, WIN_H - top - (a->show_piano ? PIANO_H : 0)};
+    return (Rectangle){0, top, scr_w(), scr_h() - top - (bottom_layout(a).piano ? PIANO_H : 0)};
 }
 
 // ---------------------------------------------------------------- notes
@@ -470,13 +515,17 @@ static int load_rows(const App* a, LoadRow* rows, int max) {
 static void draw_modal(App* a) {
     if (a->modal == MODAL_NONE) return;
     ui_set_blocked(false);
-    DrawRectangle(0, 0, WIN_W, WIN_H, Fade(BLACK, 0.55f));
+    DrawRectangle(0, 0, (int)scr_w(), (int)scr_h(), Fade(BLACK, 0.55f));
     const bool loading = a->modal == MODAL_LOAD;
     static LoadRow rows[MAX_FILES + 64];
     const int n_rows = loading ? load_rows(a, rows, MAX_FILES + 64) : 0;
-    const int visible = n_rows < LOAD_ROWS ? n_rows : LOAD_ROWS;
+    // As many rows as the window has room for (up to LOAD_ROWS).
+    const int fit_rows = (int)((scr_h() - TOP_H - 16 - 90) / 22);
+    const int max_rows = fit_rows < 4 ? 4 : (fit_rows < LOAD_ROWS ? fit_rows : LOAD_ROWS);
+    const int visible = n_rows < max_rows ? n_rows : max_rows;
     const float h = loading ? 90.0f + (float)visible * 22.0f : 130.0f;
-    const Rectangle r = {WIN_W / 2.0f - 220, 120, 440, h};
+    const float top = fminf(120.0f, fmaxf(TOP_H + 8.0f, (scr_h() - h) / 2));
+    const Rectangle r = {scr_w() / 2.0f - 220, top, 440, h};
     DrawRectangleRounded(r, 0.04f, 6, UI_PANEL);
     DrawRectangleRoundedLinesEx(r, 0.04f, 6, 1.0f, UI_PANEL_EDGE);
     DrawText(loading ? "LOAD PATCH" : "SAVE PATCH AS", (int)r.x + 16, (int)r.y + 14, 10, UI_TEXT);
@@ -607,8 +656,8 @@ static bool is_black(int note) {
     return k == 1 || k == 3 || k == 6 || k == 8 || k == 10;
 }
 
-static void draw_piano(App* a, float x0, float y0, bool blocked) {
-    const float ww = 40, wh = PIANO_H - 14, bw = 24, bh = 54;
+static void draw_piano(App* a, float x0, float y0, float ww, bool blocked) {
+    const float wh = PIANO_H - 14, bw = ww * 0.6f, bh = 54;
     FwMidiCv* kb = first_midi_cv();
     const int sounding = kb ? fw_midi_cv_sounding(kb) : -1;
     const int octave = kb ? (int)lroundf(fw_param_target_value(&kb->m.params[FW_MCV_P_OCTAVE])) : 0;
@@ -652,8 +701,9 @@ static void draw_piano(App* a, float x0, float y0, bool blocked) {
             if (lead) body = UI_FERN;
             DrawRectangleRounded(rects[n], 0.08f, 4, body);
             const Color label = is_black(n) ? UI_TEXT_DIM : (Color){90, 96, 88, 255};
-            ui_text_centered(k_note_key_names[n], rects[n].x + rects[n].width / 2, rects[n].y + rects[n].height - 18, 10,
-                             label);
+            if (ww >= 30 || !is_black(n))
+                ui_text_centered(k_note_key_names[n], rects[n].x + rects[n].width / 2, rects[n].y + rects[n].height - 18, 10,
+                                 label);
             if (n % 12 == 0) {
                 char name[16];
                 snprintf(name, sizeof name, "C%d", 3 + n / 12 + octave);
@@ -665,58 +715,204 @@ static void draw_piano(App* a, float x0, float y0, bool blocked) {
 }
 
 static void draw_piano_strip(App* a, bool blocked) {
-    const float y = WIN_H - PIANO_H;
-    DrawRectangle(0, (int)y, WIN_W, PIANO_H, (Color){22, 25, 23, 255});
-    DrawRectangle(0, (int)y, WIN_W, 1, UI_PANEL_EDGE);
-    draw_piano(a, 16, y + 7, blocked);
-    const int tx = 16 + 15 * 40 + 24, ty = (int)y + 10;
+    const RkBottom b = bottom_layout(a);
+    if (!b.piano) return;
+    const float y = scr_h() - PIANO_H;
+    DrawRectangle(0, (int)y, (int)scr_w(), PIANO_H, (Color){22, 25, 23, 255});
+    DrawRectangle(0, (int)y, (int)scr_w(), 1, UI_PANEL_EDGE);
+    draw_piano(a, 16, y + 7, b.key_w, blocked);
+    if (!b.help) return;
+    const char* const* lines = b.help == 2 ? k_help_full : k_help_brief;
+    const int tx = (int)b.help_x, ty = (int)y + 10;
     DrawText("PLAY", tx, ty, 10, UI_TEXT);
-    DrawText("Z..M = C3..B3   Q..I = C4..C5   UP/DOWN octave   1 = kick   numpad = PADS (Ctrl accent)   or any MIDI input", tx, ty + 15, 10, UI_TEXT_DIM);
+    DrawText(lines[0], tx, ty + 15, 10, UI_TEXT_DIM);
     DrawText("RACK", tx, ty + 36, 10, UI_TEXT);
-    DrawText("drag jacks to patch (Ctrl = another cable)   drag panels to move   right-click / double-click empty "
-             "rack = add module",
-             tx, ty + 51, 10, UI_TEXT_DIM);
-    DrawText("Ctrl+wheel zoom   middle-drag or Space+drag pan   Ctrl+0 fit   Del delete   Ctrl+D duplicate   "
-             "Ctrl+Z / Ctrl+Y undo / redo",
-             tx, ty + 65, 10, UI_TEXT_DIM);
-    DrawText("Ctrl+S save   Ctrl+O load   Ctrl+R record   F2 keys   F12 graph", tx, ty + 79, 10, UI_TEXT_DIM);
+    DrawText(lines[1], tx, ty + 51, 10, UI_TEXT_DIM);
+    DrawText(lines[2], tx, ty + 65, 10, UI_TEXT_DIM);
+    DrawText(lines[3], tx, ty + 79, 10, UI_TEXT_DIM);
 }
 
 // ---------------------------------------------------------------- top bar
 
-static void draw_top_bar(App* a) {
-    DrawRectangle(0, 0, WIN_W, TOP_H, (Color){24, 27, 25, 255});
-    DrawText("FERNWIRE", 14, 10, 24, UI_FERN);
-    const Color fill = {44, 48, 46, 255};
-    const float by = 9, bh = 26;
-    float x = 160;
-    if (ui_button_small((Rectangle){x, by, 54, bh}, "LOAD", fill, UI_TEXT)) open_load(a);
-    x += 60;
-    if (ui_button_small((Rectangle){x, by, 54, bh}, "SAVE", fill, a->persist ? UI_TEXT : UI_TEXT_DIM))
-        save_current(a);
-    x += 60;
-    if (ui_button_small((Rectangle){x, by, 66, bh}, "SAVE AS", fill, a->persist ? UI_TEXT : UI_TEXT_DIM)) open_save_as(a);
-    x += 74;
+// Items left to right. At narrow widths the least important take a shorter
+// form, then move into a "..." menu (rack/window.h). Each draws itself at
+// (x, y): y is the top of a TOP_H-high row (the bar, or a row of the menu).
+enum { BI_LOGO, BI_FILE, BI_SAVEAS, BI_REC, BI_CPU, BI_QUAL, BI_LAT, BI_MIDI, BI_PLAY, BI_KEYS, BI_CABLES, BI_ZOOM,
+       BI_ONTOP, BI_NAME, BI_COUNT };
+#define MORE_W 30.0f
 
-    // Record.
-    FwRecorder* rec = &g_engine.rec;
-    const bool recording = fw_recorder_is_recording(rec);
-    if (ui_button_small((Rectangle){x, by, 60, bh}, recording ? "STOP" : "REC",
-                        recording ? (Color){90, 30, 28, 255} : fill, recording ? UI_TEXT : UI_REC))
-        toggle_record(a);
-    x += 68;
-    if (recording) {
-        const bool blink = fmod(GetTime(), 1.0) < 0.6;
-        DrawCircle((int)x + 6, 22, 6, blink ? UI_REC : Fade(UI_REC, 0.25f));
-        const double s = fw_recorder_seconds(rec);
-        DrawText(TextFormat("%02d:%04.1f", (int)(s / 60), fmod(s, 60.0)), (int)x + 18, 17, 10, UI_REC);
-        if (fw_recorder_dropped(rec) > 0) DrawText("drops!", (int)x + 18, 29, 10, UI_WARN);
-    } else {
-        DrawCircle((int)x + 6, 22, 6, (Color){60, 40, 38, 255});
+// Once a frame, before the bar is laid out.
+static void update_bar_name(App* a) {
+    a->bar_modified = patch_hash() != a->saved_hash;
+    snprintf(a->bar_name, sizeof a->bar_name, "%s%s", GetFileName(a->patch_path), a->bar_modified ? "  (modified)" : "");
+}
+
+static void bar_items(App* a, RkBarItem* it) {
+    it[BI_LOGO] = (RkBarItem){160, 56, 90};
+    it[BI_FILE] = (RkBarItem){120, 0, RK_BAR_KEEP};
+    it[BI_SAVEAS] = (RkBarItem){74, 0, 40};
+    it[BI_REC] = (RkBarItem){134, 68, RK_BAR_KEEP};
+    it[BI_CPU] = (RkBarItem){120, 76, 60};
+    it[BI_QUAL] = (RkBarItem){54, 0, 50};
+    it[BI_LAT] = (RkBarItem){102, 52, 10};
+    it[BI_MIDI] = (RkBarItem){184, 124, 70};
+    it[BI_PLAY] = (RkBarItem){150, 124, RK_BAR_KEEP};
+    it[BI_KEYS] = (RkBarItem){60, 0, 30};
+    it[BI_CABLES] = (RkBarItem){134, 108, 20};
+    it[BI_ZOOM] = (RkBarItem){168, 130, 55};
+    it[BI_ONTOP] = (RkBarItem){62, 0, 15};
+    const float nw = (float)MeasureText(a->bar_name, 10) + 12;
+    it[BI_NAME] = (RkBarItem){nw, nw > 92 ? 92 : 0, 5};
+}
+
+// How many top-bar items are in the "..." menu now (smoke run).
+static int bar_hidden(App* a) {
+    RkBarItem it[BI_COUNT];
+    RkBarSlot slot[BI_COUNT];
+    bar_items(a, it);
+    float more_x;
+    return rk_bar_layout(it, BI_COUNT, 0, scr_w() - 8, MORE_W + 8, slot, &more_x);
+}
+
+static void set_on_top(App* a, bool on) {
+    a->on_top = on;
+    if (on) SetWindowState(FLAG_WINDOW_TOPMOST);
+    else ClearWindowState(FLAG_WINDOW_TOPMOST);
+    if (a->persist) fw_settings_set(a->midi.path, "on_top", on ? "1" : "0");
+}
+
+static void bar_item(App* a, int id, float x, float y, bool brief) {
+    const Color fill = {44, 48, 46, 255}, on = {52, 66, 52, 255};
+    const float by = y + 9, bh = 26;
+    const int ty = (int)y + 17; // 10 px text, centred on the buttons
+    switch (id) {
+    case BI_LOGO:
+        DrawText(brief ? "FW" : "FERNWIRE", (int)x + 14, (int)y + 10, 24, UI_FERN);
+        break;
+    case BI_FILE:
+        if (ui_button_small((Rectangle){x, by, 54, bh}, "LOAD", fill, UI_TEXT)) open_load(a);
+        if (ui_button_small((Rectangle){x + 60, by, 54, bh}, "SAVE", fill, a->persist ? UI_TEXT : UI_TEXT_DIM))
+            save_current(a);
+        break;
+    case BI_SAVEAS:
+        if (ui_button_small((Rectangle){x, by, 66, bh}, "SAVE AS", fill, a->persist ? UI_TEXT : UI_TEXT_DIM)) {
+            a->more_open = false;
+            open_save_as(a);
+        }
+        break;
+    case BI_REC: {
+        FwRecorder* rec = &g_engine.rec;
+        const bool recording = fw_recorder_is_recording(rec);
+        const double sec = fw_recorder_seconds(rec);
+        const char* label = recording ? (brief ? TextFormat("%02d:%04.1f", (int)(sec / 60), fmod(sec, 60.0)) : "STOP") : "REC";
+        if (ui_button_small((Rectangle){x, by, 60, bh}, label, recording ? (Color){90, 30, 28, 255} : fill,
+                            recording ? UI_TEXT : UI_REC))
+            toggle_record(a);
+        if (brief) break;
+        const float ix = x + 68;
+        if (recording) {
+            const bool blink = fmod(GetTime(), 1.0) < 0.6;
+            DrawCircle((int)ix + 6, (int)y + 22, 6, blink ? UI_REC : Fade(UI_REC, 0.25f));
+            DrawText(TextFormat("%02d:%04.1f", (int)(sec / 60), fmod(sec, 60.0)), (int)ix + 18, (int)y + 17, 10, UI_REC);
+            if (fw_recorder_dropped(rec) > 0) DrawText("drops!", (int)ix + 18, (int)y + 29, 10, UI_WARN);
+        } else {
+            DrawCircle((int)ix + 6, (int)y + 22, 6, (Color){60, 40, 38, 255});
+        }
+        break;
     }
-    x += 66;
+    case BI_CPU: { // the audio thread's render time / period time
+        const float avg = a->cpu_avg;
+        const float bx = brief ? x : x + 28, bw = brief ? 40 : 60;
+        if (!brief) DrawText("CPU", (int)x, (int)y + 16, 10, UI_TEXT_DIM);
+        const Rectangle bar = {bx, y + 15, bw, 12};
+        DrawRectangleRec(bar, (Color){12, 14, 13, 255});
+        const Color cc = avg > 0.8f ? UI_REC : avg > 0.5f ? UI_WARN : UI_FERN;
+        DrawRectangle((int)bar.x, (int)bar.y, (int)(bar.width * fminf(avg, 1.0f)), (int)bar.height, cc);
+        DrawRectangle((int)(bar.x + bar.width * fminf(a->cpu_peak, 1.0f)) - 1, (int)bar.y, 2, (int)bar.height, UI_TEXT);
+        DrawText(TextFormat("%2.0f%%", avg * 100.0f), (int)(bar.x + bar.width + 6), (int)y + 16, 10, UI_TEXT);
+        break;
+    }
+    case BI_QUAL: { // ECO (2x oversampling) / HIGH (4x), this computer's setting
+        const bool high = fw_quality() == FW_QUALITY_HIGH;
+        if (ui_button_small((Rectangle){x, by, 46, bh}, high ? "HIGH" : "ECO", high ? on : fill, high ? UI_FERN : UI_TEXT)) {
+            fw_quality_set(high ? FW_QUALITY_ECO : FW_QUALITY_HIGH);
+            midi_ui_save_settings(&a->midi);
+            snprintf(a->status, sizeof a->status, "%s",
+                     fw_quality() == FW_QUALITY_HIGH
+                         ? "Quality HIGH: 4x oversampling, the VCO's wider anti-aliasing (more CPU)"
+                         : "Quality ECO: 2x oversampling, the VCO's light anti-aliasing (less CPU)");
+        }
+        break;
+    }
+    case BI_LAT: { // the device buffer (and MIDI is played one period later)
+        const int period = fw_audio_period_frames();
+        if (!period) DrawText("no audio", (int)x, (int)y + 16, 10, UI_REC);
+        else if (brief) DrawText(TextFormat("%.1f ms", fw_audio_latency_ms()), (int)x, (int)y + 16, 10, UI_TEXT_DIM);
+        else
+            DrawText(TextFormat("latency %.1f ms\n%d-frame period", fw_audio_latency_ms(), period), (int)x, (int)y + 11, 10,
+                     UI_TEXT_DIM);
+        break;
+    }
+    case BI_MIDI:
+        midi_ui_picker_button(&a->midi, (Rectangle){x, by, brief ? 116 : 176, bh});
+        break;
+    case BI_PLAY: { // the instrument the keyboard and MIDI notes play (right-click < or > to MIDI-learn them)
+        const FwModuleClass* play = fw_midi_router_play(&g_engine.router);
+        const FwModuleType* pt = fw_instrument_at(fw_instrument_index(play));
+        const bool present = pt && fw_graph_find_type(&g_engine.graph, pt->name) != NULL;
+        const float px = brief ? x : x + 30;
+        if (!brief) DrawText("PLAY", (int)x, ty, 10, UI_TEXT_DIM);
+        play_button(a, (Rectangle){px, by, 20, bh}, "<", FW_LEARN_PLAY_PREV);
+        const Rectangle box = {px + 22, by, 70, bh};
+        DrawRectangleRec(box, (Color){14, 16, 15, 255});
+        const char* name = play && play->instrument ? play->instrument : "?";
+        DrawText(name, (int)(box.x + box.width / 2 - MeasureText(name, 10) / 2.0f), ty, 10, present ? UI_FERN : UI_WARN);
+        play_button(a, (Rectangle){px + 94, by, 20, bh}, ">", FW_LEARN_PLAY_NEXT);
+        break;
+    }
+    case BI_KEYS:
+        if (ui_button_small((Rectangle){x, by, 52, bh}, "KEYS", a->show_piano ? on : fill, a->show_piano ? UI_FERN : UI_TEXT_DIM))
+            a->show_piano = !a->show_piano;
+        break;
+    case BI_CABLES: {
+        const float w = brief ? 52 : 78; // the label's room
+        if (ui_button_small((Rectangle){x, by, 22, bh}, "-", fill, UI_TEXT))
+            a->rack.cable_opacity = fmaxf(0.2f, a->rack.cable_opacity - 0.1f);
+        DrawText(TextFormat(brief ? "CAB %3.0f%%" : "CABLES %3.0f%%", a->rack.cable_opacity * 100.0f), (int)x + 28, ty, 10,
+                 UI_TEXT_DIM);
+        if (ui_button_small((Rectangle){x + 28 + w, by, 22, bh}, "+", fill, UI_TEXT))
+            a->rack.cable_opacity = fminf(1.0f, a->rack.cable_opacity + 0.1f);
+        break;
+    }
+    case BI_ZOOM: { // - 100% + FIT (the same as Ctrl -, Ctrl +, Ctrl 0; Ctrl+wheel zooms at the mouse)
+        const float w = brief ? 34 : 72;
+        if (ui_button_small((Rectangle){x, by, 22, bh}, "-", fill, UI_TEXT)) rack_ui_zoom_step(&a->rack, -1);
+        DrawText(TextFormat(brief ? "%3.0f%%" : "ZOOM %3.0f%%", a->rack.view.zoom * 100.0f), (int)x + 28, ty, 10, UI_TEXT_DIM);
+        if (ui_button_small((Rectangle){x + 28 + w, by, 22, bh}, "+", fill, UI_TEXT)) rack_ui_zoom_step(&a->rack, +1);
+        if (ui_button_small((Rectangle){x + 54 + w, by, 34, bh}, "FIT", fill, UI_TEXT)) rack_ui_fit(&a->rack);
+        break;
+    }
+    case BI_ONTOP: // always on top (over a DAW): saved with the window
+        if (ui_button_small((Rectangle){x, by, 54, bh}, "ON TOP", a->on_top ? on : fill, a->on_top ? UI_FERN : UI_TEXT_DIM))
+            set_on_top(a, !a->on_top);
+        break;
+    case BI_NAME: {
+        char buf[600];
+        snprintf(buf, sizeof buf, "%s", a->bar_name);
+        if (brief) { // cut to fit, "..." at the end
+            const int room = 92 - 12;
+            for (size_t n = strlen(buf); n > 3 && MeasureText(buf, 10) > room; --n) {
+                buf[n - 4] = '.', buf[n - 3] = '.', buf[n - 2] = '.', buf[n - 1] = '\0';
+            }
+        }
+        DrawText(buf, (int)x, ty, 10, a->bar_modified ? UI_WARN : UI_TEXT_DIM);
+        break;
+    }
+    }
+}
 
-    // CPU: the audio thread's render time / period time.
+static void draw_top_bar(App* a, bool others_open) {
+    // CPU bookkeeping every frame (the CPU item may be in the menu).
     float avg, peak;
     fw_audio_load(&avg, &peak);
     a->cpu_avg = avg;
@@ -725,87 +921,67 @@ static void draw_top_bar(App* a) {
         a->cpu_peak = peak;
         a->cpu_peak_until = now + 1.0;
     }
-    DrawText("CPU", (int)x, 16, 10, UI_TEXT_DIM);
-    const Rectangle bar = {x + 28, 15, 60, 12};
-    DrawRectangleRec(bar, (Color){12, 14, 13, 255});
-    const float f = fminf(avg, 1.0f);
-    const Color cc = avg > 0.8f ? UI_REC : avg > 0.5f ? UI_WARN : UI_FERN;
-    DrawRectangle((int)bar.x, (int)bar.y, (int)(bar.width * f), (int)bar.height, cc);
-    DrawRectangle((int)(bar.x + bar.width * fminf(a->cpu_peak, 1.0f)) - 1, (int)bar.y, 2, (int)bar.height, UI_TEXT);
-    DrawText(TextFormat("%2.0f%%", avg * 100.0f), (int)(bar.x + bar.width + 6), 16, 10, UI_TEXT);
-    x += 120;
 
-    // Quality: ECO (2x oversampling) / HIGH (4x), this computer's setting.
-    {
-        const bool high = fw_quality() == FW_QUALITY_HIGH;
-        if (ui_button_small((Rectangle){x, by, 46, bh}, high ? "HIGH" : "ECO", high ? (Color){52, 66, 52, 255} : fill,
-                            high ? UI_FERN : UI_TEXT)) {
-            fw_quality_set(high ? FW_QUALITY_ECO : FW_QUALITY_HIGH);
-            midi_ui_save_settings(&a->midi);
-            snprintf(a->status, sizeof a->status, "%s",
-                     fw_quality() == FW_QUALITY_HIGH
-                         ? "Quality HIGH: 4x oversampling, the VCO's wider anti-aliasing (more CPU)"
-                         : "Quality ECO: 2x oversampling, the VCO's light anti-aliasing (less CPU)");
-        }
-        x += 54;
+    DrawRectangle(0, 0, (int)scr_w(), TOP_H, (Color){24, 27, 25, 255});
+    update_bar_name(a);
+    RkBarItem it[BI_COUNT];
+    RkBarSlot slot[BI_COUNT];
+    bar_items(a, it);
+    float more_x = 0;
+    const int hidden = rk_bar_layout(it, BI_COUNT, 0, scr_w() - 8, MORE_W + 8, slot, &more_x);
+    for (int i = 0; i < BI_COUNT; ++i) {
+        if (!slot[i].show) continue;
+        // (the logo item's 14 px margin is inside it; the first button sits where it always did)
+        bar_item(a, i, slot[i].x, 0, slot[i].brief);
     }
-
-    // Latency: the device buffer (and MIDI is played one period later).
-    const int period = fw_audio_period_frames();
-    if (period)
-        DrawText(TextFormat("latency %.1f ms\n%d-frame period", fw_audio_latency_ms(), period), (int)x, 11, 10,
-                 UI_TEXT_DIM);
-    else
-        DrawText("no audio", (int)x, 16, 10, UI_REC);
-    x += 102;
-
-    // MIDI device.
-    midi_ui_picker_button(&a->midi, (Rectangle){x, by, 176, bh});
-    x += 184;
-
-    // PLAY: the instrument the keyboard and MIDI notes play (right-click < or > to MIDI-learn them).
-    {
-        const FwModuleClass* play = fw_midi_router_play(&g_engine.router);
-        const FwModuleType* pt = fw_instrument_at(fw_instrument_index(play));
-        const bool present = pt && fw_graph_find_type(&g_engine.graph, pt->name) != NULL;
-        DrawText("PLAY", (int)x, 17, 10, UI_TEXT_DIM);
-        play_button(a, (Rectangle){x + 30, by, 20, bh}, "<", FW_LEARN_PLAY_PREV);
-        const Rectangle box = {x + 52, by, 70, bh};
-        DrawRectangleRec(box, (Color){14, 16, 15, 255});
-        const char* name = play && play->instrument ? play->instrument : "?";
-        DrawText(name, (int)(box.x + box.width / 2 - MeasureText(name, 10) / 2.0f), 17, 10, present ? UI_FERN : UI_WARN);
-        play_button(a, (Rectangle){x + 124, by, 20, bh}, ">", FW_LEARN_PLAY_NEXT);
-        x += 150;
+    a->more_button = (Rectangle){0, 0, 0, 0};
+    if (!hidden) {
+        a->more_open = false;
+        return;
     }
+    a->more_button = (Rectangle){more_x, 9, MORE_W, 26};
+    const bool was = ui_blocked();
+    ui_set_blocked(others_open); // (the menu's own button works while the menu is open)
+    if (ui_button_small(a->more_button, "...", a->more_open ? (Color){52, 66, 52, 255} : (Color){44, 48, 46, 255}, UI_TEXT))
+        a->more_open = !a->more_open;
+    ui_set_blocked(was);
+}
 
-    // Piano strip, cable opacity.
-    if (ui_button_small((Rectangle){x, by, 52, bh}, "KEYS", a->show_piano ? (Color){52, 66, 52, 255} : fill,
-                        a->show_piano ? UI_FERN : UI_TEXT_DIM))
-        a->show_piano = !a->show_piano;
-    x += 60;
-    if (ui_button_small((Rectangle){x, by, 22, bh}, "-", fill, UI_TEXT))
-        a->rack.cable_opacity = fmaxf(0.2f, a->rack.cable_opacity - 0.1f);
-    DrawText(TextFormat("CABLES %3.0f%%", a->rack.cable_opacity * 100.0f), (int)x + 28, 17, 10, UI_TEXT_DIM);
-    if (ui_button_small((Rectangle){x + 106, by, 22, bh}, "+", fill, UI_TEXT))
-        a->rack.cable_opacity = fminf(1.0f, a->rack.cable_opacity + 0.1f);
-    x += 134;
-
-    // Zoom: - 100% + FIT (the same as Ctrl -, Ctrl +, Ctrl 0; Ctrl+wheel zooms at the mouse).
-    if (ui_button_small((Rectangle){x, by, 22, bh}, "-", fill, UI_TEXT)) rack_ui_zoom_step(&a->rack, -1);
-    const char* zoom = TextFormat("ZOOM %3.0f%%", a->rack.view.zoom * 100.0f);
-    DrawText(zoom, (int)x + 28, 17, 10, UI_TEXT_DIM);
-    if (ui_button_small((Rectangle){x + 100, by, 22, bh}, "+", fill, UI_TEXT)) rack_ui_zoom_step(&a->rack, +1);
-    if (ui_button_small((Rectangle){x + 126, by, 34, bh}, "FIT", fill, UI_TEXT)) rack_ui_fit(&a->rack);
-    x += 168;
-
-    // Patch name.
-    const bool modified = patch_hash() != a->saved_hash;
-    DrawText(TextFormat("%s%s", GetFileName(a->patch_path), modified ? "  (modified)" : ""), (int)x, 17, 10,
-             modified ? UI_WARN : UI_TEXT_DIM);
+// The "..." menu: the items that didn't fit, one per row, in full.
+static void draw_more_menu(App* a, bool others_open) {
+    if (!a->more_open || others_open) return;
+    RkBarItem it[BI_COUNT];
+    RkBarSlot slot[BI_COUNT];
+    bar_items(a, it);
+    float more_x;
+    rk_bar_layout(it, BI_COUNT, 0, scr_w() - 8, MORE_W + 8, slot, &more_x);
+    float w = 0;
+    int n = 0;
+    for (int i = 0; i < BI_COUNT; ++i)
+        if (!slot[i].show) w = fmaxf(w, it[i].full), ++n;
+    const float row = 38;
+    Rectangle m = {fminf(a->more_button.x + MORE_W - (w + 24), scr_w() - (w + 24) - 4), TOP_H, w + 24, row * n + 8};
+    if (m.x < 4) m.x = 4;
+    a->more_rect = m;
+    ui_set_blocked(false);
+    DrawRectangleRec(m, (Color){28, 31, 29, 255});
+    DrawRectangleLinesEx(m, 1, UI_PANEL_EDGE);
+    float y = m.y + 4;
+    for (int i = 0; i < BI_COUNT; ++i) {
+        if (slot[i].show) continue;
+        bar_item(a, i, m.x + 12, y - 4, false);
+        y += row;
+    }
+    // A click outside closes it (the rack ignored it: the menu was open).
+    const Vector2 mp = GetMousePosition();
+    if ((IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(mp, m) &&
+         !CheckCollisionPointRec(mp, a->more_button)) ||
+        IsKeyPressed(KEY_ESCAPE))
+        a->more_open = false;
 }
 
 static void draw_status_line(App* a) {
-    DrawRectangle(0, TOP_H, WIN_W, STATUS_H, (Color){20, 23, 21, 255});
+    DrawRectangle(0, TOP_H, (int)scr_w(), STATUS_H, (Color){20, 23, 21, 255});
     const char* learn = midi_ui_learn_status(&a->midi);
     const RackUi* r = &a->rack;
     const char* text = a->status;
@@ -820,9 +996,22 @@ static void draw_status_line(App* a) {
         text = r->status;
         col = UI_TEXT;
     }
-    DrawText(text, 12, TOP_H + 4, 10, col);
+    // The audio device on the right; the message left of it, cut off where
+    // they would meet (a narrow window).
+    // (Cut by hand, not with a scissor: that would flush the draw batch.)
     const char* dev = fw_audio_description();
-    DrawText(dev, WIN_W - 12 - MeasureText(dev, 10), TOP_H + 4, 10, a->audio_ok ? UI_TEXT_DIM : UI_REC);
+    const int dw = MeasureText(dev, 10), dx = (int)scr_w() - 12 - dw;
+    const bool dev_fits = dx > 12 + 200;
+    const int room = (dev_fits ? dx - 16 : (int)scr_w() - 12) - 12;
+    if (MeasureText(text, 10) > room) {
+        static char cut[sizeof a->status + 8];
+        snprintf(cut, sizeof cut, "%s", text);
+        for (size_t n = strlen(cut); n > 3 && MeasureText(cut, 10) > room; n -= n > 40 ? 8 : 1)
+            cut[n - 3] = '.', cut[n - 2] = '.', cut[n - 1] = '.', cut[n] = '\0';
+        text = cut;
+    }
+    DrawText(text, 12, TOP_H + 4, 10, col);
+    if (dev_fits) DrawText(dev, dx, TOP_H + 4, 10, a->audio_ok ? UI_TEXT_DIM : UI_REC);
 }
 
 // ---------------------------------------------------------------- benchmark patches
@@ -871,6 +1060,78 @@ static int cmp_double(const void* x, const void* y) {
 
 // ---------------------------------------------------------------- main
 
+// ---------------------------------------------------------------- window
+
+// Open where it was last time: size, position, maximized, on top (the
+// settings file). A position no monitor shows any more (one unplugged)
+// falls back to centred.
+static void window_restore(App* a) {
+    RkMonitor mon[8];
+    int n = GetMonitorCount();
+    n = n > 8 ? 8 : n;
+    for (int i = 0; i < n; ++i) {
+        const Vector2 p = GetMonitorPosition(i);
+        mon[i] = (RkMonitor){(int)p.x, (int)p.y, GetMonitorWidth(i), GetMonitorHeight(i)};
+    }
+    RkWinGeom saved = {0, 0, 0, 0, 0};
+    char buf[64];
+    const bool have = a->persist && fw_settings_get(a->midi.path, "window", buf, sizeof buf) == 0 &&
+                      rk_win_parse(buf, &saved) == 0;
+    const RkWinGeom g = rk_win_place(have ? &saved : NULL, mon, n, GetCurrentMonitor(), WIN_W, WIN_H);
+    SetWindowSize(g.w, g.h);
+    SetWindowPosition(g.x, g.y); // (no saved one: centred on this monitor)
+    ClearWindowState(FLAG_WINDOW_HIDDEN);
+    if (have && saved.maximized) MaximizeWindow();
+    if (a->persist && fw_settings_get(a->midi.path, "on_top", buf, sizeof buf) == 0 && atoi(buf)) {
+        a->on_top = true;
+        SetWindowState(FLAG_WINDOW_TOPMOST);
+    }
+    a->win_normal = g;
+    a->win_normal.maximized = 0;
+    rk_win_format(&g, a->win_saved, sizeof a->win_saved);
+    a->last_w = GetScreenWidth(), a->last_h = GetScreenHeight();
+    rack_ui_set_area(&a->rack, rack_area(a));
+    rack_ui_fit(&a->rack);
+}
+
+// Write the geometry once it has settled for a second (or now, at exit).
+static void window_save(App* a, bool now) {
+    if (!a->persist) return;
+    RkWinGeom g = a->win_normal;
+    g.maximized = IsWindowMaximized();
+    char buf[64];
+    rk_win_format(&g, buf, sizeof buf);
+    if (strcmp(buf, a->win_saved) == 0) return;
+    if (!now && GetTime() - a->win_changed_at < 1.0) return;
+    if (fw_settings_set(a->midi.path, "window", buf) == 0) snprintf(a->win_saved, sizeof a->win_saved, "%s", buf);
+}
+
+// Every frame: follow the window's size and position.
+static void window_frame(App* a) {
+    const int w = GetScreenWidth(), h = GetScreenHeight();
+    if (!IsWindowMaximized() && !IsWindowMinimized() && w > 0 && h > 0) {
+        const Vector2 p = GetWindowPosition();
+        const RkWinGeom g = {(int)p.x, (int)p.y, w, h, 0};
+        if (memcmp(&g, &a->win_normal, sizeof g) != 0) a->win_changed_at = GetTime();
+        a->win_normal = g;
+    }
+    if (w != a->last_w || h != a->last_h) {
+        // A view fitted to the window is fitted again - once the size
+        // settles, so a drag of the window's edge doesn't re-render every
+        // panel at a new zoom each frame.
+        if (rack_ui_is_fitted(&a->rack)) a->refit_pending = true;
+        a->resized_at = GetTime();
+        a->win_changed_at = GetTime();
+        a->last_w = w, a->last_h = h;
+    }
+    rack_ui_set_area(&a->rack, rack_area(a));
+    if (a->refit_pending && GetTime() - a->resized_at > 0.15) {
+        a->refit_pending = false;
+        rack_ui_fit(&a->rack);
+    }
+    window_save(a, false);
+}
+
 int main(void) {
     static App app;
     App* a = &app;
@@ -899,7 +1160,10 @@ int main(void) {
     // No MSAA either: it cost ~4 ms of GPU time per frame on this laptop's
     // integrated GPU, and the rack's panels and cables are supersampled
     // textures anyway (rack_ui.c).
+    // Resizable; hidden until it is placed where it was last time (below).
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIDDEN);
     InitWindow(WIN_W, WIN_H, "Fernwire");
+    SetWindowMinSize(RK_WIN_MIN_W, RK_WIN_MIN_H);
     fd_init(); // a bigger, multi-buffered render batch (see app/fastdraw.h)
     SetExitKey(KEY_NULL); // Esc must not quit mid-performance
     SetTargetFPS(60);
@@ -938,6 +1202,7 @@ int main(void) {
         midi_ui_init(&a->midi, &g_engine, a->persist, config, legacy);
         gamepad_ui_init(&a->gamepad, &g_engine, &a->rack, a->persist, a->midi.path);
     }
+    window_restore(a);
     a->audio_ok = fw_audio_start(FW_SAMPLE_RATE, PERIOD_FRAMES, fw_engine_render, &g_engine) == 0;
 
     int frame = 0;
@@ -955,11 +1220,13 @@ int main(void) {
         const double t_frame = fw_time_now();
         ui_begin(&a->ui);
         fw_engine_pump(&g_engine); // publish edits, finish removals, free garbage
-        rack_ui_set_area(&a->rack, rack_area(a));
+        window_frame(a);
         const bool picker = midi_ui_picker_input(&a->midi);
         const bool menu = midi_ui_menu_input(&a->midi);
         const bool modal = a->modal != MODAL_NONE;
-        const bool blocked = picker || menu || modal || rack_ui_popup_open(&a->rack);
+        const bool others_open = picker || menu || modal || rack_ui_popup_open(&a->rack);
+        if (others_open) a->more_open = false;
+        const bool blocked = others_open || a->more_open;
         ui_set_blocked(blocked);
         const bool typing = modal || rack_ui_typing(&a->rack);
         handle_note_keys(a, typing);
@@ -1080,7 +1347,7 @@ int main(void) {
             }
             if (frame == 104) { // drop it on empty space: discarded
                 r->fake_left = false;
-                r->fake_mouse = (Vector2){WIN_W - 40, rack_area(a).y + rack_area(a).height - 20};
+                r->fake_mouse = (Vector2){scr_w() - 40, rack_area(a).y + rack_area(a).height - 20};
             }
             if (frame == 106) r->use_fake_mouse = false;
             if (frame == 110) {
@@ -1142,7 +1409,7 @@ int main(void) {
         fw_recorder_pump(&g_engine.rec);
         midi_ui_update(&a->midi);
         gamepad_ui_frame(&a->gamepad, t_frame, a->status, sizeof a->status);
-        rack_ui_update(&a->rack, picker || menu || modal, typing);
+        rack_ui_update(&a->rack, picker || menu || modal || a->more_open, typing);
 
         BeginDrawing();
         ClearBackground(UI_BG);
@@ -1151,8 +1418,10 @@ int main(void) {
         if (a->show_piano) draw_piano_strip(a, blocked);
         sync_notes(a); // after the piano so mouse notes count this frame
         ui_set_blocked(blocked);
-        draw_top_bar(a);
+        draw_top_bar(a, others_open);
         draw_status_line(a);
+        draw_more_menu(a, others_open);
+        ui_set_blocked(blocked);
         rack_ui_draw_popups(&a->rack);
         midi_ui_menu_draw(&a->midi);
         midi_ui_picker_draw(&a->midi);
@@ -1343,6 +1612,63 @@ int main(void) {
                        "allocations on the audio thread: %ld\n",
                        a->status, vn ? fw_out_channels(vn->m, 0) : -1, pn ? fw_poly_sum_channels((FwPolySum*)pn->m) : -1,
                        rk_layout_ok(&g_engine.graph) ? "ok" : "OVERLAP", a->cpu_avg * 100.0f, fw_alloc_audio_violations());
+            }
+            // The resizable window: a few sizes (screenshots), the "..." menu,
+            // maximized, and an edge drag (one size a frame) that must not
+            // reallocate the cable layer or re-render panels every frame.
+            static int drag_reallocs, drag_panels;
+            static const struct {
+                int frame, w, h;
+                const char* name;
+            } k_sizes[] = {{940, 800, 500, "800"}, {970, 1100, 650, "1100"}, {1000, 0, 0, "max"}, {1030, WIN_W, WIN_H, "1560"}};
+            for (size_t k = 0; k < sizeof k_sizes / sizeof k_sizes[0]; ++k) {
+                if (frame == k_sizes[k].frame) {
+                    if (IsWindowMaximized()) RestoreWindow();
+                    if (k_sizes[k].w) SetWindowSize(k_sizes[k].w, k_sizes[k].h);
+                    else MaximizeWindow();
+                }
+                if (frame == k_sizes[k].frame + 20) {
+                    TakeScreenshot(TextFormat("%s-win-%s.png", shot_base, k_sizes[k].name));
+                    const Rectangle ra = rack_area(a);
+                    const RkBottom b = bottom_layout(a);
+                    printf("smoke: window %s: %dx%d%s | top bar: %d items in \"...\" | rack %.0fx%.0f, zoom %.2f%s | "
+                           "piano %s, help %s\n",
+                           k_sizes[k].name, GetScreenWidth(), GetScreenHeight(), IsWindowMaximized() ? " (maximized)" : "",
+                           bar_hidden(a), ra.width, ra.height, a->rack.view.zoom, rack_ui_is_fitted(&a->rack) ? " (fitted)" : "",
+                           b.piano ? TextFormat("%.0f px keys", b.key_w) : "hidden",
+                           b.help == 2 ? "full" : b.help == 1 ? "short" : "hidden");
+                }
+            }
+            if (frame == 962) a->more_open = true;
+            if (frame == 966) {
+                TakeScreenshot(TextFormat("%s-win-800-menu.png", shot_base));
+                printf("smoke: \"...\" menu at 800 px: %s, %.0fx%.0f\n", a->more_open ? "open" : "CLOSED", a->more_rect.width,
+                       a->more_rect.height);
+                a->more_open = false;
+            }
+            if (frame == 1060) { // the drag: 1200 -> 1590 px wide, 10 px a frame
+                drag_reallocs = a->rack.cable_reallocs;
+                drag_panels = a->rack.caches_rendered;
+            }
+            if (frame >= 1060 && frame < 1100) SetWindowSize(1200 + 10 * (frame - 1060), 700 + 2 * (frame - 1060));
+            if (frame == 1100) {
+                printf("smoke: edge drag, 40 frames: cable layer reallocated %d times, panels re-rendered %d (before the "
+                       "size settled)\n",
+                       a->rack.cable_reallocs - drag_reallocs, a->rack.caches_rendered - drag_panels);
+                drag_panels = a->rack.caches_rendered;
+            }
+            static int top_on, top_off;
+            if (frame == 1110) set_on_top(a, true); // (smoke: not saved)
+            if (frame == 1114) {
+                top_on = IsWindowState(FLAG_WINDOW_TOPMOST);
+                set_on_top(a, false);
+            }
+            if (frame == 1118) top_off = !IsWindowState(FLAG_WINDOW_TOPMOST);
+            if (frame == 1130) {
+                printf("smoke: after the drag settled: refitted (zoom %.2f%s), panels re-rendered %d | ON TOP on %s, off %s | "
+                       "allocations on the audio thread: %ld\n",
+                       a->rack.view.zoom, rack_ui_is_fitted(&a->rack) ? ", fitted" : "", a->rack.caches_rendered - drag_panels,
+                       top_on ? "ok" : "FAILED", top_off ? "ok" : "FAILED", fw_alloc_audio_violations());
                 break;
             }
         }
@@ -1374,6 +1700,7 @@ int main(void) {
         ++frame;
     }
 
+    window_save(a, true);
     midi_ui_shutdown(&a->midi); // saves the device, closes it
     fw_audio_stop();
     if (fw_recorder_is_recording(&g_engine.rec)) fw_recorder_stop(&g_engine.rec);

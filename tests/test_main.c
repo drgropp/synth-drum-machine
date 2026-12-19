@@ -176,6 +176,9 @@ int g_failures = 0;
     X(test_epiano_mod_wheel)          \
     X(test_bend_mod_switching)        \
     X(test_rack_layout_no_overlap)    \
+    X(test_window_top_bar)            \
+    X(test_window_bottom_strip)       \
+    X(test_window_geometry)           \
     X(test_rack_cable_drag)           \
     X(test_rack_undo_sequences)       \
     X(test_rack_undo_while_playing)   \

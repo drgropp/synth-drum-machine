@@ -130,9 +130,13 @@ typedef struct {
     RackLight lights[RACK_LIGHTS];
     int caches_rendered; // panel textures (re)drawn, for the frame-time report
 
+    float fit_x, fit_y, fit_zoom; // the view the last rack_ui_fit left (zoom 0: none)
+
     // All cables, drawn into one texture (2x supersampled, premultiplied
     // alpha) and redrawn only when the patch, the view or the hover changes.
-    RenderTexture2D cable_rt;
+    RenderTexture2D cable_rt; // the cables of the rack area (with room to grow: a resize needn't reallocate)
+    int cable_w, cable_h;     //   the part in use, px
+    int cable_reallocs;       //   times it was (re)allocated (smoke run)
     uint64_t cable_key;
     int cable_renders; // for the frame-time report
 } RackUi;
@@ -143,6 +147,9 @@ void rack_ui_free(RackUi* r);
 void rack_ui_patch_loaded(RackUi* r, int patch_version);
 void rack_ui_set_area(RackUi* r, Rectangle area);
 void rack_ui_fit(RackUi* r);
+// The view is still where the last fit put it (no zoom or pan since): the
+// app fits again when the window size changes.
+bool rack_ui_is_fitted(const RackUi* r);
 // One zoom step in (+1) or out (-1) about the rack's centre (the top bar's
 // buttons, Ctrl +/-), landing on 100% on the way.
 void rack_ui_zoom_step(RackUi* r, int dir);

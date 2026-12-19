@@ -5,6 +5,8 @@
 //   device Some MIDI Keyboard     # MIDI input to reconnect at start ("" = none)
 //   quality HIGH                  # ECO or HIGH (dsp/quality.h); none: HIGH
 //   gamepad Wireless Controller   # the game controller GAMEPAD reads ("" = auto)
+//   window 208 151 1184 681 0     # the app window: x y width height maximized
+//   on_top 1                      # ON TOP: above other windows
 //
 // Everything about the sound - channels, the kick note, the clock source and
 // MIDI-learn mappings - lives in the patch file now (engine/patch_file.h).

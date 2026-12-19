@@ -143,7 +143,24 @@ audio callback's render time as a share of its period, average bar and
 peak tick), quality ECO / HIGH (see Synth character), latency (the device
 buffer; MIDI plays one period later), the
 MIDI device picker (ports, RESCAN, CONNECT / DISCONNECT, clock status, the
-monitor), KEYS, cable opacity, zoom (− / % / + and FIT) and the patch name.
+monitor), PLAY, KEYS, cable opacity, zoom (− / % / + and FIT), ON TOP and
+the patch name.
+
+**Window:** resize it freely (at least 800 x 500) or maximize it; the rack
+fills the space. At narrow widths the top bar condenses - shorter labels
+first (the logo as FW, latency on one line, the CPU bar without its label,
+the patch name cut short), then the least used items move into a **...**
+menu at its right end (SAVE AS, latency, KEYS, cables, ON TOP, the patch
+name; LOAD / SAVE, REC and PLAY always stay). The piano strip's help text
+shortens, then hides; the strip itself gives way when the rack would be
+too low. A view fitted to the window (FIT, Ctrl+0, a patch load, untouched
+since) is fitted again once a resize settles, so dragging the window's edge
+stays smooth (panels are re-rendered once, after; the cable layer has room
+to grow and isn't reallocated while dragging). The window's size, position
+and maximized state are remembered in the settings file and restored at
+start; a position no monitor shows any more (one unplugged) opens centred
+instead. **ON TOP** keeps Fernwire above other windows (BandLab, Cardinal),
+saved too.
 
 **MIDI device:** click a port in the picker to connect it. The button
 always shows the real state: the device's name when it is open,
@@ -1192,6 +1209,7 @@ re-renders the visible panels once.
 | `src/engine/patch_file.h/.c` | `.fwp` patch text format (version 3: rack positions, ANALOG): save (atomic rename), tolerant load, the built-in patches (default, keys and drums, sync lead, poly pad, unison lead) |
 | `src/engine/panel.h`, `src/engine/panels.c` | Panel layout data (HP width, knobs, jacks, lights, labels, meter, pads, step grids, scale box) for every module, referenced from the registry |
 | `src/rack/view.h/.c` | Rack view: world ↔ screen, zoom around a point, fit, panel geometry (incl. generated layouts), hit-testing |
+| `src/rack/window.h/.c` | The window's layout as plain arithmetic: top bar condensing and its "..." menu, the piano strip at small sizes, the minimum size, saved geometry and the off-screen fallback |
 | `src/rack/layout.h/.c` | Grid snapping, no-overlap placement (push neighbours aside), insert, layout check / fix, packing into rows |
 | `src/rack/undo.h/.c` | Undo / redo history: module add/remove snapshots, cable, param and move actions, id remapping |
 | `src/rack/edit.h/.c` | Rack edits as undoable steps: add, delete, duplicate, reset, move, knob gestures, the cable drag state machine and cable colours, patch hash, pad note |
@@ -1239,6 +1257,7 @@ re-renders the visible panels once.
 | `tests/test_output.c` | Limiter curve, oversampler passband/stopband, DC blocker, metering, limiter aliasing |
 | `tests/test_io.c` | WAV format/bytes, dither bounds, recorder, default patch + engine integration |
 | `tests/test_kick.c` | Kick pitch sweep/timing/curve, amp shape, accent, DC, clicks at trigger/retrigger, drive aliasing, level vs limiter, CPU; CLOCK; MIX bus |
+| `tests/test_window.c` | Top bar condensing at six widths (nothing past the edge, kept items stay, short forms before the menu), the piano strip and help at small sizes, the settings value, the geometry fallback (monitor unplugged, off the edge, too big, too small, first run) |
 | `tests/test_rack_ui.c` | Panel layouts, hit-testing at six zoom levels, no-overlap layout (random drags), cable drag rules, undo / redo sequences (also while rendering), browser search, positions through `.fwp`, pad note |
 | `tests/test_movement.c` | LFO frequency and shapes, clock sync, divider ratios, S&H, quantizer with built-in and file scales |
 | `tests/test_seq.c` | Sequencers against CLOCK: sample-accurate steps, swing, ratchets, slide, seeded probability, pattern switch at the bar, lengths and directions, MIDI clock Start / Stop / Continue |

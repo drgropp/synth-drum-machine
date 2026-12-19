@@ -87,6 +87,11 @@ void rack_ui_set_area(RackUi* r, Rectangle a) { r->view.screen = (RkRect){a.x, a
 void rack_ui_fit(RackUi* r) {
     const RkRect b = rk_patch_bounds(&r->engine->graph);
     rk_view_fit(&r->view, b.w > 0 ? b : (RkRect){0, 0, 60 * FW_HP_PX, FW_PANEL_H}, 1.0f);
+    r->fit_x = r->view.x, r->fit_y = r->view.y, r->fit_zoom = r->view.zoom;
+}
+
+bool rack_ui_is_fitted(const RackUi* r) {
+    return r->fit_zoom > 0 && r->view.x == r->fit_x && r->view.y == r->fit_y && r->view.zoom == r->fit_zoom;
 }
 
 void rack_ui_patch_loaded(RackUi* r, int version) {
@@ -902,12 +907,18 @@ static void render_cable_layer(RackUi* r) {
     const RkRect a = r->view.screen;
     const int w = (int)a.w * CABLE_SS, h = (int)a.h * CABLE_SS;
     if (w <= 0 || h <= 0) return;
-    if (!r->cable_rt.id || r->cable_rt.texture.width != w || r->cable_rt.texture.height != h) {
+    // The texture grows in steps of 512 px and only shrinks below half its
+    // size, so dragging the window's edge re-draws the cables but doesn't
+    // reallocate the texture every frame.
+    const int tw = r->cable_rt.id ? r->cable_rt.texture.width : 0, th = r->cable_rt.id ? r->cable_rt.texture.height : 0;
+    if (w > tw || h > th || 2 * w < tw || 2 * h < th) {
         if (r->cable_rt.id) UnloadRenderTexture(r->cable_rt);
-        r->cable_rt = LoadRenderTexture(w, h);
+        r->cable_rt = LoadRenderTexture((w + 511) / 512 * 512, (h + 511) / 512 * 512);
+        ++r->cable_reallocs;
         SetTextureFilter(r->cable_rt.texture, TEXTURE_FILTER_BILINEAR);
         r->cable_key = 0;
     }
+    r->cable_w = w, r->cable_h = h;
     const uint64_t key = cable_key(r);
     if (key == r->cable_key) return;
     r->cable_key = key;
@@ -931,8 +942,12 @@ static void draw_cable_layer(const RackUi* r) {
     if (!r->cable_rt.id) return;
     const RkRect a = r->view.screen;
     BeginBlendMode(BLEND_ALPHA_PREMULTIPLY);
-    DrawTexturePro(r->cable_rt.texture, (Rectangle){0, 0, (float)r->cable_rt.texture.width, -(float)r->cable_rt.texture.height},
-                   (Rectangle){a.x, a.y, a.w, a.h}, (Vector2){0, 0}, 0, WHITE);
+    // (Render textures are stored upside down: the top-left part in use is
+    // the last cable_h rows, read flipped.)
+    const float th = (float)r->cable_rt.texture.height;
+    DrawTexturePro(r->cable_rt.texture, (Rectangle){0, th - (float)r->cable_h, (float)r->cable_w, -(float)r->cable_h},
+                   (Rectangle){a.x, a.y, (float)r->cable_w / CABLE_SS, (float)r->cable_h / CABLE_SS}, (Vector2){0, 0}, 0,
+                   WHITE);
     EndBlendMode();
 }
 

@@ -208,7 +208,20 @@ Each milestone ends with all tests passing and a commit.
   offset as its nudge); playback keeps the timing.
 - Older patches render bit for bit (test_null_9).
 
-## 10. Analog UI restyle
+## 10. Analog UI restyle  ✅
+- **THEME**: ANALOG (new default) and FLAT (the look before), a top-bar
+  button, saved in the settings.
+- **ANALOG**: original hardware faceplates - painted / brushed panels with
+  a family accent (oscillators, filters, modulation, drums, effects,
+  utilities, instruments), screws, engraved titles; knobs in three sizes
+  (LARGE / MEDIUM / TRIM, per param in the registry) with skirt, shadow,
+  pointer and value arc; hex-nut jacks, outputs on an inset plate, plug
+  bodies; thick glossy sagging cables (poly thicker); LEDs with glow,
+  slider switches, rubber pads; rails with holes; crisp 1x TrueType text.
+- Static art cached (panel art 2x, text 1x, the rail strip): 32 modules /
+  58 cables at 60 fps in both themes (README: frame times).
+- Not yet in the style: the contents of the step grids, meters, choosers
+  and readouts.
 
 ## 11. Recreation modules
 - Modules that recreate the sound and behavior of instruments I like, with

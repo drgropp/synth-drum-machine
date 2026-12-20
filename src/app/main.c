@@ -39,6 +39,8 @@
 #include "rack/layout.h"
 #include "rack/pads.h"
 #include "rack/steps.h"
+#include "rack/theme.h"
+#include "app/analog.h"
 #include "rack/window.h"
 #include "dsp/tuning.h"
 #include "dsp/pitch_readout.h"
@@ -792,7 +794,7 @@ static void draw_piano_strip(App* a, bool blocked) {
 // form, then move into a "..." menu (rack/window.h). Each draws itself at
 // (x, y): y is the top of a TOP_H-high row (the bar, or a row of the menu).
 enum { BI_LOGO, BI_FILE, BI_SAVEAS, BI_REC, BI_CPU, BI_QUAL, BI_LAT, BI_MIDI, BI_PLAY, BI_TUNING, BI_KEYS, BI_CABLES,
-       BI_ZOOM, BI_ONTOP, BI_NAME, BI_COUNT };
+       BI_ZOOM, BI_THEME, BI_ONTOP, BI_NAME, BI_COUNT };
 #define MORE_W 30.0f
 
 // Once a frame, before the bar is laid out.
@@ -815,6 +817,7 @@ static void bar_items(App* a, RkBarItem* it) {
     it[BI_KEYS] = (RkBarItem){60, 0, 30};
     it[BI_CABLES] = (RkBarItem){134, 108, 20};
     it[BI_ZOOM] = (RkBarItem){168, 130, 55};
+    it[BI_THEME] = (RkBarItem){62, 0, 12};
     it[BI_ONTOP] = (RkBarItem){62, 0, 15};
     const float nw = (float)MeasureText(a->bar_name, 10) + 12;
     it[BI_NAME] = (RkBarItem){nw, nw > 92 ? 92 : 0, 5};
@@ -827,6 +830,12 @@ static int bar_hidden(App* a) {
     bar_items(a, it);
     float more_x;
     return rk_bar_layout(it, BI_COUNT, 0, scr_w() - 8, MORE_W + 8, slot, &more_x);
+}
+
+// The rack's look (milestone 10): ANALOG or FLAT, saved in the settings.
+static void set_theme(App* a, RkTheme t) {
+    a->rack.theme = t;
+    if (a->persist) rk_theme_save(a->midi.path, t);
 }
 
 static void set_on_top(App* a, bool on) {
@@ -966,6 +975,11 @@ static void bar_item(App* a, int id, float x, float y, bool brief) {
         if (ui_button_small((Rectangle){x + 54 + w, by, 34, bh}, "FIT", fill, UI_TEXT)) rack_ui_fit(&a->rack);
         break;
     }
+    case BI_THEME: // ANALOG / FLAT: one click to the other look, saved in the settings
+        if (ui_button_small((Rectangle){x, by, 54, bh}, rk_theme_name(a->rack.theme), fill,
+                            a->rack.theme == RK_THEME_ANALOG ? UI_WARN : UI_TEXT_DIM))
+            set_theme(a, rk_theme_next(a->rack.theme));
+        break;
     case BI_ONTOP: // always on top (over a DAW): saved with the window
         if (ui_button_small((Rectangle){x, by, 54, bh}, "ON TOP", a->on_top ? on : fill, a->on_top ? UI_FERN : UI_TEXT_DIM))
             set_on_top(a, !a->on_top);
@@ -1376,6 +1390,8 @@ int main(void) {
     int version = FW_PATCH_VERSION;
     if (bench) {
         build_bench_patch(bench);
+        // FERNWIRE_BENCH_PATCH: measure (and photograph) that patch instead.
+        if (getenv("FERNWIRE_BENCH_PATCH")) fw_patch_load_file(&g_engine, getenv("FERNWIRE_BENCH_PATCH"), NULL);
     } else if (fw_patch_load_file(&g_engine, a->patch_path, &info) != 0) {
         fw_patch_load_default(&g_engine);
         snprintf(a->status, sizeof a->status, "%.400s not found: playing the built-in default (SAVE writes it to mine/)",
@@ -1397,6 +1413,9 @@ int main(void) {
         gamepad_ui_init(&a->gamepad, &g_engine, &a->rack, a->persist, a->midi.path);
     }
     window_restore(a);
+    // The look: the settings' (default ANALOG); FERNWIRE_THEME for a run (smoke, bench), not saved.
+    a->rack.theme = a->persist ? rk_theme_load(a->midi.path) : RK_THEME_DEFAULT;
+    if (getenv("FERNWIRE_THEME")) a->rack.theme = rk_theme_parse(getenv("FERNWIRE_THEME"));
     a->audio_ok = fw_audio_start(FW_SAMPLE_RATE, PERIOD_FRAMES, fw_engine_render, &g_engine) == 0;
 
     int frame = 0;
@@ -1592,6 +1611,12 @@ int main(void) {
             if (frame == 152) r->tip_since = 0; // past the hover delay, whatever the frame rate
         }
         if (bench) {
+            // FERNWIRE_BENCH_VIEW="zoom x y": look at the rack there (x, y in world pixels), for close-up shots.
+            const char* bv = getenv("FERNWIRE_BENCH_VIEW");
+            float bz, bx, by;
+            if (bv && frame >= 20 && sscanf(bv, "%f %f %f", &bz, &bx, &by) == 3) {
+                a->rack.view.zoom = bz, a->rack.view.x = bx, a->rack.view.y = by;
+            }
             a->key_down[12] = frame >= 10;
             if (frame == 30) midi_ui_connect_name(&a->midi, FW_MIDI_TEST_PLAYER_NAME);
             if (frame == BENCH_FROM) {
@@ -1625,7 +1650,20 @@ int main(void) {
         EndDrawing();
 
         if (smoke) {
-            if (frame == 100) TakeScreenshot(smoke);
+            if (frame == 100) TakeScreenshot(smoke); // the default patch, ANALOG (the default theme)
+            // Milestone 10: the same in FLAT (the THEME button's switch), then back.
+            static int renders_before;
+            if (frame == 101) {
+                renders_before = a->rack.caches_rendered;
+                set_theme(a, rk_theme_next(a->rack.theme)); // (smoke: not saved)
+            }
+            if (frame == 103) TakeScreenshot(TextFormat("%s-flat.png", shot_base));
+            if (frame == 104) {
+                const int flat_renders = a->rack.caches_rendered - renders_before;
+                set_theme(a, rk_theme_next(a->rack.theme));
+                printf("smoke: THEME %s -> FLAT (%d panels re-rendered) -> %s | panel font %s\n", rk_theme_name(RK_THEME_DEFAULT),
+                       flat_renders, rk_theme_name(a->rack.theme), an_font_name());
+            }
             if (frame == 120) TakeScreenshot(TextFormat("%s-browser.png", shot_base));
             if (frame == 132) TakeScreenshot(TextFormat("%s-graph.png", shot_base));
             if (frame == 142) TakeScreenshot(TextFormat("%s-steps.png", shot_base));

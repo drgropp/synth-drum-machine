@@ -48,7 +48,7 @@ static int check_layout(const FwModuleType* t, const FwPanelLayout* p, int verbo
     for (int k = 0; k < p->n; ++k) {
         const FwPanelWidget* w = &p->w[k];
         float x, y, wd, ht;
-        fw_panel_widget_rect(w, &x, &y, &wd, &ht);
+        fw_panel_widget_rect(t, w, &x, &y, &wd, &ht);
         if (x < 2 || y < FW_PANEL_HEAD || x + wd > W - 2 || y + ht > FW_PANEL_H - 2) {
             if (verbose) printf("    %s: widget %d outside the panel\n", t->name, k);
             ++bad;
@@ -81,7 +81,7 @@ static int check_layout(const FwModuleType* t, const FwPanelLayout* p, int verbo
         }
         for (int j = 0; j < k; ++j) {
             float x2, y2, w2, h2;
-            fw_panel_widget_rect(&p->w[j], &x2, &y2, &w2, &h2);
+            fw_panel_widget_rect(t, &p->w[j], &x2, &y2, &w2, &h2);
             if (rects_overlap(x, y, wd, ht, x2, y2, w2, h2)) {
                 if (verbose) printf("    %s: widgets %d and %d overlap\n", t->name, j, k);
                 ++bad;

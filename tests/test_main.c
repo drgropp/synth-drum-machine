@@ -116,6 +116,8 @@ int g_failures = 0;
     X(test_graph_live_threads)           \
     X(test_graph_cpu)                 \
     X(test_panel_layouts)             \
+    X(test_theme_setting)             \
+    X(test_theme_layout)              \
     X(test_rack_hit_zoom)             \
     X(test_rack_zoom_step)            \
     X(test_rack_scroll_bars)          \

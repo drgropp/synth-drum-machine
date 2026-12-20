@@ -144,7 +144,8 @@ audio callback's render time as a share of its period, average bar and
 peak tick), quality ECO / HIGH (see Synth character), latency (the device
 buffer; MIDI plays one period later), the
 MIDI device picker (ports, RESCAN, CONNECT / DISCONNECT, clock status, the
-monitor), PLAY, KEYS, cable opacity, zoom (− / % / + and FIT), ON TOP and
+monitor), PLAY, KEYS, cable opacity, zoom (− / % / + and FIT), THEME
+(ANALOG / FLAT, see [The look](#the-look-analog-and-flat-milestone-10)), ON TOP and
 the patch name.
 
 **Window:** resize it freely (down to 640 x 400, small enough to sit beside other
@@ -175,6 +176,72 @@ after plugging it back in too. DISCONNECT forgets it.
 
 The keyboard is mono with last-note priority. RETRIG on means every new
 key restarts the envelopes; with it off, legato playing doesn't.
+
+## The look: ANALOG and FLAT (milestone 10)
+
+The **THEME** button in the top bar switches the rack between two looks,
+one click each way; the choice is saved in the settings file (`theme
+ANALOG` / `theme FLAT`; missing or unknown = ANALOG). `FERNWIRE_THEME=FLAT`
+sets it for one run without saving.
+
+**ANALOG** (the default) draws the panels as hardware faceplates, an
+original design:
+- **Faceplates**: dark paint with a faint grain (utilities: brushed steel),
+  a light bevel, four mounting screws on the rails, an engraved title
+  (its tag, e.g. the kick model, under it) and an accent band in the
+  module's family colour: oscillators orange, filters green, modulation
+  (envelopes, LFOs, clocks) amber, drums rose, effects blue, utilities
+  steel, instruments brass.
+- **Knobs** in three sizes, chosen per param in the registry
+  (`FwModuleType.knobs`; otherwise a panel's KNOB is MEDIUM and its small
+  knob a TRIM): a skirt and a fluted cap with a soft shadow, a printed
+  scale, a pointer line, and the value arc lit in the accent colour. LARGE
+  so far: VCO COARSE, VCF and LADDER CUTOFF, OUTPUT LEVEL. The size is
+  layout (hit area, label place) in both themes.
+- **Jacks**: metal sockets with a hex nut; outputs sit on a darker inset
+  plate (the output box, as before). Plugged cables end in a plug body.
+- **Cables**: thicker, with a dark jacket, a glossy highlight and a soft
+  shadow, hanging a little lower; poly cables twice as thick (with their
+  channel count). CABLES opacity and hiding work as before.
+- **Lights** are LEDs with a bezel and a soft glow; **switches** are metal
+  sliders in a slot (the slot lights in the accent colour when on); pads
+  and the chooser buttons are rubber / bevelled buttons.
+- **Rack**: near-black, with a rail along the top and bottom of every row,
+  holes every 2 HP (the panels' screws sit on them).
+- **Text** is a TrueType font (Bahnschrift on Windows, else Segoe UI /
+  Arial; `FERNWIRE_FONT=path.ttf` picks another; raylib's own font if none
+  loads), rendered at the exact pixel size for the zoom and put on the
+  screen pixel for pixel, so it stays crisp; a label shrinks (9 px down to
+  7 at 100%) where its neighbours are close.
+
+What doesn't move is cached: each panel's art (2x supersampled) and,
+separately, its text (1x), redrawn only on a zoom, theme or tag change;
+the rail strip too. Pointers, arcs, LEDs and sliders are drawn each frame.
+
+**FLAT** is the look before milestone 10, with the new knob sizes.
+
+Frame times, the 30-module bench patch (32 modules, 58 cables:
+`FERNWIRE_SMOKE_MODULES=30 ./build/fernwire.exe`), on the development
+laptop (capped at 60 fps):
+
+| Theme | Zoom | Frame, avg | UI work, avg | UI work, p99 |
+|---|---|---|---|---|
+| ANALOG | fit (0.40) | 16.8–17.6 ms | 6.1–6.6 ms | 13–16 ms |
+| FLAT | fit (0.40) | 16.8–17.6 ms | 4.8–5.4 ms | 11–28 ms |
+| ANALOG | 100% | 17.6–17.7 ms | 6.7–7.6 ms | 14–28 ms |
+| FLAT | 100% | 17.1–18.2 ms | 6.2–6.3 ms | 16–21 ms |
+
+(Two runs each; p99 varies run to run on this machine.)
+`FERNWIRE_BENCH_VIEW="zoom x y"` and `FERNWIRE_BENCH_PATCH=file.fwp` aim the
+bench (and its screenshot, `build/bench-N.png`) at a view or a patch.
+
+Not fully in the style yet: the step grids (STEP SEQ, DRUM SEQ, PADS), the
+OUTPUT meter, the scale / tuning chooser and the readouts (PITCH READOUT,
+FREE TIME's LATENCY, GAMEPAD's display) sit in recessed hardware windows,
+but what they show inside is drawn as before (flat cells, the default
+font). The hover value tag over a knob is plain. Some dense panels (FREE
+TIME's GHOST SIDE choice over GHOST AT's label, MERGE's CHANNELS label by
+its jacks) are tight in both themes.
 
 ## Synth character (milestone 6a)
 
@@ -1348,6 +1415,7 @@ re-renders the visible panels once.
 | `src/engine/engine.h/.c` | Render callback: plan adoption with load crossfade, sub-blocks, cable crossfades, feedback history, MIDI events at their sample, voice skipping, recorder |
 | `src/engine/patch_file.h/.c` | `.fwp` patch text format (version 3: rack positions, ANALOG): save (atomic rename), tolerant load, the built-in patches (default, keys and drums, sync lead, poly pad, unison lead) |
 | `src/engine/panel.h`, `src/engine/panels.c` | Panel layout data (HP width, knobs, jacks, lights, labels, meter, pads, step grids, scale box) for every module, referenced from the registry |
+| `src/rack/theme.h/.c` | 10: THEME (ANALOG / FLAT): names, parse, the settings line; family accent colours |
 | `src/rack/view.h/.c` | Rack view: world ↔ screen, zoom around a point, fit, panel geometry (incl. generated layouts), hit-testing |
 | `src/rack/window.h/.c` | The window's layout as plain arithmetic: top bar condensing and its "..." menu, the piano strip at small sizes, the minimum size, saved geometry and the off-screen fallback |
 | `src/rack/layout.h/.c` | Grid snapping, no-overlap placement (push neighbours aside), insert, layout check / fix, packing into rows |
@@ -1369,6 +1437,7 @@ re-renders the visible panels once.
 | `src/app/gamepad_ui.h/.c` | The controller in the app: raylib adapter, edges into the engine (timestamped), the sticks to every GAMEPAD, OPTIONS → CLOCK RUN, SHARE → PADS RECORD, the choice saved |
 | `src/app/midi_ui.h/.c` | MIDI device picker (ports, monitor, clock status), learn menu and knob badges, device autosave |
 | `src/app/rack_ui.h/.c` | The rack: cached panel textures, moving parts, cable layer, drag / pan / zoom / knob / pad input, module browser and menu |
+| `src/app/analog.h/.c` | 10: the ANALOG theme's drawing: faceplate art and 1x text for the panel caches, knobs, switches, LEDs, rails (cached strip), glossy cables and plugs; the TrueType panel font per pixel size |
 | `src/app/fastdraw.h/.c` | Batched triangle circles, rings, lines and cable curves; the large multi-buffered render batch |
 | `src/app/main.c` | App: top bar (Load / Save / Save As, REC, CPU, quality, latency, MIDI, PLAY, TUNING and its menu, keys, cable opacity), status line, piano strip, keys / piano / pad as MIDI messages, F12 graph list, smoke and frame-time modes |
 | `tools/make_null_ref_m3.c` | Generates the null-test reference from the milestone-3 sources (not built by default) |
@@ -1401,6 +1470,7 @@ re-renders the visible panels once.
 | `tests/test_io.c` | WAV format/bytes, dither bounds, recorder, default patch + engine integration |
 | `tests/test_kick.c` | Kick pitch sweep/timing/curve, amp shape, accent, DC, clicks at trigger/retrigger, drive aliasing, level vs limiter, CPU; CLOCK; MIX bus |
 | `tests/test_window.c` | Top bar condensing at six widths (nothing past the edge, kept items stay, short forms before the menu), the piano strip and help at small sizes, the settings value, the geometry fallback (monitor unplugged, off the edge, too big, too small, first run) |
+| `tests/test_theme.c` | 10: the THEME setting (names, parse, default, settings round trip next to the other settings); families and colours of every type; knob sizes from the registry (picks name real knobs, defaults, AUTO), rects and hit areas following the size |
 | `tests/test_rack_ui.c` | Panel layouts, hit-testing at six zoom levels, no-overlap layout (random drags), cable drag rules, undo / redo sequences (also while rendering), browser search, positions through `.fwp`, pad note |
 | `tests/test_movement.c` | LFO frequency and shapes, clock sync, divider ratios, S&H, quantizer with built-in and file scales |
 | `tests/test_seq.c` | Sequencers against CLOCK: sample-accurate steps, swing, ratchets, slide, seeded probability, pattern switch at the bar, lengths and directions, MIDI clock Start / Stop / Continue |

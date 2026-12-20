@@ -7,6 +7,8 @@
 
 #include <math.h>
 
+#include "engine/registry.h"
+
 #include "dsp/clock.h"
 #include "dsp/drum_seq.h"
 #include "dsp/hat.h"
@@ -48,11 +50,29 @@
 #define LAYOUT(name, hp_, tagfn)                                                                               \
     const FwPanelLayout name = {(hp_), (int)(sizeof name##_w / sizeof name##_w[0]), name##_w, (tagfn)}
 
-void fw_panel_widget_rect(const FwPanelWidget* w, float* x, float* y, float* wd, float* ht) {
+FwKnobSize fw_panel_knob_size(const FwModuleType* t, const FwPanelWidget* w) {
+    if (t && t->knobs)
+        for (const FwKnobPick* k = t->knobs; k->param >= 0; ++k)
+            if (k->param == w->index && k->size != FW_KNOB_AUTO) return k->size;
+    return w->kind == FW_W_KNOB ? FW_KNOB_MEDIUM : FW_KNOB_TRIM;
+}
+
+float fw_panel_knob_r(FwKnobSize s) {
+    return s == FW_KNOB_LARGE ? FW_KNOB_LARGE_R : s == FW_KNOB_TRIM ? FW_KNOB_SMALL_R : FW_KNOB_R;
+}
+
+void fw_panel_knob_ring(FwKnobSize s, float* t0, float* t1) {
+    const float r = fw_panel_knob_r(s);
+    // (MEDIUM and TRIM: as before milestone 10)
+    *t0 = r + (s == FW_KNOB_TRIM ? 3.0f : s == FW_KNOB_LARGE ? 3.0f : 4.0f);
+    *t1 = r + (s == FW_KNOB_TRIM ? 5.0f : s == FW_KNOB_LARGE ? 6.0f : 7.0f);
+}
+
+void fw_panel_widget_rect(const FwModuleType* t, const FwPanelWidget* w, float* x, float* y, float* wd, float* ht) {
     float hw = 0, hh = 0;
     switch (w->kind) {
-    case FW_W_KNOB: hw = hh = FW_KNOB_R; break;
-    case FW_W_KNOB_SMALL: hw = hh = FW_KNOB_SMALL_R; break;
+    case FW_W_KNOB:
+    case FW_W_KNOB_SMALL: hw = hh = fw_panel_knob_r(fw_panel_knob_size(t, w)); break;
     case FW_W_SWITCH: hw = FW_SWITCH_W / 2, hh = FW_SWITCH_H / 2; break;
     case FW_W_IN: hw = hh = FW_JACK_R; break;
     case FW_W_OUT:
@@ -201,7 +221,7 @@ static const FwPanelWidget fw_panel_lfo_w[] = {
     SKNOB(34, 186, FW_LFO_P_PHASE),  SWITCH(86, 186, FW_LFO_P_BIPOLAR),
     LIGHT(60, 222, "LFO", l_lfo, FW_LIGHT_LEVEL, 0),
     SKNOB(24, 232, FW_LFO_P_CHANNELS), SKNOB(96, 232, FW_LFO_P_POLY_PHASE),
-    IN(22, 270, 0), IN(60, 270, 1), IN(98, 270, 2), // clock, reset, rate
+    IN(22, 286, 0), IN(60, 286, 1), IN(98, 286, 2), // clock, reset, rate (10: lower, clear of the labels above)
     OUT(60, 345, 0),
 };
 LAYOUT(fw_panel_lfo, 8, NULL);
@@ -519,7 +539,7 @@ LAYOUT(fw_panel_poly_sum, 8, NULL);
 
 static const FwPanelWidget fw_panel_output_w[] = {
     KNOB(60, 66, 0),
-    {.kind = FW_W_METER, .x = 26, .y = 100, .w = 68, .h = 162, .index = -1},
+    {.kind = FW_W_METER, .x = 26, .y = 104, .w = 68, .h = 158, .index = -1},
     IN(34, 298, 0),  IN(86, 298, 1),  // l, r (r normalled to l)
     OUT(34, 352, 0), OUT(86, 352, 1),
 };

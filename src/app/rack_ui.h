@@ -44,6 +44,9 @@ typedef struct {
     RenderTexture2D rt;
     float zoom;
     int w, h;
+    RenderTexture2D txt; // ANALOG: the panel's text at 1x (premultiplied), put on the screen pixel for pixel
+    int tw, th;
+    int theme;           // the theme it was drawn in
     bool seen;    // visible this frame
     char tag[24]; // the panel tag it was drawn with (EPIANO: the model): redrawn when it changes
 } RackCache;
@@ -66,6 +69,7 @@ typedef struct {
     RkView view;
     RkEdit edit;
     float cable_opacity; // 0.2 .. 1
+    int theme;           // RkTheme (rack/theme.h): ANALOG or FLAT
 
     RackMode mode;
     Vector2 mouse, last_mouse;

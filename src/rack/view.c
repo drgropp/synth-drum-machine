@@ -174,7 +174,7 @@ RkRect rk_patch_bounds(const FwGraph* g) {
 
 RkVec rk_widget_world(const FwNode* n, const FwPanelWidget* w) {
     float x, y, wd, ht;
-    fw_panel_widget_rect(w, &x, &y, &wd, &ht);
+    fw_panel_widget_rect(n->type, w, &x, &y, &wd, &ht);
     const RkRect r = rk_node_rect(n);
     if (w->kind == FW_W_METER || w->kind == FW_W_PAD || w->kind == FW_W_GRID || w->kind == FW_W_SCALE ||
         w->kind == FW_W_GAMEPAD || w->kind == FW_W_READOUT)
@@ -221,8 +221,8 @@ RkHit rk_hit(const FwGraph* g, const RkView* v, RkVec s) {
             switch (w->kind) {
             case FW_W_IN:
             case FW_W_OUT: rad = fmaxf(FW_JACK_R + 4.0f, min_r); break;
-            case FW_W_KNOB: rad = fmaxf(FW_KNOB_R + 2.0f, min_r); break;
-            case FW_W_KNOB_SMALL: rad = fmaxf(FW_KNOB_SMALL_R + 2.0f, min_r); break;
+            case FW_W_KNOB:
+            case FW_W_KNOB_SMALL: rad = fmaxf(fw_panel_knob_r(fw_panel_knob_size(n->type, w)) + 2.0f, min_r); break;
             case FW_W_SWITCH: {
                 const RkRect sr = {c.x - FW_SWITCH_W / 2 - 2, c.y - FW_SWITCH_H / 2 - 2, FW_SWITCH_W + 4,
                                    FW_SWITCH_H + 4};

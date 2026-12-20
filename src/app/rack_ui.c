@@ -1,5 +1,6 @@
 #include "app/rack_ui.h"
 
+#include "app/analog.h"
 #include "app/fastdraw.h"
 
 #include <math.h>
@@ -25,6 +26,7 @@
 #include "rack/jack_info.h"
 #include "rack/layout.h"
 #include "rack/pads.h"
+#include "rack/theme.h"
 #include "rlgl.h"
 #define CABLE_SS 2 // cable layer supersampling
 
@@ -51,6 +53,14 @@ Color rack_ui_cable_color(int i) { return k_cable_colors[((i % RK_CABLE_COLORS) 
 static Vector2 v2(RkVec p) { return (Vector2){p.x, p.y}; }
 static RkVec rk(Vector2 p) { return (RkVec){p.x, p.y}; }
 static Color hex(uint32_t c) { return (Color){(unsigned char)(c >> 16), (unsigned char)(c >> 8), (unsigned char)c, 255}; }
+// The ANALOG look for this module (every module, in the ANALOG theme).
+static bool analog_on(const RackUi* r, const FwNode* n) {
+    (void)n;
+    return r->theme == RK_THEME_ANALOG;
+}
+static Color node_accent(const RackUi* r, const FwNode* n) {
+    return hex(rk_theme_accent(analog_on(r, n) ? RK_THEME_ANALOG : RK_THEME_FLAT, n->type));
+}
 static bool ctrl_down(void) { return IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL); }
 static bool shift_down(void) { return IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT); }
 
@@ -72,14 +82,22 @@ void rack_ui_init(RackUi* r, FwEngine* e, MidiUi* midi, Rectangle area) {
     rk_edit_init(&r->edit, &e->graph, &e->router.learn);
 }
 
+static void cache_unload(RackCache* c) {
+    if (c->rt.id) UnloadRenderTexture(c->rt);
+    if (c->txt.id) UnloadRenderTexture(c->txt);
+    c->rt.id = c->txt.id = 0;
+}
+
 static void cache_clear(RackUi* r) {
-    for (int i = 0; i < r->n_cache; ++i)
-        if (r->cache[i].rt.id) UnloadRenderTexture(r->cache[i].rt);
+    for (int i = 0; i < r->n_cache; ++i) cache_unload(&r->cache[i]);
     r->n_cache = 0;
 }
 
+static bool g_an_ready;
+
 void rack_ui_free(RackUi* r) {
     cache_clear(r);
+    if (g_an_ready) an_shutdown(), g_an_ready = false;
     if (r->cable_rt.id) UnloadRenderTexture(r->cable_rt);
     free(r->cache);
     rk_edit_free(&r->edit);
@@ -188,8 +206,10 @@ static void draw_art(const FwNode* n, float s, int w_px, int h_px) {
         switch (w->kind) {
         case FW_W_KNOB:
         case FW_W_KNOB_SMALL: {
-            const float kr = w->kind == FW_W_KNOB ? FW_KNOB_R : FW_KNOB_SMALL_R;
-            const float t0 = kr + (w->kind == FW_W_KNOB ? 4 : 3), t1 = kr + (w->kind == FW_W_KNOB ? 7 : 5);
+            const FwKnobSize ks = fw_panel_knob_size(n->type, w);
+            const float kr = fw_panel_knob_r(ks);
+            float t0, t1;
+            fw_panel_knob_ring(ks, &t0, &t1);
             DrawRing(c, t0 * s, t1 * s, 135, 405, 40, (Color){50, 55, 52, 255});
             DrawCircleV(c, (kr + 2) * s, (Color){12, 14, 13, 255});
             DrawCircleV(c, kr * s, (Color){46, 51, 48, 255});
@@ -301,8 +321,10 @@ static RackCache* cache_for(RackUi* r, const FwNode* n) {
     const FwPanelLayout* lay = rk_panel(n->type);
     const char* tag = lay->tag ? lay->tag(n->m) : "";
     const bool tag_same = strncmp(c->tag, tag, sizeof c->tag - 1) == 0;
-    if (c->rt.id && c->zoom == zoom && tag_same) return c;
+    const int theme = analog_on(r, n) ? RK_THEME_ANALOG : RK_THEME_FLAT;
+    if (c->rt.id && c->zoom == zoom && tag_same && c->theme == theme) return c;
     snprintf(c->tag, sizeof c->tag, "%s", tag);
+    c->theme = theme;
     const int ss = 2; // supersampled (there's no MSAA): smooth edges and text
     const float s = zoom * (float)ss;
     const int w = (int)ceilf(rk_panel(n->type)->hp * FW_HP_PX * s), h = (int)ceilf(FW_PANEL_H * s);
@@ -314,8 +336,31 @@ static RackCache* cache_for(RackUi* r, const FwNode* n) {
     }
     BeginTextureMode(c->rt);
     ClearBackground(BLANK);
-    draw_art(n, s, w, h);
+    if (theme == RK_THEME_ANALOG)
+        an_panel_art(n, s, w, h, node_accent(r, n));
+    else
+        draw_art(n, s, w, h);
     EndTextureMode();
+    if (theme == RK_THEME_ANALOG) { // the text, at 1x: one texel per screen pixel
+        const int tw = (int)ceilf(rk_panel(n->type)->hp * FW_HP_PX * zoom) + 1, th = (int)ceilf(FW_PANEL_H * zoom) + 1;
+        if (!c->txt.id || c->tw != tw || c->th != th) {
+            if (c->txt.id) UnloadRenderTexture(c->txt);
+            c->txt = LoadRenderTexture(tw, th);
+            SetTextureFilter(c->txt.texture, TEXTURE_FILTER_POINT);
+            c->tw = tw, c->th = th;
+        }
+        BeginTextureMode(c->txt);
+        ClearBackground(BLANK);
+        // Straight alpha in, premultiplied out (as the cable layer).
+        rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA, RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD, RL_FUNC_ADD);
+        BeginBlendMode(BLEND_CUSTOM_SEPARATE);
+        an_panel_text(n, zoom, node_accent(r, n));
+        EndBlendMode();
+        EndTextureMode();
+    } else if (c->txt.id) {
+        UnloadRenderTexture(c->txt);
+        c->txt.id = 0;
+    }
     c->zoom = zoom;
     ++r->caches_rendered;
     return c;
@@ -330,7 +375,7 @@ static void cache_prune(RackUi* r, bool zoom_changed) {
         const FwNode* n = fw_graph_node(&r->engine->graph, c->id);
         const bool keep = n == c->node && (c->seen || !zoom_changed);
         if (!keep) {
-            if (c->rt.id) UnloadRenderTexture(c->rt);
+            cache_unload(c);
             continue;
         }
         c->seen = false;
@@ -355,17 +400,41 @@ static bool is_hover(const RackUi* r, int id, int widget) {
 
 static void draw_knob(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k, Vector2 c) {
     const float z = r->view.zoom;
-    const float kr = w->kind == FW_W_KNOB ? FW_KNOB_R : FW_KNOB_SMALL_R;
-    const float t0 = kr + (w->kind == FW_W_KNOB ? 4 : 3), t1 = kr + (w->kind == FW_W_KNOB ? 7 : 5);
+    const FwKnobSize ks = fw_panel_knob_size(n->type, w);
+    const float kr = fw_panel_knob_r(ks);
+    float t0, t1;
+    fw_panel_knob_ring(ks, &t0, &t1);
     FwParam* p = &n->m->params[w->index];
     const FwParamDesc* d = p->desc;
     const float pos = fw_param_get_norm(p);
     const bool active = r->mode == RACK_KNOB && r->knob_id == n->id && r->knob_param == w->index;
     const bool hot = active || is_hover(r, n->id, k);
-    const Color accent = hex(n->type->color);
-    if (hot) fd_circle(c, kr * z, Fade(WHITE, 0.07f));
+    const Color accent = node_accent(r, n);
     float from = 0.0f;
     if (d->min < 0.0f && d->max > 0.0f && d->curve != FW_CURVE_EXP) from = fw_param_unmap(d, 0.0f);
+    if (analog_on(r, n)) {
+        an_knob(n, w, c, z, pos, from, accent, hot);
+        float a0, a1;
+        fw_panel_knob_ring(fw_panel_knob_size(n->type, w), &a0, &a1);
+        midi_ui_knob_overlay(r->midi, n->id, w->index, c, fw_panel_knob_r(fw_panel_knob_size(n->type, w)) * z);
+        if (w->show_choice && !hot && z >= 0.6f) {
+            char buf[24];
+            fw_param_format(d, fw_param_target_value(p), buf, sizeof buf);
+            const int fs = (int)lroundf(7.5f * z);
+            an_text(buf, c.x - an_text_width(buf, fs) / 2, c.y - (a1 + 3) * z - fs, fs, accent);
+        }
+        if (hot) {
+            char buf[32];
+            fw_param_format(d, fw_param_target_value(p), buf, sizeof buf);
+            const float tw = an_text_width(buf, 12);
+            const Rectangle tag = {c.x - tw / 2 - 5, c.y - (a1 * z) - 20, tw + 10, 17};
+            DrawRectangleRec(tag, (Color){10, 10, 11, 235});
+            DrawRectangleLinesEx(tag, 1.0f, Fade(accent, 0.6f));
+            an_text(buf, tag.x + 5, tag.y + 2, 12, accent);
+        }
+        return;
+    }
+    if (hot) fd_circle(c, kr * z, Fade(WHITE, 0.07f));
     const float a0 = KNOB_START + KNOB_SWEEP * fminf(from, pos), a1 = KNOB_START + KNOB_SWEEP * fmaxf(from, pos);
     if (a1 - a0 > 0.5f) fd_ring(c, t0 * z, t1 * z, a0, a1, accent);
     const float ang = KNOB_START + KNOB_SWEEP * pos;
@@ -391,18 +460,28 @@ static void draw_switch(RackUi* r, const FwNode* n, const FwPanelWidget* w, int 
     const float z = r->view.zoom;
     const bool on = fw_param_get_norm(&n->m->params[w->index]) > 0.5f;
     const Rectangle sr = {c.x - FW_SWITCH_W / 2 * z, c.y - FW_SWITCH_H / 2 * z, FW_SWITCH_W * z, FW_SWITCH_H * z};
-    const Color accent = hex(n->type->color);
-    DrawRectangleRounded(sr, 0.5f, 8, on ? Fade(accent, 0.85f) : (Color){46, 51, 48, 255});
-    DrawRectangleRoundedLinesEx(sr, 0.5f, 8, 1.0f, is_hover(r, n->id, k) ? UI_TEXT_DIM : UI_PANEL_EDGE);
-    const float kx = on ? sr.x + sr.width - sr.height / 2 : sr.x + sr.height / 2;
-    fd_circle((Vector2){kx, sr.y + sr.height / 2}, fmaxf(1.0f, sr.height / 2 - 2.5f * z), on ? UI_BG : UI_TEXT_DIM);
+    const Color accent = node_accent(r, n);
+    const bool analog = analog_on(r, n);
+    if (analog) {
+        an_switch(c, z, on, is_hover(r, n->id, k), accent);
+    } else {
+        DrawRectangleRounded(sr, 0.5f, 8, on ? Fade(accent, 0.85f) : (Color){46, 51, 48, 255});
+        DrawRectangleRoundedLinesEx(sr, 0.5f, 8, 1.0f, is_hover(r, n->id, k) ? UI_TEXT_DIM : UI_PANEL_EDGE);
+        const float kx = on ? sr.x + sr.width - sr.height / 2 : sr.x + sr.height / 2;
+        fd_circle((Vector2){kx, sr.y + sr.height / 2}, fmaxf(1.0f, sr.height / 2 - 2.5f * z), on ? UI_BG : UI_TEXT_DIM);
+    }
     midi_ui_knob_overlay(r->midi, n->id, w->index, c, FW_SWITCH_W / 2 * z);
     const char* unit = n->m->params[w->index].desc->unit;
     if (unit && unit[0] == '|' && z >= 0.6f) { // a choice: say which (LISTEN: PLAY / OWN)
         char name[16];
         fw_param_format(n->m->params[w->index].desc, fw_param_target_value(&n->m->params[w->index]), name, sizeof name);
-        const int fs = (int)(7 * z);
-        DrawText(name, (int)(c.x - MeasureText(name, fs) / 2.0f), (int)(sr.y - fs - 2 * z), fs, on ? hex(n->type->color) : UI_TEXT_DIM);
+        if (analog) {
+            const int fs = (int)lroundf(7.5f * z);
+            an_text(name, c.x - an_text_width(name, fs) / 2, sr.y - fs - 3 * z, fs, on ? accent : (Color){176, 174, 162, 255});
+        } else {
+            const int fs = (int)(7 * z);
+            DrawText(name, (int)(c.x - MeasureText(name, fs) / 2.0f), (int)(sr.y - fs - 2 * z), fs, on ? accent : UI_TEXT_DIM);
+        }
     }
 }
 
@@ -418,7 +497,11 @@ static float light_level(RackUi* r, const FwNode* n, const FwPanelWidget* w, int
 static void draw_light(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k, Vector2 c, double now) {
     const float z = r->view.zoom;
     const float v = fminf(1.0f, fmaxf(0.0f, light_level(r, n, w, k, now)));
-    const Color col = w->color ? hex(w->color) : hex(n->type->color);
+    const Color col = w->color ? hex(w->color) : node_accent(r, n);
+    if (analog_on(r, n)) {
+        an_light(c, z, v, col);
+        return;
+    }
     const Color off = {34, 36, 34, 255};
     const Color mix = {(unsigned char)(off.r + (col.r - off.r) * v), (unsigned char)(off.g + (col.g - off.g) * v),
                        (unsigned char)(off.b + (col.b - off.b) * v), 255};
@@ -968,7 +1051,8 @@ static bool jack_screen(const RackUi* r, int id, int is_out, int port, Vector2* 
 // Control points of a sagging cable from a to b.
 static void cable_ctrl(const RackUi* r, Vector2 a, Vector2 b, Vector2* c1, Vector2* c2) {
     const float dist = hypotf(b.x - a.x, b.y - a.y);
-    const float sag = fminf(40.0f * r->view.zoom + dist * 0.28f, 260.0f * r->view.zoom);
+    const float k = r->theme == RK_THEME_ANALOG ? 1.15f : 1.0f; // ANALOG: heavier cables hang a little lower
+    const float sag = k * fminf(40.0f * r->view.zoom + dist * 0.28f, 260.0f * r->view.zoom);
     *c1 = (Vector2){a.x + (b.x - a.x) * 0.2f, a.y + sag};
     *c2 = (Vector2){b.x - (b.x - a.x) * 0.2f, b.y + sag};
 }
@@ -1024,8 +1108,36 @@ static int cable_channels(const RackUi* r, const FwCable* c) {
 static void draw_cables(RackUi* r) {
     const FwGraph* g = &r->engine->graph;
     const float z = r->view.zoom;
-    const float thin = fmaxf(2.0f, 4.2f * z);
+    const bool analog = r->theme == RK_THEME_ANALOG;
+    const float thin = analog ? fmaxf(2.6f, 5.8f * z) : fmaxf(2.0f, 4.2f * z);
     const unsigned char alpha = (unsigned char)(255 * r->cable_opacity);
+    if (analog) { // jacket, core, gloss, plug bodies (analog.c), then the channel counts
+        for (int pass = 0; pass <= AN_CABLE_PASSES; ++pass)
+            for (int i = 0; i < g->n_cables; ++i) {
+                const FwCable* c = &g->cable[i];
+                Vector2 a, b, c1, c2;
+                if (!jack_screen(r, c->src_id, 1, c->src_port, &a) || !jack_screen(r, c->dst_id, 0, c->dst_port, &b)) continue;
+                const bool hot = i == r->hover_cable || cable_touches_hover(r, c);
+                const int ch = cable_channels(r, c);
+                const float thick = (ch > 1 ? thin * 2.0f : thin) * (hot ? 1.25f : 1.0f);
+                Color col = rack_ui_cable_color(rk_cable_color(&r->edit, c->dst_id, c->dst_port));
+                col.a = hot ? 255 : alpha;
+                cable_ctrl(r, a, b, &c1, &c2);
+                if (pass < AN_CABLE_PASSES) {
+                    an_cable_pass(pass, a, c1, c2, b, thick, z, col, r->cable_opacity);
+                } else if (ch > 1) {
+                    const Vector2 m = bezier(a, c1, c2, b, 0.5f);
+                    char buf[4];
+                    snprintf(buf, sizeof buf, "%d", ch);
+                    const float rr = fmaxf(7.0f, 9.0f * z);
+                    fd_circle(m, rr, (Color){12, 12, 14, col.a});
+                    fd_ring(m, rr - 1.4f * z, rr, 0.0f, 360.0f, col);
+                    const int fs = (int)fmaxf(8.0f, 10.0f * z);
+                    DrawText(buf, (int)(m.x - MeasureText(buf, fs) / 2.0f), (int)(m.y - fs / 2.0f), fs, col);
+                }
+            }
+        return;
+    }
     // Four passes over all cables (shadows, cables, plugs, poly channel
     // counts): no state change between draws, so raylib sends each pass as
     // one batch. A poly cable (more than one channel) is drawn thicker, its
@@ -1092,7 +1204,7 @@ static uint64_t cable_key(const RackUi* r) {
     h = mix64(h, fbits(r->view.zoom) | ((uint64_t)fbits(r->cable_opacity) << 32));
     h = mix64(h, fbits(r->view.screen.w) | ((uint64_t)fbits(r->view.screen.h) << 32));
     h = mix64(h, fbits(r->view.screen.x) | ((uint64_t)fbits(r->view.screen.y) << 32));
-    h = mix64(h, (uint64_t)(r->hover_cable + 1));
+    h = mix64(h, (uint64_t)(r->hover_cable + 1) ^ ((uint64_t)r->theme << 40));
     for (int i = 0; i < g->n_cables; ++i) h = mix64(h, (uint64_t)cable_channels(r, &g->cable[i])); // poly cables
     if (r->hover.kind == RK_HIT_JACK)
         h = mix64(h, ((uint64_t)(unsigned)r->hover.node << 8) | ((uint64_t)r->hover.is_out << 7) | (uint64_t)r->hover.port);
@@ -1188,6 +1300,7 @@ static void draw_drag(RackUi* r, double now) {
 static void draw_scrollbars(const RackUi* r);
 
 void rack_ui_draw(RackUi* r) {
+    if (!g_an_ready) an_init(), g_an_ready = true;
     FwGraph* g = &r->engine->graph;
     const RkRect area = r->view.screen;
     const double now = GetTime();
@@ -1204,10 +1317,13 @@ void rack_ui_draw(RackUi* r) {
         cache_for(r, n);
     }
     render_cable_layer(r);
+    if (r->theme == RK_THEME_ANALOG) an_rack_prepare(area, &r->view);
     BeginScissorMode((int)area.x, (int)area.y, (int)area.w, (int)area.h);
+    if (r->theme == RK_THEME_ANALOG) an_rack(area, &r->view);
+    const float row_h = FW_PANEL_H * r->view.zoom;
+    if (r->theme != RK_THEME_ANALOG) {
     DrawRectangle((int)area.x, (int)area.y, (int)area.w, (int)area.h, (Color){15, 17, 16, 255});
     // Rails: one band per row.
-    const float row_h = FW_PANEL_H * r->view.zoom;
     const RkVec top = rk_to_world(&r->view, (RkVec){area.x, area.y});
     const int first_row = (int)floorf(top.y / FW_PANEL_H);
     for (int row = first_row < 0 ? 0 : first_row; row <= first_row + (int)(area.h / row_h) + 1; ++row) {
@@ -1216,6 +1332,7 @@ void rack_ui_draw(RackUi* r) {
         DrawRectangle((int)area.x, (int)s.y, (int)area.w, (int)fmaxf(1, 3 * r->view.zoom), (Color){30, 33, 31, 255});
         DrawRectangle((int)area.x, (int)(s.y + row_h - fmaxf(1, 3 * r->view.zoom)), (int)area.w, (int)fmaxf(1, 3 * r->view.zoom),
                       (Color){30, 33, 31, 255});
+    }
     }
     // Panels: cached art, then the moving parts.
     for (int i = 0; i < r->n_cache; ++i) {
@@ -1227,6 +1344,19 @@ void rack_ui_draw(RackUi* r) {
         DrawTexturePro(c->rt.texture, (Rectangle){0, 0, (float)c->w, -(float)c->h},
                        (Rectangle){a.x, a.y, wr.w * r->view.zoom, wr.h * r->view.zoom}, (Vector2){0, 0}, 0, WHITE);
     }
+    // ANALOG: the text layers, texel for pixel (one batch: same blend, and
+    // raylib joins draws of different textures only by flushing, so this
+    // pass is separate from the art's).
+    BeginBlendMode(BLEND_ALPHA_PREMULTIPLY);
+    for (int i = 0; i < r->n_cache; ++i) {
+        RackCache* c = &r->cache[i];
+        if (!c->seen || !c->txt.id) continue;
+        const RkRect wr = rk_node_rect(c->node);
+        const RkVec a = rk_to_screen(&r->view, (RkVec){wr.x, wr.y});
+        DrawTexturePro(c->txt.texture, (Rectangle){0, 0, (float)c->tw, -(float)c->th},
+                       (Rectangle){floorf(a.x + 0.5f), floorf(a.y + 0.5f), (float)c->tw, (float)c->th}, (Vector2){0, 0}, 0, WHITE);
+    }
+    EndBlendMode();
     for (int i = 0; i < r->n_cache; ++i) {
         const RackCache* c = &r->cache[i];
         if (!c->seen) continue;

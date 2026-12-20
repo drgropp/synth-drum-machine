@@ -24,7 +24,21 @@ typedef enum {
     FW_CAT_OUT,
 } FwCategory;
 
-typedef struct {
+// Panel families (milestone 10): the ANALOG theme gives each one its accent
+// colour (rack/theme.h). AUTO = from the category.
+typedef enum {
+    FW_FAM_AUTO,
+    FW_FAM_OSC,        // oscillators, noise, pitch sources
+    FW_FAM_FILTER,     // filters
+    FW_FAM_ENV,        // envelopes, LFOs, clocks: modulation
+    FW_FAM_DRUM,       // drum voices, pads, the drum sequencer
+    FW_FAM_FX,         // effects
+    FW_FAM_UTILITY,    // mixers, amps, sequencers, MIDI, poly, tuning, output
+    FW_FAM_INSTRUMENT, // playable instruments
+    FW_FAM_COUNT
+} FwFamily;
+
+typedef struct FwModuleType {
     const char* name;         // type name, = cls->name
     const FwModuleClass* cls;
     int size;                 // bytes of the module struct
@@ -35,7 +49,12 @@ typedef struct {
     const char* default_label;
     const char* blurb;        // one line, for the UI
     const FwPanelLayout* panel; // how it looks in the rack (engine/panels.c)
+    FwFamily family;            // panel family (0 = AUTO: from the category)
+    const FwKnobPick* knobs;    // knob sizes by param (NULL, or a param not listed: the widget's own)
 } FwModuleType;
+
+// The family a type's panel belongs to (its own, or from its category).
+FwFamily fw_family_of(const FwModuleType* t);
 
 int fw_registry_count(void);
 const FwModuleType* fw_registry_at(int i);

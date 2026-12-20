@@ -106,7 +106,7 @@ static const FwModuleType k_types[] = {
      "Continuous pitch, no notes: knobs, CV, mod wheel and stick inputs, glide with curve, SNAP to the tuning 0-100%",
      &fw_panel_free_pitch},
     {"FREE TIME", &fw_free_time_class, sizeof(FwFreeTime), i_ftime, 0xF7Eu, FW_CAT_SEQ, 0x6FB7C8, "FEEL",
-     "Moves triggers off the grid: 8 lanes of nudge, drift and jitter, feel, velocity and ghost notes, seeded",
+     "Moves triggers off the grid: 8 lanes of nudge, drift and jitter, feel, velocity and ghost notes, seeded (EARLY CLIPPED: raise LOOKAHEAD)",
      &fw_panel_free_time},
     {"PITCH READOUT", &fw_pitch_readout_class, sizeof(FwPitchReadout), i_readout, 0, FW_CAT_MOD, 0xB79CE0, "TUNER",
      "A tuner for pitch CVs: note name and cents, frequency, the degree in the tuning", &fw_panel_pitch_readout},

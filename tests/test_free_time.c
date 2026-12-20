@@ -73,14 +73,15 @@ static int grid_hits(int n, int64_t step) {
 
 void test_free_time_offsets(void) {
     static FwFreeTime f;
-    // Nothing turned: every hit LOOKAHEAD (20 ms) later, exactly.
+    // Nothing turned (LOOKAHEAD 0 by default): every hit on its own sample, no latency.
     fw_free_time_init(&f, NULL, (float)SR, 1);
+    CHECK(fw_param_target_value(&f.m.params[FW_FT_P_LOOKAHEAD]) == 0.0f);
     int nh = grid_hits(16, PERIOD);
     int ne = ft_run(&f, g_hits, nh, 16 * PERIOD + 4000, g_edges, NULL, 8192, TRIG);
     int ok = ne == nh;
-    for (int i = 0; ok && i < nh; ++i) ok = g_edges[i] == g_hits[i] + 20 * MS;
+    for (int i = 0; ok && i < nh; ++i) ok = g_edges[i] == g_hits[i];
     CHECK(ok);
-    CHECK_NEAR(fw_free_time_latency_ms(&f), 20.0, 1e-4);
+    CHECK(fw_free_time_latency_ms(&f) == 0.0f && !fw_free_time_early_clipped(&f) && fw_free_time_clipped_hits(&f) == 0);
     // NUDGE +7 ms, then -13 ms; FEEL adds to it; LOOKAHEAD 40 ms.
     static const struct {
         float nudge, feel, look;
@@ -125,7 +126,7 @@ void test_free_time_offsets(void) {
             if (rise2 < 0 && f.m.out[1][s] > 5.0f) rise2 = t;
         }
     }
-    CHECK(rise == 1000 + 23 * MS && fall - rise == 3000 && rise2 == 1000 + 20 * MS);
+    CHECK(rise == 1000 + 3 * MS && fall - rise == 3000 && rise2 == 1000);
 }
 
 void test_free_time_drift_jitter(void) {
@@ -188,6 +189,7 @@ void test_free_time_ghosts(void) {
     const int nh = grid_hits(2000, PERIOD);
     // GHOST 30%: how many ghosts, against the seeded hash the module uses.
     fw_free_time_init(&f, NULL, (float)SR, 11);
+    set_p(&f.m, FW_FT_P_LOOKAHEAD, 20.0f); // (room for ghosts before)
     set_p(&f.m, FW_FT_P_GHOST, 0.3f);
     set_p(&f.m, FW_FT_P_GHOST_SIDE, FW_FT_SIDE_AFTER);
     set_p(&f.m, FW_FT_P_GHOST_AT, 60.0f);
@@ -212,6 +214,7 @@ void test_free_time_ghosts(void) {
     CHECK(h == nh && ghosts == expect && fabs((double)ghosts / nh - 0.3) < 0.03 && placed && quiet);
     // The same seed: the same ghosts, every run. Before: GHOST AT before the hit (within the lookahead).
     fw_free_time_init(&f, NULL, (float)SR, 11);
+    set_p(&f.m, FW_FT_P_LOOKAHEAD, 20.0f); // (room for ghosts before)
     set_p(&f.m, FW_FT_P_GHOST, 0.3f);
     set_p(&f.m, FW_FT_P_GHOST_AT, 15.0f);
     const int ne2 = ft_run(&f, g_hits, 300, 300 * PERIOD + 20000, g_edges, g_lv, 8192, TRIG);
@@ -234,6 +237,7 @@ void test_free_time_poly_and_reset(void) {
     // A poly cable in in1: lanes 1-4 from its channels; lane 3 has its own nudge.
     static FwFreeTime f;
     fw_free_time_init(&f, NULL, (float)SR, 3);
+    set_p(&f.m, FW_FT_P_LOOKAHEAD, 20.0f);
     set_p(&f.m, FW_FT_P_NUDGE(2), 5.0f);
     static float base[FW_BLOCK], poly[FW_MAX_CHANNELS - 1][FW_BLOCK];
     f.m.in[FW_FT_IN(0)] = base;
@@ -287,6 +291,77 @@ void test_free_time_poly_and_reset(void) {
     int differ = 0;
     for (int i = 1; i < 16; ++i) differ |= off[0][i] != off[0][0];
     CHECK(differ); // (it does move them)
+}
+
+void test_free_time_early_clipped(void) {
+    static FwFreeTime f;
+    const int nh = grid_hits(16, PERIOD);
+    // LOOKAHEAD 0 (the default) and NUDGE -5 ms: every hit wants to be early, none can: clipped
+    // (played on its own sample), EARLY CLIPPED lit, one count a hit.
+    fw_free_time_init(&f, NULL, (float)SR, 1);
+    set_p(&f.m, FW_FT_P_NUDGE(0), -5.0f);
+    int ne = ft_run(&f, g_hits, nh, 16 * PERIOD + 4000, g_edges, NULL, 8192, TRIG);
+    int ok = ne == nh;
+    for (int i = 0; ok && i < nh; ++i) ok = g_edges[i] == g_hits[i];
+    CHECK(ok && fw_free_time_clipped_hits(&f) == (unsigned)nh && fw_free_time_early_clipped(&f));
+    // ... it goes out FW_FT_CLIP_HOLD_S after the last clipped hit.
+    static float zero[FW_BLOCK];
+    fw_set_input(&f.m, FW_FT_IN(0), zero);
+    int64_t lit_for = 0;
+    const int64_t last_hit = g_hits[nh - 1], ran = 16 * PERIOD + 4096;
+    for (int64_t t = ran; t < ran + 2 * SR; t += FW_BLOCK) {
+        fw_module_process(&f.m, FW_BLOCK);
+        if (fw_free_time_early_clipped(&f)) lit_for = t + FW_BLOCK - last_hit;
+    }
+    printf("    LOOKAHEAD 0, NUDGE -5 ms: %u of %d hits clipped (played on time), EARLY CLIPPED lit until %.2f s after the last\n",
+           fw_free_time_clipped_hits(&f), nh, (double)lit_for / SR);
+    CHECK(!fw_free_time_early_clipped(&f) && fabs((double)lit_for / SR - FW_FT_CLIP_HOLD_S) < 0.01);
+    // LOOKAHEAD 10 ms covers it: 5 ms early relative to the 10 ms latency, nothing clipped.
+    fw_free_time_init(&f, NULL, (float)SR, 1);
+    set_p(&f.m, FW_FT_P_NUDGE(0), -5.0f);
+    set_p(&f.m, FW_FT_P_LOOKAHEAD, 10.0f);
+    ne = ft_run(&f, g_hits, nh, 16 * PERIOD + 4000, g_edges, NULL, 8192, TRIG);
+    ok = ne == nh;
+    for (int i = 0; ok && i < nh; ++i) ok = g_edges[i] == g_hits[i] + 5 * MS;
+    CHECK(ok && fw_free_time_clipped_hits(&f) == 0 && !fw_free_time_early_clipped(&f));
+    // Only late (NUDGE + FEEL laid back) at LOOKAHEAD 0: never clipped, no latency added.
+    fw_free_time_init(&f, NULL, (float)SR, 1);
+    set_p(&f.m, FW_FT_P_NUDGE(0), 5.0f);
+    set_p(&f.m, FW_FT_P_FEEL, 3.0f);
+    set_p(&f.m, FW_FT_P_DRIFT(0), 0.0f);
+    ne = ft_run(&f, g_hits, nh, 16 * PERIOD + 4000, g_edges, NULL, 8192, TRIG);
+    ok = ne == nh;
+    for (int i = 0; ok && i < nh; ++i) ok = g_edges[i] == g_hits[i] + 8 * MS;
+    CHECK(ok && fw_free_time_clipped_hits(&f) == 0 && !fw_free_time_early_clipped(&f));
+    // JITTER 10 ms at LOOKAHEAD 5 ms: exactly the hits whose jitter is earlier than -5 ms are clipped.
+    fw_free_time_init(&f, NULL, (float)SR, 9);
+    set_p(&f.m, FW_FT_P_JITTER(0), 10.0f);
+    set_p(&f.m, FW_FT_P_LOOKAHEAD, 5.0f);
+    const int many = grid_hits(400, PERIOD);
+    ne = ft_run(&f, g_hits, many, (int64_t)many * PERIOD + 4000, g_edges, NULL, 8192, TRIG);
+    unsigned want = 0;
+    for (int i = 0; i < many; ++i)
+        want += llround(10.0 * fw_free_time_rand(fw_free_time_seed(&f), 0, (uint32_t)i, 0) * MS) < -5 * MS;
+    int never_early = 1;
+    for (int i = 0; i < ne && i < many; ++i) never_early &= g_edges[i] >= g_hits[i];
+    printf("    JITTER 10 ms, LOOKAHEAD 5 ms: %u of %d hits clipped (the seeded hash says %u), none before the hit came in\n",
+           fw_free_time_clipped_hits(&f), many, want);
+    CHECK(ne == many && fw_free_time_clipped_hits(&f) == want && want > 50 && want < 150 && never_early);
+    // Patches: a saved LOOKAHEAD is kept; one without the line gets the new default, 0; saving writes it.
+    static FwEngine e;
+    char text[512];
+    for (int pass = 0; pass < 2; ++pass) {
+        tu_engine_empty(&e, SR);
+        snprintf(text, sizeof text, "fernwire-patch %d\nmodule 1 \"FREE TIME\" 0 0 \"FEEL\"\n%s", FW_PATCH_VERSION,
+                 pass == 0 ? "param 1 LOOKAHEAD 20\n" : "");
+        CHECK(fw_patch_load_text(&e, text, NULL) == 0);
+        FwModule* m = tu_mod(&e, "FEEL");
+        CHECK(m && fw_param_target_value(&m->params[FW_FT_P_LOOKAHEAD]) == (pass == 0 ? 20.0f : 0.0f));
+        char* saved = fw_patch_save_text(&e);
+        CHECK(saved && strstr(saved, pass == 0 ? "\"LOOKAHEAD\" 20" : "\"LOOKAHEAD\" 0"));
+        fw_free(saved);
+    }
+    fw_engine_free(&e);
 }
 
 // ---------------------------------------------------------------- the patch: RESEED, reproduce

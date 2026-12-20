@@ -733,10 +733,19 @@ static void draw_ft_latency(RackUi* r, const FwNode* n, const FwPanelWidget* w) 
     const RkRect nr = rk_node_rect(n);
     const float z = r->view.zoom;
     const RkVec tl = rk_to_screen(&r->view, (RkVec){nr.x + w->x, nr.y + w->y});
-    const char* t = TextFormat("LATENCY %.1f ms", fw_free_time_latency_ms((const FwFreeTime*)n->m));
-    int fs = (int)(9 * z);
+    const FwFreeTime* f = (const FwFreeTime*)n->m;
+    const char* t = TextFormat("LATENCY %.1f ms", fw_free_time_latency_ms(f));
+    int fs = (int)(8 * z);
     while (fs > 5 && MeasureText(t, fs) > (w->w - 8) * z) --fs;
-    DrawText(t, (int)(tl.x + (w->w * z - MeasureText(t, fs)) / 2), (int)(tl.y + (w->h * z - fs) / 2), fs, UI_WARN);
+    DrawText(t, (int)(tl.x + (w->w * z - MeasureText(t, fs)) / 2), (int)(tl.y + 2 * z), fs, UI_WARN);
+    // EARLY CLIPPED: a hit wanted earlier than LOOKAHEAD allows (lit for a second after one).
+    const int lit = fw_free_time_early_clipped(f);
+    const char* c = "EARLY CLIPPED";
+    int cs = (int)(7 * z);
+    while (cs > 4 && MeasureText(c, cs) + 10 * z > (w->w - 8) * z) --cs;
+    const float cw = MeasureText(c, cs) + 10 * z, cx = tl.x + (w->w * z - cw) / 2, cy = tl.y + (w->h - 4) * z - cs;
+    DrawCircleV((Vector2){cx + 3 * z, cy + cs / 2.0f}, 2.5f * z, lit ? (Color){240, 80, 60, 255} : (Color){60, 40, 38, 255});
+    DrawText(c, (int)(cx + 10 * z), (int)cy, cs, lit ? (Color){240, 110, 90, 255} : (Color){78, 70, 66, 255});
 }
 
 static void draw_readout(RackUi* r, const FwNode* n, const FwPanelWidget* w) {
@@ -1569,6 +1578,7 @@ static void hover_info(RackUi* r) {
     } else if (n && r->hover.kind == RK_HIT_SCALE && n->m->cls == &fw_free_time_class) {
         snprintf(r->hover_text, sizeof r->hover_text, "%s: RESEED: a new groove (the random timing, velocity and ghosts; saved, Ctrl+Z to undo)",
                  n->label);
+
     } else if (n && r->hover.kind == RK_HIT_SCALE) {
         snprintf(r->hover_text, sizeof r->hover_text, "%s: click for the next %s, right-click for the previous (scales/*.%s too)",
                  n->label,

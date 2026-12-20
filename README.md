@@ -623,7 +623,7 @@ feed lanes 2.. whose own jack is free; `poly` / `poly vel` carry all eight.
 | DRIFT 1–8 | a slow wander per lane, up to ± that many ms, drifting over a few seconds (a new random point every 2 s, smoothly joined) |
 | JITTER 1–8 | a random offset per hit, up to ± that many ms |
 | FEEL | every lane: − pushed (ahead of the beat) … + laid back, ±30 ms |
-| LOOKAHEAD | 0–100 ms (default 20): everything is delayed this much so hits can come early; the panel shows it as **LATENCY**. An offset earlier than that is held at −LOOKAHEAD |
+| LOOKAHEAD | 0–100 ms (default 0: no added latency, only late / laid-back shifts): everything is delayed this much so hits can come early; the panel shows it as **LATENCY**. A hit the settings want earlier than that is played as early as it can be and lights **EARLY CLIPPED** on the panel (for a second after each one): raise LOOKAHEAD to let it through. Patches keep their saved LOOKAHEAD |
 | VELOCITY | each hit's level varies by up to ±50% at 100% (`vel` out; `acc` unpatched counts as 8 V, room both ways) |
 | GHOST, GHOST LVL, GHOST AT, GHOST SIDE | the chance of a quiet extra hit per main hit, its level (share of the hit's), its distance (10–250 ms) and side (before / after / both). A ghost before needs the lookahead: it never comes before the hit came in |
 | RESEED | a new groove (the random part: jitter, drift, velocity, ghosts); one undo step |
@@ -634,8 +634,8 @@ are a hash of the seed, the lane and the hit's number since `reset` (DRIFT:
 of the time since reset), not a running generator, so a groove sounds the
 same every time; the seed is the module's own (on its `module` line) mixed
 with its `data` word 0, which RESEED rewrites and the patch saves. Route
-every lane of a groove through one FREE TIME: lanes that skip it are
-LOOKAHEAD earlier.
+every lane of a groove through one FREE TIME: with LOOKAHEAD above 0,
+lanes that skip it are that much earlier.
 
 **Micro-timing in the sequencers.** Right-click a DRUM SEQ cell or a STEP
 SEQ step: **Nudge early** / **Nudge late** move it 1/32 of a step (about
@@ -1388,7 +1388,7 @@ re-renders the visible panels once.
 | `tests/test_robust6a.c` | VCO and LADDER under extreme / random inputs: bounded, finite |
 | `tests/test_env.c` | ADSR stage timing, retrigger, smoothed sustain; VCA; mixer; noise spectrum |
 | `tests/test_midi_cv.c` | MIDI-CV: last-note priority, voltages, octave, retrig, glide, bend output |
-| `tests/test_free_time.c` | 9: FREE TIME offsets to the sample (nudge, feel, lookahead and its clamp), latency, gate length, jitter / drift / velocity ranges (drift slow), ghost count against the seeded hash, place and level, poly lanes, reset repeating the groove, RESEED and the patch reproducing it; DRUM SEQ / STEP SEQ nudges late and early to the sample, through the step menu, kept by other edits, undo, save / load, Clear track; PADS FREE recording the real timing and playing it back |
+| `tests/test_free_time.c` | 9: FREE TIME offsets to the sample, LOOKAHEAD 0 by default and EARLY CLIPPED (lit exactly when the hash says a hit is clipped, out after a second; saved LOOKAHEAD kept) (nudge, feel, lookahead and its clamp), latency, gate length, jitter / drift / velocity ranges (drift slow), ghost count against the seeded hash, place and level, poly lanes, reset repeating the groove, RESEED and the patch reproducing it; DRUM SEQ / STEP SEQ nudges late and early to the sample, through the step menu, kept by other edits, undo, save / load, Clear track; PADS FREE recording the real timing and playing it back |
 | `tests/test_tuning.c` | 8: the standard table bit for bit, cents across 128 keys (A 432, 19- and 31-EDO, ROOT, just major, Bohlen-Pierce, a mapping), A and ROOT changes, `.scl` / `.kbm` parsing (comments, CRLF, sizes 1 / 32 / 33, bad files, short maps, `x`), MIDI-CV / EPIANO / QUANTIZER following it, the TUNING module override (also through the engine), JI ratios of common chords and a smooth retune, FREE PITCH (continuous, SNAP 0 / 50 / 100%, glide timing), PITCH READOUT, the patch lines |
 | `tests/data/null_8.txt` | Milestone-8 null reference: every patch hashed before the tuning work (`test_null_8`) |
 | `tests/tu_engine.h/.c` | Test helpers for engines with patches: default/empty patch, module by label, route MIDI |

@@ -43,7 +43,7 @@ static const FwParamDesc k_params[FW_FT_NUM_PARAMS] = {
     {"GHOST LVL", "%", 0.0f, 1.0f, 0.35f, FW_CURVE_LINEAR, 0.0f},
     {"GHOST AT", "ms", 10.0f, 250.0f, 60.0f, FW_CURVE_LINEAR, 0.0f},
     {"GHOST SIDE", "|before|after|both", 0.0f, 2.0f, 0.0f, FW_CURVE_STEP, 0.0f},
-    {"LOOKAHEAD", "ms", 0.0f, 100.0f, 20.0f, FW_CURVE_LINEAR, 0.0f},
+    {"LOOKAHEAD", "ms", 0.0f, 100.0f, 0.0f, FW_CURVE_LINEAR, 0.0f}, // 0: no added latency
 };
 
 static uint32_t f_bits(float f) {
@@ -83,6 +83,12 @@ float fw_free_time_latency_ms(const FwFreeTime* f) {
 unsigned fw_free_time_hits(const FwFreeTime* f) {
     return atomic_load_explicit(&((FwFreeTime*)f)->ui_hits, memory_order_relaxed);
 }
+int fw_free_time_early_clipped(const FwFreeTime* f) {
+    return atomic_load_explicit(&((FwFreeTime*)f)->ui_clip_lit, memory_order_relaxed);
+}
+unsigned fw_free_time_clipped_hits(const FwFreeTime* f) {
+    return atomic_load_explicit(&((FwFreeTime*)f)->ui_clipped, memory_order_relaxed);
+}
 
 static void ft_reset(FwModule* m) {
     FwFreeTime* f = (FwFreeTime*)m;
@@ -90,7 +96,9 @@ static void ft_reset(FwModule* m) {
     f->since = 0;
     f->reset_high = 0;
     memset(f->lane, 0, sizeof f->lane);
-    atomic_store_explicit(&f->ui_latency, f_bits(20.0f), memory_order_relaxed);
+    f->last_clip = INT64_MIN / 2;
+    atomic_store_explicit(&f->ui_latency, f_bits(0.0f), memory_order_relaxed);
+    atomic_store_explicit(&f->ui_clip_lit, 0, memory_order_relaxed);
 }
 
 // Insert keeping time order; equal times: falls first (a rise right after a fall still makes an edge).
@@ -139,7 +147,7 @@ static void ft_process(FwModule* m, int n) {
             acc[k] = fw_in_c(m, FW_FT_IN_ACC(0), k);
     }
     const float* rst = m->in[FW_FT_IN_RESET];
-    unsigned out_hits = 0;
+    unsigned out_hits = 0, clipped = 0;
     for (int s = 0; s < n; ++s) {
         const int64_t at = f->now + s;
         const int r = fw_gate_read(f->reset_high, rst[s]);
@@ -156,7 +164,12 @@ static void ft_process(FwModule* m, int n) {
                 const float off_ms = nudge[k] + feel + drift[k] * fw_free_time_drift(seed, k, at - f->since, sr) +
                                      jitter[k] * fw_free_time_rand(seed, k, h, 0);
                 int64_t o = (int64_t)llround((double)off_ms * (double)ms);
-                o = o < -look ? -look : o > max_late ? max_late : o;
+                if (o < -look) { // earlier than the lookahead can cover: as early as it can be
+                    o = -look;
+                    ++clipped;
+                    f->last_clip = at;
+                }
+                o = o > max_late ? max_late : o;
                 const int64_t t = at + look + o;
                 float level = acc[k][s] * (1.0f + 0.5f * vel_var * fw_free_time_rand(seed, k, h, 1));
                 level = level < 0.0f ? 0.0f : level > FW_GATE_HIGH_V ? FW_GATE_HIGH_V : level;
@@ -205,6 +218,8 @@ static void ft_process(FwModule* m, int n) {
     fw_set_out_channels(m, FW_FT_OUT_POLY, FW_FT_LANES);
     fw_set_out_channels(m, FW_FT_OUT_POLY_VEL, FW_FT_LANES);
     if (out_hits) atomic_fetch_add_explicit(&f->ui_hits, out_hits, memory_order_relaxed);
+    if (clipped) atomic_fetch_add_explicit(&f->ui_clipped, clipped, memory_order_relaxed);
+    atomic_store_explicit(&f->ui_clip_lit, f->now - f->last_clip < (int64_t)(FW_FT_CLIP_HOLD_S * sr), memory_order_relaxed);
 }
 
 // Patch loaded while playing: the queued hits and the groove's place carry over.
@@ -214,6 +229,7 @@ static void ft_carry(FwModule* to, const FwModule* from) {
     d->now = s->now;
     d->since = s->since;
     d->reset_high = s->reset_high;
+    d->last_clip = s->last_clip;
     memcpy(d->lane, s->lane, sizeof d->lane);
 }
 
@@ -224,8 +240,11 @@ const FwModuleClass fw_free_time_class = {
 
 void fw_free_time_init(FwFreeTime* f, const char* label, float sample_rate, uint32_t seed) {
     atomic_init(&f->data[0], 0u);
-    atomic_init(&f->ui_latency, f_bits(20.0f));
+    atomic_init(&f->ui_latency, f_bits(0.0f));
     atomic_init(&f->ui_hits, 0u);
+    atomic_init(&f->ui_clipped, 0u);
+    atomic_init(&f->ui_clip_lit, 0);
+    f->last_clip = INT64_MIN / 2;
     f->seed = fw_seed_mix(seed, 23);
     fw_module_init(&f->m, &fw_free_time_class, label, sample_rate);
     fw_module_poly_out(&f->m, FW_FT_OUT_POLY, f->poly[0]);

@@ -22,6 +22,10 @@
 // Early hits need time in hand: everything is delayed by LOOKAHEAD (ms), so
 // a hit can come up to LOOKAHEAD early; an offset earlier than that is held
 // at -LOOKAHEAD. The panel shows that added latency (fw_free_time_latency_ms).
+// LOOKAHEAD is 0 by default: no added latency, only late (laid-back) shifts.
+// A hit the settings want earlier than LOOKAHEAD allows is clipped (played
+// as early as it can be) and lights EARLY CLIPPED on the panel for
+// FW_FT_CLIP_HOLD_S: raise LOOKAHEAD to let it through.
 // Patch every lane of a groove through it so they keep together.
 //
 // Humanize: VELOCITY varies each hit's level by up to +/-50% (at 100%).
@@ -48,6 +52,7 @@
 #define FW_FT_DRIFT_PERIOD_S 2.0 // DRIFT's wander: a new random point every this long, smoothly joined
 #define FW_FT_MAX_LATE_MS 200.0f // later offsets are held here
 #define FW_FT_WORDS 1            // data word 0: the groove (RESEED)
+#define FW_FT_CLIP_HOLD_S 1.0    // EARLY CLIPPED stays lit this long after a clipped hit
 
 #define FW_FT_IN(k) (k)
 #define FW_FT_IN_ACC(k) (FW_FT_LANES + (k))
@@ -101,6 +106,9 @@ typedef struct {
     FwFtLane lane[FW_FT_LANES];
     atomic_uint ui_latency; // float bits, ms
     atomic_uint ui_hits;    // hits out (panel light)
+    int64_t last_clip;      // sample of the last early-clipped hit (very negative: none)
+    atomic_uint ui_clipped; // early-clipped hits so far
+    atomic_int ui_clip_lit; // one was clipped within FW_FT_CLIP_HOLD_S
     float poly[2][FW_MAX_CHANNELS - 1][FW_BLOCK];
 } FwFreeTime;
 
@@ -111,6 +119,10 @@ void fw_free_time_init(FwFreeTime* f, const char* label, float sample_rate, uint
 // Any thread: the latency it adds (LOOKAHEAD, ms) and hits played so far.
 float fw_free_time_latency_ms(const FwFreeTime* f);
 unsigned fw_free_time_hits(const FwFreeTime* f);
+// Any thread: EARLY CLIPPED lit (a hit wanted earlier than LOOKAHEAD allows,
+// within the last FW_FT_CLIP_HOLD_S), and how many were clipped so far.
+int fw_free_time_early_clipped(const FwFreeTime* f);
+unsigned fw_free_time_clipped_hits(const FwFreeTime* f);
 
 // The groove's random numbers (also for the tests): hash in [-1, 1) of the
 // seed, the lane, the hit and which number (0 jitter, 1 velocity, 2 ghost

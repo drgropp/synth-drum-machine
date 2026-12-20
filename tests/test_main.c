@@ -198,6 +198,7 @@ int g_failures = 0;
     X(test_free_time_drift_jitter)    \
     X(test_free_time_ghosts)          \
     X(test_free_time_poly_and_reset)  \
+    X(test_free_time_early_clipped)   \
     X(test_free_time_reseed_and_patch) \
     X(test_seq_micro_timing)          \
     X(test_seq_micro_timing_patch)    \

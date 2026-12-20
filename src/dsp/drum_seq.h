@@ -20,6 +20,10 @@
 //   track k settings at 24 + k (6 words): bits 0-3 length - 1, bit 4 muted,
 //       bits 8-14 probability %. Shared by all patterns (a mute stays muted
 //       when the pattern changes).
+//   micro-timing (milestone 9) at 30 + (p * 6 + k) * 4 + i / 4 (96 words):
+//       byte i % 4 is step i's nudge (dsp/seq_transport.h: signed, 1/256 of
+//       a step), added to the swing. All 0 (every older patch): it plays
+//       exactly as before.
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -30,8 +34,18 @@
 
 #define FW_DSEQ_TRACKS 6
 #define FW_DSEQ_ACC_NORMAL_V 6.5f
-#define FW_DSEQ_WORDS (FW_SEQ_PATTERNS * FW_DSEQ_TRACKS + FW_DSEQ_TRACKS)
 #define FW_DSEQ_SETTINGS (FW_SEQ_PATTERNS * FW_DSEQ_TRACKS) // first settings word
+#define FW_DSEQ_NUDGES (FW_DSEQ_SETTINGS + FW_DSEQ_TRACKS)  // first micro-timing word
+#define FW_DSEQ_WORDS (FW_DSEQ_NUDGES + FW_SEQ_PATTERNS * FW_DSEQ_TRACKS * FW_SEQ_STEPS / 4)
+
+static inline int fw_dseq_nudge_index(int pattern, int track, int step) {
+    return FW_DSEQ_NUDGES + (pattern * FW_DSEQ_TRACKS + track) * (FW_SEQ_STEPS / 4) + step / 4;
+}
+static inline int fw_dseq_nudge_of(uint32_t w, int step) { return (int)(int8_t)(uint8_t)(w >> (8 * (step % 4))); }
+static inline uint32_t fw_dseq_nudge_put(uint32_t w, int step, int u) {
+    const int sh = 8 * (step % 4);
+    return (w & ~(0xFFu << sh)) | (uint32_t)(uint8_t)(int8_t)fw_seq_nudge_clamp(u) << sh;
+}
 
 static inline int fw_dseq_len(uint32_t settings) { return (int)(settings & 15u) + 1; }
 static inline int fw_dseq_muted(uint32_t settings) { return (int)((settings >> 4) & 1u); }
@@ -55,10 +69,21 @@ typedef struct {
     FwRng rng;
     uint32_t seed;
     int64_t steps;                  // steps since restart (per-track positions = steps mod length)
-    int64_t due;                    // sample at which the pending (swung) step fires, -1 = none
-    int64_t fire_steps;             // `steps` of the pending step
-    int pending_pos[FW_DSEQ_TRACKS]; // its per-track steps
-    int pending_pattern;
+    // Per track, the step waiting to fire (swing, a late nudge): when, which.
+    int64_t due[FW_DSEQ_TRACKS];    // sample, -1 = none
+    int64_t due_steps[FW_DSEQ_TRACKS];
+    int due_pos[FW_DSEQ_TRACKS], due_pattern[FW_DSEQ_TRACKS], due_roll[FW_DSEQ_TRACKS];
+    // Probability rolls, one per track per step, rolled a step ahead (so an
+    // early step has its roll; the rolls each step gets are as they always were).
+    int next_roll[FW_DSEQ_TRACKS];
+    // Early steps: when the next step fires early (-1 = not early), and the
+    // step that did (so its clock edge doesn't play it again).
+    int64_t early_at[FW_DSEQ_TRACKS];
+    int64_t early_steps[FW_DSEQ_TRACKS]; // -1 = none
+    int early_pos[FW_DSEQ_TRACKS], early_pattern[FW_DSEQ_TRACKS];
+    int64_t next_steps; // the step expected at the next edge (early_at's)
+    int next_pattern;
+    int want;           // the PATTERN knob, this block
     int trig_left[FW_DSEQ_TRACKS];
     float acc_v[FW_DSEQ_TRACKS];
     atomic_int ui_pos[FW_DSEQ_TRACKS]; // for the panel: each track's step, -1 = none yet
@@ -95,5 +120,8 @@ int fw_drum_seq_live(const FwDrumSeq* d, int64_t* bar_step, float* frac);
 // UI thread: track k skips the step whose count is `steps`, once (a hit just
 // recorded there was already heard live). Ignored once that step is past.
 void fw_drum_seq_skip_once(FwDrumSeq* d, int track, int64_t steps);
+
+// UI thread: a step's nudge (micro-timing units), from the data words.
+int fw_drum_seq_nudge(const FwModule* m, int pattern, int track, int step);
 
 #endif

@@ -28,7 +28,8 @@
 #include "dsp/rng.h"
 #include "dsp/seq_transport.h"
 
-// Step word: bits 0-6 pitch + 64, 7 gate, 8 accent, 9 slide, 10-11 ratchet - 1, 12-18 probability %.
+// Step word: bits 0-6 pitch + 64, 7 gate, 8 accent, 9 slide, 10-11 ratchet - 1, 12-18 probability %,
+// 19-26 nudge (milestone 9: micro-timing, signed, 1/256 of a step; dsp/seq_transport.h).
 #define FW_STEP_PITCH_MIN (-24)
 #define FW_STEP_PITCH_MAX 24
 static inline int fw_step_pitch(uint32_t w) { return (int)(w & 0x7Fu) - 64; }
@@ -45,6 +46,11 @@ static inline uint32_t fw_step_make(int pitch, int gate, int accent, int slide, 
            (uint32_t)(slide != 0) << 9 | (uint32_t)(ratchet - 1) << 10 | (uint32_t)prob << 12;
 }
 #define FW_STEP_DEFAULT fw_step_make(0, 1, 0, 0, 1, 100)
+#define FW_STEP_NUDGE_MASK (0xFFu << 19)
+static inline int fw_step_nudge(uint32_t w) { return (int)(int8_t)(uint8_t)(w >> 19); }
+static inline uint32_t fw_step_with_nudge(uint32_t w, int u) {
+    return (w & ~FW_STEP_NUDGE_MASK) | (uint32_t)(uint8_t)(int8_t)fw_seq_nudge_clamp(u) << 19;
+}
 
 // tuning (milestone 8): a step's pitch (semitones from C4) is that key's
 // pitch in the tuning: the global one, or a TUNING module patched in.
@@ -74,6 +80,13 @@ typedef struct {
     const FwTuning* tun; // this process()'s tuning (valid only during it)
     int64_t glide_start, glide_len; // glide_len 0 = no glide
     int prev_slide;     // the previous played step had SLIDE: this one is tied to it
+    // Micro-timing: a late step's start waits (pending_at); an early one
+    // starts before its clock edge (early_at), which then doesn't start it again.
+    int64_t pending_at; // -1 = none
+    int pending_restart;
+    int64_t early_at;   // -1 = none planned
+    int early_done, early_restart, early_pattern;
+    int want;           // the PATTERN knob, this block
     atomic_int ui_step, ui_pattern; // for the panel
 } FwStepSeq;
 

@@ -13,6 +13,7 @@
 #include "dsp/output.h"
 #include "dsp/quantizer.h"
 #include "dsp/pitch_readout.h"
+#include "dsp/free_time.h"
 #include "dsp/tuning_mod.h"
 #include "dsp/snare.h"
 #include "dsp/step_seq.h"
@@ -255,7 +256,7 @@ static void draw_art(const FwNode* n, float s, int w_px, int h_px) {
             const Rectangle br = {w->x * s, w->y * s, w->w * s, w->h * s};
             DrawRectangleRounded(br, 0.2f, 4, (Color){20, 23, 21, 255});
             DrawRectangleRoundedLinesEx(br, 0.2f, 4, fmaxf(1.0f, s * 0.75f), (Color){78, 86, 80, 255});
-            art_text(&a, w->index == FW_SCW_KBM ? "KEY MAPPING" : n->m->cls == &fw_tuning_class ? "TUNING" : "SCALE",
+            art_text(&a, w->index == FW_SCW_RESEED ? "GROOVE" : w->index == FW_SCW_KBM ? "KEY MAPPING" : n->m->cls == &fw_tuning_class ? "TUNING" : "SCALE",
                      w->x + w->w / 2, w->y + w->h + 3, 8, UI_TEXT_DIM);
             break;
         }
@@ -508,6 +509,14 @@ static void draw_grid(RackUi* r, const FwNode* n, const FwPanelWidget* w) {
                         DrawCircleV((Vector2){c.x + c.width * (k + 0.5f) / v.ratchet, c.y + c.height - 3 * z}, 1.6f * z,
                                     (Color){12, 14, 13, 255});
             }
+            // Micro-timing: a mark from the middle toward the side the step moves (gate row / drum cell).
+            if (v.nudge && (w->index == FW_GRID_DRUM_SEQ || row == 1)) {
+                const float cx = c.x + c.width / 2, len = (float)v.nudge / (float)-FW_SEQ_NUDGE_MIN * (c.width / 2);
+                const float th = fmaxf(1.5f, 2.0f * z), y0 = c.y + c.height - th - 1.0f * z;
+                const Color nc = {236, 214, 120, 255};
+                DrawRectangleRec((Rectangle){len < 0 ? cx + len : cx, y0, fabsf(len) + 1.0f, th}, nc);
+                DrawRectangleRec((Rectangle){cx + len - (len < 0 ? 0.0f : th), y0 - 3.0f * z, th, th + 3.0f * z}, nc);
+            }
             if (col == play) DrawRectangleLinesEx(c, fmaxf(1.0f, 2.0f * z), WHITE);
         }
     }
@@ -607,8 +616,9 @@ static void pads_service(RackUi* r, bool keys_free) {
         RkPadsRecorded last = {0}, why = {0};
         const int wrote = rk_pads_service(&r->edit, take, n->id, &last, &why, &missed);
         if (wrote)
-            set_status(r, TextFormat("Recorded track %d step %d%s, pattern %c  (Ctrl+Z to undo)", last.track + 1, last.step + 1,
-                                     last.accent ? " accent" : "", 'A' + last.pattern));
+            set_status(r, TextFormat("Recorded track %d step %d%s, pattern %c%s  (Ctrl+Z to undo)", last.track + 1, last.step + 1,
+                                     last.accent ? " accent" : "", 'A' + last.pattern,
+                                     last.nudge ? TextFormat(", %+.1f%% of a step off the grid (FREE)", last.nudge * 100.0 / FW_SEQ_NUDGE_ONE) : ""));
         else if (missed)
             set_status(r, TextFormat("%s RECORD: not recorded, %s", n->label, rk_pads_rec_reason_text(why.reason)));
         int pad, note;
@@ -718,7 +728,22 @@ static const char* chooser_name(const FwNode* n, int which, char* buf, int len) 
     return buf;
 }
 
+// FREE TIME's display: the latency the lookahead adds.
+static void draw_ft_latency(RackUi* r, const FwNode* n, const FwPanelWidget* w) {
+    const RkRect nr = rk_node_rect(n);
+    const float z = r->view.zoom;
+    const RkVec tl = rk_to_screen(&r->view, (RkVec){nr.x + w->x, nr.y + w->y});
+    const char* t = TextFormat("LATENCY %.1f ms", fw_free_time_latency_ms((const FwFreeTime*)n->m));
+    int fs = (int)(9 * z);
+    while (fs > 5 && MeasureText(t, fs) > (w->w - 8) * z) --fs;
+    DrawText(t, (int)(tl.x + (w->w * z - MeasureText(t, fs)) / 2), (int)(tl.y + (w->h * z - fs) / 2), fs, UI_WARN);
+}
+
 static void draw_readout(RackUi* r, const FwNode* n, const FwPanelWidget* w) {
+    if (n->m->cls == &fw_free_time_class) {
+        draw_ft_latency(r, n, w);
+        return;
+    }
     const FwPitchReading pr = fw_pitch_readout_get((const FwPitchReadout*)n->m);
     const RkRect nr = rk_node_rect(n);
     const float z = r->view.zoom;
@@ -755,6 +780,16 @@ static void draw_readout(RackUi* r, const FwNode* n, const FwPanelWidget* w) {
 }
 
 static void draw_scale(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k) {
+    if (w->index == FW_SCW_RESEED) { // FREE TIME: a button
+        const RkRect pr = rk_node_rect(n);
+        const float z = r->view.zoom;
+        const RkVec tl = rk_to_screen(&r->view, (RkVec){pr.x + w->x, pr.y + w->y});
+        const int fs = (int)(9 * z);
+        DrawText("RESEED", (int)(tl.x + (w->w * z - MeasureText("RESEED", fs)) / 2), (int)(tl.y + (w->h * z - fs) / 2), fs,
+                 UI_TEXT);
+        if (is_hover(r, n->id, k)) DrawRectangleLinesEx((Rectangle){tl.x, tl.y, w->w * z, w->h * z}, 1.5f, UI_TEXT_DIM);
+        return;
+    }
     char nb[FW_SCALE_NAME + 8];
     const char* name = chooser_name(n, w->index, nb, sizeof nb);
     const RkRect pr = rk_node_rect(n);
@@ -881,6 +916,15 @@ static void step_tuning(RackUi* r, const FwNode* n, int which, int dir) {
 
 // Next (+1) or previous (-1) scale on a QUANTIZER: one undo step.
 static void step_scale(RackUi* r, const FwNode* n, int dir) {
+    if (n->m->cls == &fw_free_time_class) { // RESEED: a new groove word (one undo step)
+        (void)dir;
+        const uint32_t g = fw_seed_mix(fw_data_get(n->m, 0) ^ (uint32_t)(GetTime() * 1000.0), (uint32_t)n->id);
+        rk_edit_data_begin(&r->edit, "reseed groove");
+        rk_edit_data_put(&r->edit, n->id, 0, g);
+        rk_edit_data_end(&r->edit);
+        set_status(r, TextFormat("%s: new groove %08X  (saved with the patch; Ctrl+Z to undo)", n->label, (unsigned)g));
+        return;
+    }
     if (n->m->cls == &fw_tuning_class) {
         const FwPanelLayout* pl = rk_panel(n->type);
         const int which = r->hover.widget >= 0 && r->hover.widget < pl->n ? pl->w[r->hover.widget].index : FW_SCW_SCALE;
@@ -1510,16 +1554,21 @@ static void hover_info(RackUi* r) {
                      n->label, pad + 1, rk_pads_key_label(pad), fw_pads_note(word), note,
                      pad < FW_PADS_JACKS ? ", jacks trig/acc" : "");
         } else if (kind == FW_GRID_DRUM_SEQ)
-            snprintf(r->hover_text, sizeof r->hover_text, "%s pattern %c, track %d step %d: %s%s, track %d%%%s   (click, drag, right-click)",
+            snprintf(r->hover_text, sizeof r->hover_text, "%s pattern %c, track %d step %d: %s%s, track %d%%%s%s   (click, drag, right-click)",
                      n->label, 'A' + pat, r->hover.row + 1, r->hover.col + 1, v.on ? "on" : "off", v.accent ? " accent" : "",
-                     v.prob, v.muted ? " muted" : "");
+                     v.prob, v.muted ? " muted" : "",
+                     v.nudge ? TextFormat(", nudged %+.1f%% of a step", v.nudge * 100.0 / FW_SEQ_NUDGE_ONE) : "");
         else
-            snprintf(r->hover_text, sizeof r->hover_text, "%s pattern %c, step %d: %+d st%s%s%s x%d %d%%   (click, drag, right-click)",
+            snprintf(r->hover_text, sizeof r->hover_text, "%s pattern %c, step %d: %+d st%s%s%s x%d %d%%%s   (click, drag, right-click)",
                      n->label, 'A' + pat, r->hover.col + 1, v.pitch, v.on ? " gate" : " rest", v.accent ? " accent" : "",
-                     v.slide ? " slide" : "", v.ratchet, v.prob);
+                     v.slide ? " slide" : "", v.ratchet, v.prob,
+                     v.nudge ? TextFormat(", nudged %+.1f%%", v.nudge * 100.0 / FW_SEQ_NUDGE_ONE) : "");
     } else if (n && r->hover.kind == RK_HIT_GAMEPAD) {
         snprintf(r->hover_text, sizeof r->hover_text, "%.30s: %.50s   (click: choose the controller)",
                  n->label, ((const FwGamepad*)n->m)->status);
+    } else if (n && r->hover.kind == RK_HIT_SCALE && n->m->cls == &fw_free_time_class) {
+        snprintf(r->hover_text, sizeof r->hover_text, "%s: RESEED: a new groove (the random timing, velocity and ghosts; saved, Ctrl+Z to undo)",
+                 n->label);
     } else if (n && r->hover.kind == RK_HIT_SCALE) {
         snprintf(r->hover_text, sizeof r->hover_text, "%s: click for the next %s, right-click for the previous (scales/*.%s too)",
                  n->label,

@@ -51,25 +51,57 @@ static void sseq_reset(FwModule* m) {
     q->pitch_v = q->glide_from = q->glide_to = 0.0f;
     q->glide_start = q->glide_len = 0;
     q->prev_slide = 0;
+    q->pending_at = -1;
+    q->pending_restart = 0;
+    q->early_at = -1;
+    q->early_done = q->early_restart = q->early_pattern = 0;
+    q->want = 0;
     atomic_store_explicit(&q->ui_step, -1, memory_order_relaxed);
     atomic_store_explicit(&q->ui_pattern, 0, memory_order_relaxed);
 }
 
-static int next_pos(FwStepSeq* q, int len, int dir) {
-    if (q->pos < 0 || q->pos >= len) { // restart (or LENGTH shrank under it)
-        q->pp_dir = 1;
-        if (q->pos < 0) return dir == FW_DIR_REVERSE ? len - 1 : dir == FW_DIR_RANDOM ? (int)(fw_rng_next(&q->rng) % (uint32_t)len) : 0;
+// The next step from pos (ping-pong direction pp, random generator rng).
+static int next_pos_of(int pos, int* pp, FwRng* rng, int len, int dir) {
+    if (pos < 0 || pos >= len) { // restart (or LENGTH shrank under it)
+        *pp = 1;
+        if (pos < 0) return dir == FW_DIR_REVERSE ? len - 1 : dir == FW_DIR_RANDOM ? (int)(fw_rng_next(rng) % (uint32_t)len) : 0;
         return 0;
     }
     switch (dir) {
-    case FW_DIR_REVERSE: return q->pos == 0 ? len - 1 : q->pos - 1;
+    case FW_DIR_REVERSE: return pos == 0 ? len - 1 : pos - 1;
     case FW_DIR_PINGPONG:
         if (len == 1) return 0;
-        if (q->pos + q->pp_dir < 0 || q->pos + q->pp_dir >= len) q->pp_dir = -q->pp_dir;
-        return q->pos + q->pp_dir;
-    case FW_DIR_RANDOM: return (int)(fw_rng_next(&q->rng) % (uint32_t)len);
-    default: return (q->pos + 1) % len;
+        if (pos + *pp < 0 || pos + *pp >= len) *pp = -*pp;
+        return pos + *pp;
+    case FW_DIR_RANDOM: return (int)(fw_rng_next(rng) % (uint32_t)len);
+    default: return (pos + 1) % len;
     }
+}
+static int next_pos(FwStepSeq* q, int len, int dir) { return next_pos_of(q->pos, &q->pp_dir, &q->rng, len, dir); }
+
+// The nudge of the step that would start next (restart: from the top), without moving anything.
+static int peek_nudge(const FwStepSeq* q, int len, int dir, int pattern, int restart) {
+    int pp = q->pp_dir;
+    FwRng rng = q->rng;
+    const int pos = next_pos_of(restart ? -1 : q->pos, &pp, &rng, len, dir);
+    return fw_step_nudge(fw_data_get(&q->m, pattern * FW_SEQ_STEPS + pos));
+}
+
+// Whether the step due at the next clock edge starts early, and when (a steady clock only).
+static void plan_early(FwStepSeq* q, int len, int dir) {
+    const FwSeqTransport* t = &q->tr;
+    q->early_at = -1;
+    if (q->early_done || !(t->period > 0 && t->bar_step >= 0 && !t->armed && t->last_edge >= 0)) return;
+    int np = t->pattern, restart = 0;
+    if ((t->bar_step + 1) % FW_SEQ_BAR == 0) {
+        const int w = q->want < 0 ? 0 : q->want >= FW_SEQ_PATTERNS ? FW_SEQ_PATTERNS - 1 : q->want;
+        if (w != t->pattern) np = w, restart = 1;
+    }
+    const int u = peek_nudge(q, len, dir, np, restart);
+    if (u >= 0) return;
+    q->early_at = t->last_edge + t->period + fw_seq_nudge_samples(u, t->period);
+    q->early_restart = restart;
+    q->early_pattern = np;
 }
 
 static void start_note(FwStepSeq* q, int64_t at, float gate_frac) {
@@ -140,12 +172,49 @@ static void sseq_process(FwModule* m, int n) {
     float* o_gate = m->out[FW_SSEQ_OUT_GATE];
     float* o_acc = m->out[FW_SSEQ_OUT_ACCENT];
     float* o_trig = m->out[FW_SSEQ_OUT_TRIG];
+    const int ln = len < 1 ? 1 : len;
+    q->want = want;
+    plan_early(q, ln, dir); // (edits since the last block)
     for (int s = 0; s < n; ++s) {
         const int64_t at = q->tr.now + s;
         const FwSeqEvent ev = fw_seq_transport_sample(&q->tr, s, clk[s], rst[s], want);
         if (ev.step) {
-            if (ev.restart) q->pos = -1;
-            begin_step(q, at, len < 1 ? 1 : len, dir, q->tr.pattern, slide_s, gate_frac);
+            if (q->pending_at >= 0) { // a late step still waiting: it starts now, before this one
+                if (q->pending_restart) q->pos = -1;
+                q->pending_at = -1;
+                begin_step(q, at, ln, dir, q->tr.pattern, slide_s, gate_frac);
+            }
+            const int early = q->early_done && q->early_restart == ev.restart;
+            q->early_done = 0;
+            if (!early) { // (an early start that guessed wrong, a reset it couldn't see: this edge starts its own)
+                const int u = peek_nudge(q, ln, dir, q->tr.pattern, ev.restart);
+                const int64_t off = u > 0 ? fw_seq_nudge_samples(u, fw_seq_period(&q->tr, m->sample_rate)) : 0;
+                if (off > 0) {
+                    q->pending_at = at + off;
+                    q->pending_restart = ev.restart;
+                } else {
+                    if (ev.restart) q->pos = -1;
+                    begin_step(q, at, ln, dir, q->tr.pattern, slide_s, gate_frac);
+                }
+            }
+            plan_early(q, ln, dir);
+        }
+        if (q->pending_at >= 0 && at >= q->pending_at) {
+            if (q->pending_restart) q->pos = -1;
+            q->pending_at = -1;
+            begin_step(q, at, ln, dir, q->tr.pattern, slide_s, gate_frac);
+            plan_early(q, ln, dir);
+        }
+        if (q->early_at >= 0 && at >= q->early_at && at > q->tr.last_edge) {
+            if (q->pending_at >= 0) { // this step's own late start first
+                if (q->pending_restart) q->pos = -1;
+                q->pending_at = -1;
+                begin_step(q, at, ln, dir, q->tr.pattern, slide_s, gate_frac);
+            }
+            if (q->early_restart) q->pos = -1;
+            begin_step(q, at, ln, dir, q->early_pattern, slide_s, gate_frac);
+            q->early_at = -1;
+            q->early_done = 1;
         }
         if (q->playing) {
             // Ratchets: note k starts k/r of the way through the step.

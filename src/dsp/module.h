@@ -69,9 +69,9 @@
 #include "dsp/param.h"
 
 #define FW_BLOCK 64
-#define FW_MAX_IN 16
+#define FW_MAX_IN 20 // (17: FREE TIME, milestone 9)
 #define FW_MAX_OUT 24
-#define FW_MAX_PARAMS 24
+#define FW_MAX_PARAMS 32 // (31: FREE TIME, milestone 9)
 #define FW_MAX_CHANNELS 16 // polyphonic cables, milestone 7 (mono for now)
 
 typedef enum {

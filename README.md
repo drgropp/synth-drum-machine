@@ -609,6 +609,54 @@ of `TUNE` plus a little noise, band-passed at `TONE` and high-passed,
 decaying over `CLOSED` or `OPEN` depending on the input that fired. A
 closed hit chokes a ringing open hat with the same 4 ms fade: no click.
 
+## FREE TIME and micro-timing (milestone 9)
+
+**FREE TIME** moves triggers and gates off the grid, the way a drummer
+plays around the beat. Patch the DRUM SEQ's `trigN` (and `accN`) into its
+`in` / `acc` lanes and its `out` / `vel` lanes into the drums' `trig` /
+`accent`. Eight lanes, or one poly cable into `in1` (`acc1`): its channels
+feed lanes 2.. whose own jack is free; `poly` / `poly vel` carry all eight.
+
+| Control | What it does |
+|---|---|
+| NUDGE 1–8 | a fixed offset per lane, ±50 ms (− early, + late) |
+| DRIFT 1–8 | a slow wander per lane, up to ± that many ms, drifting over a few seconds (a new random point every 2 s, smoothly joined) |
+| JITTER 1–8 | a random offset per hit, up to ± that many ms |
+| FEEL | every lane: − pushed (ahead of the beat) … + laid back, ±30 ms |
+| LOOKAHEAD | 0–100 ms (default 20): everything is delayed this much so hits can come early; the panel shows it as **LATENCY**. An offset earlier than that is held at −LOOKAHEAD |
+| VELOCITY | each hit's level varies by up to ±50% at 100% (`vel` out; `acc` unpatched counts as 8 V, room both ways) |
+| GHOST, GHOST LVL, GHOST AT, GHOST SIDE | the chance of a quiet extra hit per main hit, its level (share of the hit's), its distance (10–250 ms) and side (before / after / both). A ghost before needs the lookahead: it never comes before the hit came in |
+| RESEED | a new groove (the random part: jitter, drift, velocity, ghosts); one undo step |
+| `reset` | the groove starts again (patch CLOCK `reset`): every playback from the start is the same |
+
+Gates keep their length (the fall moves with its rise). The random numbers
+are a hash of the seed, the lane and the hit's number since `reset` (DRIFT:
+of the time since reset), not a running generator, so a groove sounds the
+same every time; the seed is the module's own (on its `module` line) mixed
+with its `data` word 0, which RESEED rewrites and the patch saves. Route
+every lane of a groove through one FREE TIME: lanes that skip it are
+LOOKAHEAD earlier.
+
+**Micro-timing in the sequencers.** Right-click a DRUM SEQ cell or a STEP
+SEQ step: **Nudge early** / **Nudge late** move it 1/32 of a step (about
+4 ms on 16ths at 120 BPM) each time, up to half a step either way; **On the
+grid** puts it back. A nudged step shows a small yellow mark from its middle
+toward the side it moves (on the STEP SEQ's gate row), and the hover text
+gives the amount. The nudge is saved in the patch (1/256 of a step) and
+kept by every other edit of the step; DRUM SEQ's **Clear track** clears it
+too. It adds to the swing. A late step waits; an early one plays where the
+next clock edge is due (the last edge plus the step period), so it needs a
+steady clock: the first step after a start, or a step a reset or tempo
+change cuts short, plays on its edge instead. STEP SEQ moves the whole step
+(gate, trig, pitch, ratchets).
+
+**PADS FREE.** With RECORD and **FREE** on, a hit goes to the nearest step
+with its real distance from it kept as that step's nudge (to 1/256 of a
+step), so the take plays back with the timing it was played with. FREE
+overrides QUANTIZE; off, recording works as before. The status line says
+how far off the grid a FREE hit was. (Right after the clock starts, before
+it has measured a step, a hit records on the grid.)
+
 ## PADS
 
 **PADS** is a 4 x 4 grid of finger drum pads (`midi/pads.h`, UI logic in
@@ -655,7 +703,8 @@ then up, and the numeric keypad plays them in its own shape:
   CLOCK) it goes where the DRUM SEQ is when the screen next updates (within a
   frame). A hit that can't be recorded says why on the status line (the pad
   records into no track, no DRUM SEQ, the DRUM SEQ isn't running). Note
-  repeat does need the `clock` cable.
+  repeat does need the `clock` cable. **FREE** (milestone 9) records off
+  the grid instead: see [FREE TIME and micro-timing](#free-time-and-micro-timing-milestone-9).
 - **Faces.** Each pad shows its key, what it is patched to (`KICK`,
   `HAT open +1` = and one more cable, or for a pad without a cable the DRUM
   SEQ track and what that plays: `T3 HAT closed`), its note, and its track.
@@ -1008,10 +1057,12 @@ without them a patch loads in 12-TET at A = 440.
 steps and patterns, a quantizer's scale. A word's meaning is in the
 module's header: STEP SEQ (`dsp/step_seq.h`) has one word per step,
 pattern p step i at p × 16 + i (pitch + 64 in bits 0–6, gate 7, accent 8,
-slide 9, ratchet − 1 in 10–11, probability % in 12–18); DRUM SEQ
+slide 9, ratchet − 1 in 10–11, probability % in 12–18, the nudge in 19–26:
+signed, 1/256 of a step); DRUM SEQ
 (`dsp/drum_seq.h`) has one word per pattern and track at p × 6 + k (bit i =
 step i on, bit 16 + i = accented), then 6 track words (length − 1, mute,
-probability); QUANTIZER (`dsp/scale.h`) stores the scale (note count,
+probability), then 96 micro-timing words at 30 + (p × 6 + k) × 4 + i / 4
+(byte i % 4 = step i's nudge); FREE TIME's word 0 is its groove (RESEED); QUANTIZER (`dsp/scale.h`) stores the scale (note count,
 period and degrees in cents as float bits, name). Type names with a space are quoted
 (`module 9 "DRUM SEQ" 8 1 "DRUMS"`). Data edits are undoable like knobs
 and travel to the audio thread through atomics (a sequence lock keeps a
@@ -1261,8 +1312,9 @@ re-renders the visible panels once.
 | `src/dsp/scale.h/.c` | Scales: built-ins, data-word encoding, nearest-degree quantizing |
 | `src/dsp/quantizer.h/.c` | QUANTIZER: pitch CV to a scale (root, transpose, hysteresis, trig, changed) |
 | `src/dsp/seq_transport.h/.c` | Shared sequencer transport: clock / reset edges, step period, bars, pattern change at the bar |
-| `src/dsp/step_seq.h/.c` | STEP SEQ: 16 steps of pitch, gate, accent, slide, ratchet, probability; length, direction, 4 patterns |
-| `src/dsp/drum_seq.h/.c` | DRUM SEQ: 6 tracks x 16 steps, accents, per-track length / mute / probability, swing, 4 patterns |
+| `src/dsp/step_seq.h/.c` | STEP SEQ: 16 steps of pitch, gate, accent, slide, ratchet, probability; length, direction, 4 patterns; 9: per-step micro-timing |
+| `src/dsp/drum_seq.h/.c` | DRUM SEQ: 6 tracks x 16 steps, accents, per-track length / mute / probability, swing, 4 patterns; 9: per-step micro-timing (late waits, early plays at the predicted edge) |
+| `src/dsp/free_time.h/.c` | 9: FREE TIME: 8 lanes of nudge / drift / jitter, feel, lookahead (latency), velocity, ghost notes; hashed, seeded randomness, RESEED word, poly lanes |
 | `src/dsp/epiano.h/.c` | EPIANO: 12 voices + 4 fading, stealing, sustain, 2x rate and decimation, TONE, DC blocker, tremolo / auto-pan, MIDI |
 | `src/dsp/epiano_model.h`, `epiano_models.c` | EPIANO's model system and its two models, REED and TINE (modes, hammer, pickups) |
 | `src/dsp/drum_voice.h/.c` | Model system for SNARE and HAT: voice pool with raised-cosine fades (and choke), oversampled drive, DC blocker, manual hits |
@@ -1302,7 +1354,7 @@ re-renders the visible panels once.
 | `src/rack/undo.h/.c` | Undo / redo history: module add/remove snapshots, cable, param and move actions, id remapping |
 | `src/rack/edit.h/.c` | Rack edits as undoable steps: add, delete, duplicate, reset, move, knob gestures, the cable drag state machine and cable colours, patch hash, pad note |
 | `src/rack/browser.h/.c` | Module browser search: words over name, label, category and description, ranked |
-| `src/rack/steps.h/.c` | Step grids: cell geometry, what a cell shows, the playhead, click / drag painting and the step menus as undoable data edits |
+| `src/rack/steps.h/.c` | Step grids: cell geometry, what a cell shows, the playhead, click / drag painting and the step menus as undoable data edits (9: Nudge early / late) |
 | `patches/default.fwp` | The default patch, loaded at start (unless `patches/mine/default.fwp` exists) |
 | `patches/mine/*.fwp` | The user's own patches (where SAVE / SAVE AS write) |
 | `patches/keys-and-drums.fwp` | The second built-in patch: MIDI keyboard on the bass voice, drums from the sequencer |
@@ -1336,6 +1388,7 @@ re-renders the visible panels once.
 | `tests/test_robust6a.c` | VCO and LADDER under extreme / random inputs: bounded, finite |
 | `tests/test_env.c` | ADSR stage timing, retrigger, smoothed sustain; VCA; mixer; noise spectrum |
 | `tests/test_midi_cv.c` | MIDI-CV: last-note priority, voltages, octave, retrig, glide, bend output |
+| `tests/test_free_time.c` | 9: FREE TIME offsets to the sample (nudge, feel, lookahead and its clamp), latency, gate length, jitter / drift / velocity ranges (drift slow), ghost count against the seeded hash, place and level, poly lanes, reset repeating the groove, RESEED and the patch reproducing it; DRUM SEQ / STEP SEQ nudges late and early to the sample, through the step menu, kept by other edits, undo, save / load, Clear track; PADS FREE recording the real timing and playing it back |
 | `tests/test_tuning.c` | 8: the standard table bit for bit, cents across 128 keys (A 432, 19- and 31-EDO, ROOT, just major, Bohlen-Pierce, a mapping), A and ROOT changes, `.scl` / `.kbm` parsing (comments, CRLF, sizes 1 / 32 / 33, bad files, short maps, `x`), MIDI-CV / EPIANO / QUANTIZER following it, the TUNING module override (also through the engine), JI ratios of common chords and a smooth retune, FREE PITCH (continuous, SNAP 0 / 50 / 100%, glide timing), PITCH READOUT, the patch lines |
 | `tests/data/null_8.txt` | Milestone-8 null reference: every patch hashed before the tuning work (`test_null_8`) |
 | `tests/tu_engine.h/.c` | Test helpers for engines with patches: default/empty patch, module by label, route MIDI |
@@ -1355,7 +1408,7 @@ re-renders the visible panels once.
 | `tests/test_drums.c` | SNARE and HAT: levels, accent, timing, no DC, click-free choke, manual hits |
 | `tests/test_pads.c` | PADS: click / key velocity, keypad layout, MIDI note mapping, channel, claiming, learn + undo, the pad menu, note repeat timing against the clock (every rate, two tempos, to the sample), live record quantize (swing, skip-once), recording without a PADS clock, one undo step per record pass, pad labels |
 | `tests/test_gamepad.c` | GAMEPAD: button edges (a hold is one press, every one-frame tap seen, chords), hot-plug (unplug releases held buttons, replug in another slot by name, held-at-connect not a hit, a named controller waits, auto moves on), the untouched-trigger fix, OPTIONS / SHARE (one toggle per press, switches off), deadzone / curve / invert / range, semitone quantize with hysteresis, accent threshold (exactly halfway is not), the module's trig / accent / CV outputs and slew, events placed like MIDI, routing (GAMEPAD and PADS only, a stray 0xF4 dropped), the settings line, poll timing and press delay |
-| `tests/test_null_7a.c` | 7a null test: every built-in and saved patch (patches/, patches/mine/) rendered at ECO and HIGH with a MIDI scenario, hashed bit for bit against the pre-7a reference in `tests/data/null_7a.txt`; `test_null_8` the same against the pre-8 reference in `tests/data/null_8.txt` |
+| `tests/test_null_7a.c` | 7a null test: every built-in and saved patch (patches/, patches/mine/) rendered at ECO and HIGH with a MIDI scenario, hashed bit for bit against the pre-7a reference in `tests/data/null_7a.txt`; `test_null_8` the same against the pre-8 reference in `tests/data/null_8.txt`; `test_null_9` against the pre-9 one in `tests/data/null_9.txt` |
 | `tests/test_poly.c` | 7a: channel propagation through every poly-aware module (with ANALOG 0, channel *c* equals a mono module fed channel *c* bit for bit; channel 1 always), per-voice ANALOG, NOISE / LFO channels, VCO voice pitches, summing (OUTPUT, MIXER, POLY SUM), MERGE / SPLIT, MIDI-CV allocation in each mode, stealing without clicks, unison detune / spread, sustain / bend / wheel, the built-in poly patches, the mono rule and feedback through the engine, a live poly-cable edit without a click, 16 voices without allocation, LADDER, VCO and saturator SIMD vs plain C (and simd_math vs dsp_math, bit for bit), voice skipping (the same output up to a wake, releases included; no click and the same level after; the cases where voices must not sleep), the CPU table |
 | `tests/test_steps.c` | Step grid hit-testing, click / drag / menu edits and their undo, playhead, sequencer data through `.fwp` |
 | `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, MIDI-TRIG, router, learn by module id, settings round trip (device, quality), fake MIDI device through the default patch |

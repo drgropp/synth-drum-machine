@@ -30,6 +30,7 @@
 #include "midi/pads.h"
 #include "dsp/epiano.h"
 #include "dsp/free_pitch.h"
+#include "dsp/free_time.h"
 #include "dsp/pitch_readout.h"
 #include "dsp/quantizer.h"
 #include "dsp/tuning_mod.h"
@@ -250,6 +251,44 @@ static const FwPanelWidget fw_panel_free_pitch_w[] = {
 };
 LAYOUT(fw_panel_free_pitch, 10, NULL);
 
+static float l_ft_hits(const FwModule* m) { return (float)fw_free_time_hits((const FwFreeTime*)m); }
+
+static const FwPanelWidget fw_panel_free_time_w[] = {
+    IN(26, 50, FW_FT_IN(0)), IN(26, 98, FW_FT_IN_ACC(0)), SKNOB(26, 148, FW_FT_P_NUDGE(0)),
+    SKNOB(26, 198, FW_FT_P_DRIFT(0)), SKNOB(26, 248, FW_FT_P_JITTER(0)), OUT(26, 300, FW_FT_OUT(0)),
+    OUT(26, 350, FW_FT_OUT_VEL(0)),
+    IN(74, 50, FW_FT_IN(1)), IN(74, 98, FW_FT_IN_ACC(1)), SKNOB(74, 148, FW_FT_P_NUDGE(1)),
+    SKNOB(74, 198, FW_FT_P_DRIFT(1)), SKNOB(74, 248, FW_FT_P_JITTER(1)), OUT(74, 300, FW_FT_OUT(1)),
+    OUT(74, 350, FW_FT_OUT_VEL(1)),
+    IN(122, 50, FW_FT_IN(2)), IN(122, 98, FW_FT_IN_ACC(2)), SKNOB(122, 148, FW_FT_P_NUDGE(2)),
+    SKNOB(122, 198, FW_FT_P_DRIFT(2)), SKNOB(122, 248, FW_FT_P_JITTER(2)), OUT(122, 300, FW_FT_OUT(2)),
+    OUT(122, 350, FW_FT_OUT_VEL(2)),
+    IN(170, 50, FW_FT_IN(3)), IN(170, 98, FW_FT_IN_ACC(3)), SKNOB(170, 148, FW_FT_P_NUDGE(3)),
+    SKNOB(170, 198, FW_FT_P_DRIFT(3)), SKNOB(170, 248, FW_FT_P_JITTER(3)), OUT(170, 300, FW_FT_OUT(3)),
+    OUT(170, 350, FW_FT_OUT_VEL(3)),
+    IN(218, 50, FW_FT_IN(4)), IN(218, 98, FW_FT_IN_ACC(4)), SKNOB(218, 148, FW_FT_P_NUDGE(4)),
+    SKNOB(218, 198, FW_FT_P_DRIFT(4)), SKNOB(218, 248, FW_FT_P_JITTER(4)), OUT(218, 300, FW_FT_OUT(4)),
+    OUT(218, 350, FW_FT_OUT_VEL(4)),
+    IN(266, 50, FW_FT_IN(5)), IN(266, 98, FW_FT_IN_ACC(5)), SKNOB(266, 148, FW_FT_P_NUDGE(5)),
+    SKNOB(266, 198, FW_FT_P_DRIFT(5)), SKNOB(266, 248, FW_FT_P_JITTER(5)), OUT(266, 300, FW_FT_OUT(5)),
+    OUT(266, 350, FW_FT_OUT_VEL(5)),
+    IN(314, 50, FW_FT_IN(6)), IN(314, 98, FW_FT_IN_ACC(6)), SKNOB(314, 148, FW_FT_P_NUDGE(6)),
+    SKNOB(314, 198, FW_FT_P_DRIFT(6)), SKNOB(314, 248, FW_FT_P_JITTER(6)), OUT(314, 300, FW_FT_OUT(6)),
+    OUT(314, 350, FW_FT_OUT_VEL(6)),
+    IN(362, 50, FW_FT_IN(7)), IN(362, 98, FW_FT_IN_ACC(7)), SKNOB(362, 148, FW_FT_P_NUDGE(7)),
+    SKNOB(362, 198, FW_FT_P_DRIFT(7)), SKNOB(362, 248, FW_FT_P_JITTER(7)), OUT(362, 300, FW_FT_OUT(7)),
+    OUT(362, 350, FW_FT_OUT_VEL(7)),
+    KNOB(428, 66, FW_FT_P_FEEL),          KNOB(484, 66, FW_FT_P_LOOKAHEAD),
+    SKNOB(428, 132, FW_FT_P_VELOCITY),    SKNOB(484, 132, FW_FT_P_GHOST_AT),
+    SKNOB(428, 186, FW_FT_P_GHOST),       CHOICE(484, 186, FW_FT_P_GHOST_SIDE),
+    SKNOB(428, 240, FW_FT_P_GHOST_LVL),   IN(484, 240, FW_FT_IN_RESET),
+    {.kind = FW_W_READOUT, .x = 400, .y = 270, .w = 108, .h = 24, .index = -1},
+    {.kind = FW_W_SCALE, .x = 400, .y = 298, .w = 64, .h = 20, .index = FW_SCW_RESEED},
+    LIGHT(486, 308, "HIT", l_ft_hits, FW_LIGHT_COUNT, 0xF0BA46),
+    OUT(428, 350, FW_FT_OUT_POLY),        OUT(484, 350, FW_FT_OUT_POLY_VEL),
+};
+LAYOUT(fw_panel_free_time, 34, NULL);
+
 static const FwPanelWidget fw_panel_pitch_readout_w[] = {
     {.kind = FW_W_READOUT, .x = 8, .y = 44, .w = 104, .h = 150, .index = -1},
     IN(34, 300, FW_PR_IN_PITCH), IN(86, 300, FW_PR_IN_TUNING),
@@ -324,7 +363,7 @@ static const FwPanelWidget fw_panel_pads_w[] = {
     {.kind = FW_W_GRID, .x = 12, .y = 40, .w = 216, .h = 216, .index = FW_GRID_PADS},
     SKNOB(270, 66, FW_PADS_P_CHANNEL), SKNOB(346, 66, FW_PADS_P_KEY_VEL),
     KNOB(270, 132, FW_PADS_P_REPEAT),
-    SWITCH(346, 124, FW_PADS_P_RECORD), SWITCH(346, 180, FW_PADS_P_QUANTIZE),
+    SWITCH(346, 124, FW_PADS_P_RECORD), SWITCH(346, 180, FW_PADS_P_QUANTIZE), SWITCH(270, 190, FW_PADS_P_FREE),
     IN(260, 238, FW_PADS_IN_CLOCK), IN(310, 238, FW_PADS_IN_RESET),
     OUT(28, 300, 0),  OUT(76, 300, 2),  OUT(124, 300, 4),  OUT(172, 300, 6),
     OUT(220, 300, 8), OUT(268, 300, 10), OUT(316, 300, 12), OUT(364, 300, 14),

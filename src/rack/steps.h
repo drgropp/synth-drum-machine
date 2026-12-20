@@ -11,7 +11,8 @@
 // DRUM SEQ grid (FW_GRID_DRUM_SEQ): 16 columns, 6 rows (tracks): click
 // toggles a hit, drag paints; steps past a track's length are dimmed.
 // Right-click a cell: a menu (accent, slide, ratchet, probability; track
-// mute, length, probability). Both grids show and edit the pattern the
+// mute, length, probability; nudge early / late: micro-timing, shown as a
+// small mark on the step toward the side it moves). Both grids show and edit the pattern the
 // PATTERN knob selects; the playing step is lit.
 
 #include "engine/graph.h"
@@ -46,7 +47,11 @@ typedef struct {
     int pitch;     // semitones (STEP SEQ)
     int muted;     // track muted (DRUM SEQ)
     int in_length; // the column is within LENGTH / the track's length
+    int nudge;     // micro-timing, 1/256 of a step (- early, + late; dsp/seq_transport.h)
 } RkCellView;
+
+// The Nudge menu's step: 1/32 of a step (8 units; about 4 ms on 16ths at 120 BPM).
+#define RK_NUDGE_STEP 8
 
 RkCellView rk_grid_cell_view(const FwModule* m, int kind, int row, int col);
 // The column playing in this row, -1 if none (stopped before the first step).
@@ -70,6 +75,7 @@ typedef enum {
     RK_ACT_PAD_LEARN,  // PADS: arm MIDI learn for the pad
     RK_ACT_PAD_TRACK,  // PADS: record into DRUM SEQ track value (0 = none)
     RK_ACT_PAD_NOTE,   // PADS: back to the default note
+    RK_ACT_NUDGE,      // micro-timing: value = units to add (- early, + late), 0 = back on the grid
 } RkStepAction;
 
 typedef struct {

@@ -12,6 +12,7 @@
 #include "dsp/lfo.h"
 #include "dsp/quantizer.h"
 #include "dsp/free_pitch.h"
+#include "dsp/free_time.h"
 #include "dsp/pitch_readout.h"
 #include "dsp/tuning_mod.h"
 #include "dsp/sample_hold.h"
@@ -68,6 +69,7 @@ static void i_cdiv(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; 
 static void i_sh(FwModule* m, const char* l, float sr, uint32_t s) { fw_sample_hold_init((FwSampleHold*)m, l, sr, s); }
 static void i_quant(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_quantizer_init((FwQuantizer*)m, l, sr); }
 static void i_tuning(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_tuning_mod_init((FwTuningMod*)m, l, sr); }
+static void i_ftime(FwModule* m, const char* l, float sr, uint32_t s) { fw_free_time_init((FwFreeTime*)m, l, sr, s); }
 static void i_fpitch(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_free_pitch_init((FwFreePitch*)m, l, sr); }
 static void i_readout(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_pitch_readout_init((FwPitchReadout*)m, l, sr); }
 static void i_sseq(FwModule* m, const char* l, float sr, uint32_t s) { fw_step_seq_init((FwStepSeq*)m, l, sr, s); }
@@ -103,6 +105,9 @@ static const FwModuleType k_types[] = {
     {"FREE PITCH", &fw_free_pitch_class, sizeof(FwFreePitch), i_fpitch, 0, FW_CAT_SOURCE, 0xB79CE0, "FREE",
      "Continuous pitch, no notes: knobs, CV, mod wheel and stick inputs, glide with curve, SNAP to the tuning 0-100%",
      &fw_panel_free_pitch},
+    {"FREE TIME", &fw_free_time_class, sizeof(FwFreeTime), i_ftime, 0xF7Eu, FW_CAT_SEQ, 0x6FB7C8, "FEEL",
+     "Moves triggers off the grid: 8 lanes of nudge, drift and jitter, feel, velocity and ghost notes, seeded",
+     &fw_panel_free_time},
     {"PITCH READOUT", &fw_pitch_readout_class, sizeof(FwPitchReadout), i_readout, 0, FW_CAT_MOD, 0xB79CE0, "TUNER",
      "A tuner for pitch CVs: note name and cents, frequency, the degree in the tuning", &fw_panel_pitch_readout},
     {"STEP SEQ", &fw_step_seq_class, sizeof(FwStepSeq), i_sseq, 0x5E0u, FW_CAT_SEQ, 0x6FB7C8, "SEQ",

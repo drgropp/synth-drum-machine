@@ -14,6 +14,10 @@
 // the same way at commit 0a79bdc (just before 8) over every patch there was
 // then, the poly ones too: 12-TET at A = 440 must sound exactly as before.
 // FW_NULL8_WRITE=1 rewrites it (only ever at pre-8 code).
+//
+// Milestone 9 (FREE TIME, micro-timing, FREE recording): tests/data/null_9.txt,
+// recorded at commit dd9e695 (just before 9). FW_NULL9_WRITE=1 rewrites it
+// (only ever at pre-9 code).
 
 #include <dirent.h>
 #include <stdint.h>
@@ -229,4 +233,9 @@ void test_null_7a(void) {
 void test_null_8(void) {
     null_run("tests/data/null_8.txt", "FW_NULL8_WRITE", "8",
              "# Recorded at commit 0a79bdc (before tuning). Do not regenerate after milestone 8.", 6);
+}
+
+void test_null_9(void) {
+    null_run("tests/data/null_9.txt", "FW_NULL9_WRITE", "9",
+             "# Recorded at commit dd9e695 (before FREE TIME). Do not regenerate after milestone 9.", 6);
 }

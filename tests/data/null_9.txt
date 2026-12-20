@@ -1,0 +1,16 @@
+# Fernwire 9 null reference: <name> <patch text hash> <ECO render hash> <HIGH render hash>
+# Recorded at commit dd9e695 (before FREE TIME). Do not regenerate after milestone 9.
+builtin:classic d9ed2796cde9aea9 b0b884eb3f4fdfbd 3b31772b5b4dbe55
+builtin:default_(the_beat) 44256ffcbb21de7d ba6ba156888f248d 29f9885770ff3a6d
+builtin:keys_and_drums 92b66346da16009e 1663d78a00cbf349 16ef5cbadb384ddd
+builtin:sync_lead 54689d1af40cbdbc eddbaa38d85b7c69 e4fbca5287960da5
+builtin:poly_pad 38cb9d8b5f00a5f8 26856fb45817bd50 7a31657a5fb40535
+builtin:unison_lead f22a4180c2a96184 99f0518ad1eb8821 1da1fe7b36d30d69
+file:patches/default.fwp b6b76ea10fe598c1 ba6ba156888f248d 29f9885770ff3a6d
+file:patches/keys-and-drums-original.fwp f144dc775591addd 5d0fd2fa517e44a4 2d287a59b90b353f
+file:patches/keys-and-drums.fwp 236ca270dde013f5 1663d78a00cbf349 16ef5cbadb384ddd
+file:patches/mine/3.fwp 0693803a11bb6055 af4609d20b4a91c8 af4609d20b4a91c8
+file:patches/mine/auto-and-pads.fwp 0b53dd32ff5d58ea 4de6e9520b50c4c5 ff6c23405aa55cb2
+file:patches/mine/pads-1.fwp 7edd30d89e680881 99e413b6db514631 99e413b6db514631
+file:patches/mine/the-shop-1.fwp c6fc5b452852df15 5af07075c6da3e29 340fb05637f944e1
+file:patches/mine/the-shop-2.fwp 95110f01a0a8af20 61654f81f426a31a 696c1dd56afefd0d

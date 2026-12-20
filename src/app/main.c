@@ -42,6 +42,7 @@
 #include "rack/window.h"
 #include "dsp/tuning.h"
 #include "dsp/pitch_readout.h"
+#include "dsp/free_time.h"
 #include "io/midi_settings.h"
 #include "raylib.h"
 
@@ -373,6 +374,24 @@ static const char* const k_smoke_tuning_patch =
     "param 2 SNAP 0.5\n"
     "cable 2 pitch 3 pitch\n"
     "cable 1 tuning 4 tuning\n";
+
+// Smoke (milestone 9): DRUM SEQ with nudged steps through FREE TIME into
+// KICK; PADS recording FREE.
+static const char* const k_smoke_groove_patch =
+    "fernwire-patch 3\n"
+    "module 1 CLOCK 0 0 \"CLOCK\"\n"
+    "module 2 \"DRUM SEQ\" 8 0 \"DRUMS\"\n"
+    "module 3 \"FREE TIME\" 34 0 \"FEEL\"\n"
+    "module 4 KICK 0 1 \"KICK\"\n"
+    "module 5 OUTPUT 20 1 \"OUTPUT\"\n"
+    "module 6 PADS 26 1 \"PADS\"\n"
+    "param 1 RUN 1\nparam 1 BPM 120\nparam 1 \"MIDI SYNC\" 0\n"
+    "param 3 \"JITTER 1\" 6\nparam 3 \"DRIFT 1\" 8\nparam 3 \"NUDGE 1\" -5\nparam 3 VELOCITY 0.5\nparam 3 GHOST 0.3\n"
+    "param 6 RECORD 1\nparam 6 FREE 1\n"
+    "data 2 0 00005555\n"
+    "data 2 30 00D82800\n"
+    "cable 1 16th 2 clock\ncable 1 reset 2 reset\ncable 1 reset 3 reset\ncable 1 16th 6 clock\ncable 1 reset 6 reset\n"
+    "cable 2 trig1 3 in1\ncable 2 acc1 3 acc1\ncable 3 out1 4 trig\ncable 3 vel1 4 accent\ncable 4 out 5 l\n";
 
 // Smoke: a scripted controller (frames 300-360) instead of raylib's.
 typedef struct {
@@ -1886,6 +1905,42 @@ int main(void) {
                 fw_tuning_set_global(&d);
                 printf("smoke: tuning back to the standard: %s | allocations on the audio thread: %ld\n",
                        fw_tuning_global_ui()->standard ? "ok" : "FAILED", fw_alloc_audio_violations());
+            }
+            // Milestone 9: FREE TIME, micro-timing, PADS FREE.
+            if (frame == 1180) {
+                FwPatchLoadInfo gi;
+                const int rc = fw_patch_load_text(&g_engine, k_smoke_groove_patch, &gi);
+                printf("smoke: groove patch loaded (%s): %d modules, %d cables, %d skipped\n", rc == 0 ? "ok" : gi.problem,
+                       g_engine.graph.n_nodes, g_engine.graph.n_cables, gi.skipped);
+            }
+            if (frame == 1215) {
+                const FwNode* pn = fw_graph_find_type(&g_engine.graph, "PADS");
+                if (pn) fw_pads_press((FwPads*)pn->m, 1, 100);
+            }
+            if (frame == 1217) {
+                const FwNode* pn = fw_graph_find_type(&g_engine.graph, "PADS");
+                if (pn) fw_pads_release((FwPads*)pn->m, 1);
+            }
+            if (frame == 1240) {
+                TakeScreenshot(TextFormat("%s-groove.png", shot_base));
+                const FwNode* fn = fw_graph_find_type(&g_engine.graph, "FREE TIME");
+                const FwNode* dn = fw_graph_find_type(&g_engine.graph, "DRUM SEQ");
+                const FwNode* kn = fw_graph_find_type(&g_engine.graph, "KICK");
+                if (fn && dn && kn) {
+                    const FwDrumSeq* d = (const FwDrumSeq*)dn->m;
+                    int nud = 0;
+                    for (int t = 0; t < FW_DSEQ_TRACKS; ++t)
+                        for (int k = 0; k < FW_SEQ_STEPS; ++k) nud += fw_drum_seq_nudge(dn->m, rk_seq_pattern(dn->m), t, k) != 0;
+                    printf("smoke: FREE TIME latency %.1f ms, %u hits out | DRUM SEQ %u kick hits, %d nudged steps (PADS FREE "
+                           "take included), track 2 word %08X nudges %d %d %d | %s | audio CPU %.0f%% | allocations on the audio thread: %ld\n",
+                           fw_free_time_latency_ms((const FwFreeTime*)fn->m), fw_free_time_hits((const FwFreeTime*)fn->m),
+                           fw_drum_seq_hits(d, 0), nud, (unsigned)fw_data_get(dn->m, rk_seq_pattern(dn->m) * FW_DSEQ_TRACKS + 1),
+                           fw_drum_seq_nudge(dn->m, rk_seq_pattern(dn->m), 1, 0), fw_drum_seq_nudge(dn->m, rk_seq_pattern(dn->m), 1, 1),
+                           fw_drum_seq_nudge(dn->m, rk_seq_pattern(dn->m), 1, 2),
+                           a->status, a->cpu_avg * 100.0f, fw_alloc_audio_violations());
+                    printf("smoke: DRUM SEQ transport: bar step %lld, period %lld samples, %lld samples since the patch | rack: %s\n",
+                           (long long)d->tr.bar_step, (long long)d->tr.period, (long long)d->tr.now, a->rack.status);
+                }
                 break;
             }
         }

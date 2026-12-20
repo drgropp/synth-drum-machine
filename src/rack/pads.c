@@ -69,6 +69,11 @@ int64_t rk_pads_record_step(double pos, float swing, int quantize) {
     return best;
 }
 
+int rk_pads_record_nudge(double pos, int64_t k, float swing) {
+    const double late = ((double)swing - 0.5) * 2.0;
+    return fw_seq_nudge_clamp((int)lround((pos - step_time(k, late)) * FW_SEQ_NUDGE_ONE));
+}
+
 FwNode* rk_pads_drum_seq(const FwGraph* g) { return fw_graph_find_type(g, "DRUM SEQ"); }
 
 const char* rk_pads_rec_reason_text(RkPadsRecReason r) {
@@ -108,8 +113,10 @@ int rk_pads_record(RkEdit* e, int pads_id, const FwPadsEvent* ev, RkPadsRecorded
     else if (fw_drum_seq_live(d, &live_bar, &live_frac)) pos = (double)live_bar + (double)live_frac; // no PADS clock
     else return fail(out, RK_REC_NOT_RUNNING);
     const float swing = fw_param_target_value(&ds->m->params[FW_DSEQ_P_SWING]);
-    const int quantize = fw_param_target_value(&pn->m->params[FW_PADS_P_QUANTIZE]) > 0.5f;
+    const int free_rec = fw_param_target_value(&pn->m->params[FW_PADS_P_FREE]) > 0.5f;
+    const int quantize = free_rec || fw_param_target_value(&pn->m->params[FW_PADS_P_QUANTIZE]) > 0.5f;
     const int64_t k = rk_pads_record_step(pos, swing, quantize);
+    const int nudge = free_rec ? rk_pads_record_nudge(pos, k, swing) : 0;
     int64_t at = k + (steps - bar_step); // the DRUM SEQ's own step count
     if (at < 0) at = 0;
     const int t = track - 1;
@@ -121,10 +128,14 @@ int rk_pads_record(RkEdit* e, int pads_id, const FwPadsEvent* ev, RkPadsRecorded
     uint32_t w = fw_data_get(ds->m, index) | 1u << step;
     if (accent) w |= 1u << (16 + step);
     rk_edit_data_put(e, ds->id, index, w);
+    if (free_rec) { // the hit's own timing: the step's nudge
+        const int ni = fw_dseq_nudge_index(pattern, t, step);
+        rk_edit_data_put(e, ds->id, ni, fw_dseq_nudge_put(fw_data_get(ds->m, ni), step, nudge));
+    }
     // Written before the DRUM SEQ got there: it would play the hit a second time.
     const int skipped = at > fired && pattern == fw_drum_seq_pattern(d);
     if (skipped) fw_drum_seq_skip_once(d, t, at);
-    if (out) *out = (RkPadsRecorded){RK_REC_WRITTEN, t, pattern, step, accent, skipped};
+    if (out) *out = (RkPadsRecorded){RK_REC_WRITTEN, t, pattern, step, accent, skipped, nudge};
     return 1;
 }
 

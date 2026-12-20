@@ -74,7 +74,7 @@ static int step_index(const FwModule* m, int col) { return rk_seq_pattern(m) * F
 static int track_index(const FwModule* m, int row) { return rk_seq_pattern(m) * FW_DSEQ_TRACKS + row; }
 
 RkCellView rk_grid_cell_view(const FwModule* m, int kind, int row, int col) {
-    RkCellView v = {0, 0, 0, 1, 100, 0, 0, 1};
+    RkCellView v = {0, 0, 0, 1, 100, 0, 0, 1, 0};
     if (kind == FW_GRID_PADS) return v;
     if (kind == FW_GRID_STEP_SEQ) {
         const uint32_t w = fw_data_get(m, step_index(m, col));
@@ -84,6 +84,7 @@ RkCellView rk_grid_cell_view(const FwModule* m, int kind, int row, int col) {
         v.ratchet = fw_step_ratchet(w);
         v.prob = fw_step_prob(w);
         v.pitch = fw_step_pitch(w);
+        v.nudge = fw_step_nudge(w);
         v.in_length = col < (int)lroundf(fw_param_target_value(&m->params[FW_SSEQ_P_LENGTH]));
     } else {
         const uint32_t w = fw_data_get(m, track_index(m, row));
@@ -93,6 +94,7 @@ RkCellView rk_grid_cell_view(const FwModule* m, int kind, int row, int col) {
         v.prob = fw_dseq_prob(set);
         v.muted = fw_dseq_muted(set);
         v.in_length = col < fw_dseq_len(set);
+        v.nudge = fw_drum_seq_nudge(m, rk_seq_pattern(m), row, col);
     }
     return v;
 }
@@ -122,7 +124,7 @@ static void set_cell(RkEdit* e, int id, const FwPanelWidget* w, int row, int col
         else if (row == 1) gate = paint;
         else if (row == 2) acc = paint;
         else sl = paint;
-        rk_edit_data_put(e, id, i, fw_step_make(pitch, gate, acc, sl, fw_step_ratchet(s), fw_step_prob(s)));
+        rk_edit_data_put(e, id, i, fw_step_make(pitch, gate, acc, sl, fw_step_ratchet(s), fw_step_prob(s)) | (s & FW_STEP_NUDGE_MASK));
     } else {
         if (row < 0 || row >= FW_DSEQ_TRACKS) return;
         const int i = track_index(m, row);
@@ -183,6 +185,21 @@ static int pads_menu(const FwModule* m, int row, int col, RkMenuItem* out, int m
     return n;
 }
 
+// The nudge as text: "+12.5%" (of a step; - early, + late) / "0".
+static void nudge_text(int u, char* buf, int len) {
+    if (u == 0) snprintf(buf, (size_t)len, "0");
+    else snprintf(buf, (size_t)len, "%+.1f%%", u * 100.0 / FW_SEQ_NUDGE_ONE);
+}
+
+static int nudge_items(int nudge, RkMenuItem* out, int n, int max) {
+    char now[12], buf[40];
+    nudge_text(nudge, now, sizeof now);
+    n = add(out, n, max, RK_ACT_NUDGE, -RK_NUDGE_STEP, 0, "Nudge early  (1/32 step)");
+    n = add(out, n, max, RK_ACT_NUDGE, RK_NUDGE_STEP, 0, "Nudge late  (1/32 step)");
+    snprintf(buf, sizeof buf, "On the grid  (now %s)", now);
+    return add(out, n, max, RK_ACT_NUDGE, 0, nudge == 0, buf);
+}
+
 int rk_grid_menu(const FwModule* m, int kind, int row, int col, RkMenuItem* out, int max) {
     if (kind == FW_GRID_PADS) return pads_menu(m, row, col, out, max);
     const RkCellView v = rk_grid_cell_view(m, kind, row, col);
@@ -190,6 +207,7 @@ int rk_grid_menu(const FwModule* m, int kind, int row, int col, RkMenuItem* out,
     char buf[40];
     int n = 0;
     n = add(out, n, max, RK_ACT_ACCENT, 0, v.accent, "Accent");
+    n = nudge_items(v.nudge, out, n, max);
     if (kind == FW_GRID_STEP_SEQ) {
         n = add(out, n, max, RK_ACT_SLIDE, 0, v.slide, "Slide into next step");
         for (int r = 1; r <= 4; ++r) {
@@ -247,13 +265,17 @@ void rk_grid_menu_apply(RkEdit* e, int id, int kind, int row, int col, const RkM
         case RK_ACT_SLIDE: sl = !sl; break;
         case RK_ACT_RATCHET: rat = it->value; break;
         case RK_ACT_PROB: prob = it->value; break;
+        case RK_ACT_NUDGE:
+            rk_edit_data_put(e, id, i, fw_step_with_nudge(s, it->value ? fw_step_nudge(s) + it->value : 0));
+            rk_edit_data_end(e);
+            return;
         case RK_ACT_CLEAR:
             for (int k = 0; k < FW_SEQ_STEPS; ++k) rk_edit_data_put(e, id, step_index(m, k), FW_STEP_DEFAULT);
             rk_edit_data_end(e);
             return;
         default: break;
         }
-        rk_edit_data_put(e, id, i, fw_step_make(fw_step_pitch(s), fw_step_gate(s), acc, sl, rat, prob));
+        rk_edit_data_put(e, id, i, fw_step_make(fw_step_pitch(s), fw_step_gate(s), acc, sl, rat, prob) | (s & FW_STEP_NUDGE_MASK));
     } else {
         const int ti = track_index(m, row), si = FW_DSEQ_SETTINGS + row;
         const uint32_t t = fw_data_get(m, ti), set = fw_data_get(m, si);
@@ -267,7 +289,16 @@ void rk_grid_menu_apply(RkEdit* e, int id, int kind, int row, int col, const RkM
         case RK_ACT_MUTE: rk_edit_data_put(e, id, si, fw_dseq_settings(fw_dseq_len(set), !fw_dseq_muted(set), fw_dseq_prob(set))); break;
         case RK_ACT_LENGTH: rk_edit_data_put(e, id, si, fw_dseq_settings(it->value, fw_dseq_muted(set), fw_dseq_prob(set))); break;
         case RK_ACT_TRACK_PROB: rk_edit_data_put(e, id, si, fw_dseq_settings(fw_dseq_len(set), fw_dseq_muted(set), it->value)); break;
-        case RK_ACT_CLEAR: rk_edit_data_put(e, id, ti, 0u); break;
+        case RK_ACT_CLEAR: // its hits and their micro-timing
+            rk_edit_data_put(e, id, ti, 0u);
+            for (int q = 0; q < FW_SEQ_STEPS / 4; ++q) rk_edit_data_put(e, id, fw_dseq_nudge_index(rk_seq_pattern(m), row, 4 * q), 0u);
+            break;
+        case RK_ACT_NUDGE: {
+            const int ni = fw_dseq_nudge_index(rk_seq_pattern(m), row, col);
+            const int u = fw_drum_seq_nudge(m, rk_seq_pattern(m), row, col);
+            rk_edit_data_put(e, id, ni, fw_dseq_nudge_put(fw_data_get(m, ni), col, it->value ? u + it->value : 0));
+            break;
+        }
         default: break;
         }
     }

@@ -192,7 +192,21 @@ Each milestone ends with all tests passing and a commit.
   scale degree and cents off it).
 - MPE (per-note bend) later: each voice already has its own pitch offset.
 
-## 9. FREE TIME module
+## 9. FREE TIME module  ✅
+- **FREE TIME**: 8 trigger / gate lanes (or a poly cable) moved off the
+  grid: per lane NUDGE (ms), DRIFT (a slow wander, like a drummer) and
+  JITTER (random per hit); FEEL for all lanes (pushed .. laid back). A
+  LOOKAHEAD (default 20 ms, shown on the panel as LATENCY) lets hits come
+  early. Humanize: VELOCITY variation and GHOST notes (chance, level,
+  distance, before / after / both). Randomness is a hash of the seed, lane
+  and hit number since `reset`: the same groove every playback; RESEED
+  makes a new one (saved, undoable).
+- **Micro-timing**: DRUM SEQ and STEP SEQ steps nudge early / late (right-
+  click a step; 1/32 step per click, 1/256 resolution), shown as a mark on
+  the step. Early steps play where the next clock edge is due.
+- **PADS FREE**: records hits off the grid (the nearest step + the real
+  offset as its nudge); playback keeps the timing.
+- Older patches render bit for bit (test_null_9).
 
 ## 10. Analog UI restyle
 

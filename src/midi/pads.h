@@ -65,6 +65,7 @@ enum {
     FW_PADS_P_REPEAT,   // FW_PADS_REPEAT_*
     FW_PADS_P_RECORD,   // live record into the DRUM SEQ, on/off
     FW_PADS_P_QUANTIZE, // record at the nearest step (on) or the step playing (off)
+    FW_PADS_P_FREE,     // milestone 9: record off the grid (the nearest step + the hit's own timing as its nudge)
     FW_PADS_NUM_PARAMS
 };
 enum {

@@ -129,6 +129,7 @@ int g_failures = 0;
     X(test_pads_labels)               \
     X(test_null_7a) \
     X(test_null_8) \
+    X(test_null_9) \
     X(test_poly_channel_propagation) \
     X(test_poly_noise_lfo_channels) \
     X(test_poly_vco_voices) \
@@ -193,6 +194,14 @@ int g_failures = 0;
     X(test_free_pitch)                \
     X(test_pitch_readout)             \
     X(test_tuning_patch_file)         \
+    X(test_free_time_offsets)         \
+    X(test_free_time_drift_jitter)    \
+    X(test_free_time_ghosts)          \
+    X(test_free_time_poly_and_reset)  \
+    X(test_free_time_reseed_and_patch) \
+    X(test_seq_micro_timing)          \
+    X(test_seq_micro_timing_patch)    \
+    X(test_pads_free_record)          \
     X(test_rack_cable_drag)           \
     X(test_rack_undo_sequences)       \
     X(test_rack_undo_while_playing)   \

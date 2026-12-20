@@ -50,6 +50,9 @@ int rk_pads_key_velocity(float key_vel, int accent);
 // swing ((swing - 0.5) x 2 steps), exactly as it plays; off: the step
 // sounding at that moment (the last one that started).
 int64_t rk_pads_record_step(double pos, float swing, int quantize);
+// FREE (milestone 9): the hit's own timing against step k (the nearest one),
+// as a nudge in 1/256 of a step (dsp/seq_transport.h), clamped.
+int rk_pads_record_nudge(double pos, int64_t k, float swing);
 
 // The first DRUM SEQ in the patch (the one PADS record into), NULL if none.
 FwNode* rk_pads_drum_seq(const FwGraph* g);
@@ -70,12 +73,15 @@ typedef struct {
     int step;    // 0-15, in the track
     int accent;
     int skipped; // the DRUM SEQ will skip it once (recorded before it played: heard live already)
+    int nudge;   // FREE: its micro-timing (1/256 of a step), else 0
 } RkPadsRecorded;
 
 // Write one logged hit into the DRUM SEQ, as an undoable data edit (inside
 // the caller's rk_edit_data_begin / end, if one is open: a take). Where it
 // goes: the hit's own position when PADS is clocked from the same output as
-// the DRUM SEQ (exact to the sample);
+// the DRUM SEQ (exact to the sample); with FREE on, at the nearest step, its
+// distance from it kept as that step's nudge (micro-timing), so playback
+// keeps the timing;
 // otherwise where the DRUM SEQ is when this is called (the UI drains hits
 // every frame, so within a frame of the hit). Returns 1 if written; else 0
 // and out->reason says why.

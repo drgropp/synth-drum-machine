@@ -66,16 +66,30 @@ void fw_drum_seq_skip_once(FwDrumSeq* d, int track, int64_t steps) {
     if (track >= 0 && track < FW_DSEQ_TRACKS) atomic_store_explicit(&d->skip_at[track], steps, memory_order_release);
 }
 
+int fw_drum_seq_nudge(const FwModule* m, int pattern, int track, int step) {
+    return fw_dseq_nudge_of(fw_data_get(m, fw_dseq_nudge_index(pattern, track, step)), step);
+}
+
+static void roll_ahead(FwDrumSeq* d) {
+    for (int k = 0; k < FW_DSEQ_TRACKS; ++k) d->next_roll[k] = (int)(fw_rng_next(&d->rng) % 100u);
+}
+
 static void dseq_reset(FwModule* m) {
     FwDrumSeq* d = (FwDrumSeq*)m;
     fw_seq_transport_reset(&d->tr);
     fw_rng_seed(&d->rng, d->seed);
+    roll_ahead(d); // the first step's rolls
     d->steps = -1;
-    d->due = -1;
-    d->fire_steps = -1;
-    d->pending_pattern = 0;
+    d->next_steps = 0;
+    d->next_pattern = 0;
+    d->want = 0;
     for (int k = 0; k < FW_DSEQ_TRACKS; ++k) {
-        d->pending_pos[k] = 0;
+        d->due[k] = -1;
+        d->due_steps[k] = -1;
+        d->due_pos[k] = d->due_pattern[k] = d->due_roll[k] = 0;
+        d->early_at[k] = -1;
+        d->early_steps[k] = -1;
+        d->early_pos[k] = d->early_pattern[k] = 0;
         d->trig_left[k] = 0;
         d->acc_v[k] = 0.0f;
         atomic_store_explicit(&d->ui_pos[k], -1, memory_order_relaxed);
@@ -89,58 +103,119 @@ static void dseq_reset(FwModule* m) {
     atomic_store_explicit(&d->ui_fired, -1, memory_order_relaxed);
 }
 
-static void fire(FwDrumSeq* d) {
+// Track k plays step `pos` of `pattern` (sequence step `steps`) now, if it's on and wins its roll.
+static void fire_track(FwDrumSeq* d, int k, int64_t steps, int pattern, int pos, int roll) {
     const int trig = (int)(TRIG_MS * 0.001f * d->m.sample_rate);
-    for (int k = 0; k < FW_DSEQ_TRACKS; ++k) {
-        const uint32_t set = fw_data_get(&d->m, FW_DSEQ_SETTINGS + k);
-        const uint32_t w = fw_data_get(&d->m, d->pending_pattern * FW_DSEQ_TRACKS + k);
-        const int i = d->pending_pos[k];
-        atomic_store_explicit(&d->ui_pos[k], i, memory_order_relaxed);
-        const int roll = (int)(fw_rng_next(&d->rng) % 100u); // rolled every step: edits don't shift other tracks' rolls
-        const int64_t skip = atomic_load_explicit(&d->skip_at[k], memory_order_acquire);
-        if (skip >= 0 && skip <= d->fire_steps) { // reached (or passed): use it up
-            long long expected = skip;
-            atomic_compare_exchange_strong(&d->skip_at[k], &expected, -1LL);
-            if (skip == d->fire_steps) continue; // recorded just now and already heard live
-        }
-        if (!((w >> i) & 1u) || fw_dseq_muted(set) || roll >= fw_dseq_prob(set)) continue;
-        d->trig_left[k] = trig;
-        d->acc_v[k] = (w >> (16 + i)) & 1u ? FW_GATE_HIGH_V : FW_DSEQ_ACC_NORMAL_V;
-        atomic_fetch_add_explicit(&d->ui_hits[k], 1u, memory_order_relaxed);
+    const uint32_t set = fw_data_get(&d->m, FW_DSEQ_SETTINGS + k);
+    const uint32_t w = fw_data_get(&d->m, pattern * FW_DSEQ_TRACKS + k);
+    atomic_store_explicit(&d->ui_pos[k], pos, memory_order_relaxed);
+    atomic_store_explicit(&d->ui_pattern, pattern, memory_order_relaxed);
+    atomic_store_explicit(&d->ui_fired, steps, memory_order_release);
+    const int64_t skip = atomic_load_explicit(&d->skip_at[k], memory_order_acquire);
+    if (skip >= 0 && skip <= steps) { // reached (or passed): use it up
+        long long expected = skip;
+        atomic_compare_exchange_strong(&d->skip_at[k], &expected, -1LL);
+        if (skip == steps) return; // recorded just now and already heard live
     }
-    atomic_store_explicit(&d->ui_pattern, d->pending_pattern, memory_order_relaxed);
-    atomic_store_explicit(&d->ui_fired, d->fire_steps, memory_order_release);
-    d->due = -1;
+    if (!((w >> pos) & 1u) || fw_dseq_muted(set) || roll >= fw_dseq_prob(set)) return;
+    d->trig_left[k] = trig;
+    d->acc_v[k] = (w >> (16 + pos)) & 1u ? FW_GATE_HIGH_V : FW_DSEQ_ACC_NORMAL_V;
+    atomic_fetch_add_explicit(&d->ui_hits[k], 1u, memory_order_relaxed);
+}
+
+static void fire_due(FwDrumSeq* d, int k) {
+    if (d->due[k] < 0) return;
+    d->due[k] = -1;
+    fire_track(d, k, d->due_steps[k], d->due_pattern[k], d->due_pos[k], d->due_roll[k]);
+}
+
+// The swing delay of bar step b, in samples.
+static int64_t swing_of(const FwDrumSeq* d, int64_t b, float swing) {
+    return b % 2 == 1 ? (int64_t)lround((swing - 0.5) * 2.0 * (double)fw_seq_period(&d->tr, d->m.sample_rate)) : 0;
+}
+
+// Which tracks of the step due at the next clock edge play early, and when.
+// Only with a steady clock (a measured period, running, not waiting on a reset).
+static void plan_early(FwDrumSeq* d, float swing) {
+    const FwSeqTransport* t = &d->tr;
+    const int steady = t->period > 0 && t->bar_step >= 0 && !t->armed && t->last_edge >= 0;
+    const int64_t nb = t->bar_step + 1;
+    int np = t->pattern, restart = 0;
+    if (nb % FW_SEQ_BAR == 0) {
+        const int w = d->want < 0 ? 0 : d->want >= FW_SEQ_PATTERNS ? FW_SEQ_PATTERNS - 1 : d->want;
+        if (w != t->pattern) np = w, restart = 1;
+    }
+    d->next_steps = restart ? 0 : d->steps + 1;
+    d->next_pattern = np;
+    const int64_t sw = swing_of(d, nb, swing);
+    for (int k = 0; k < FW_DSEQ_TRACKS; ++k) {
+        d->early_at[k] = -1;
+        if (!steady) continue;
+        const int pos = (int)(d->next_steps % fw_dseq_len(fw_data_get(&d->m, FW_DSEQ_SETTINGS + k)));
+        const int u = fw_drum_seq_nudge(&d->m, np, k, pos);
+        if (u >= 0) continue;
+        const int64_t off = sw + fw_seq_nudge_samples(u, t->period);
+        if (off >= 0) continue;
+        if (d->early_steps[k] == d->next_steps && d->early_pattern[k] == np && d->early_pos[k] == pos) continue; // done
+        d->early_at[k] = t->last_edge + t->period + off;
+    }
+}
+
+static void fire_early(FwDrumSeq* d, int k) {
+    fire_due(d, k); // this step's own (late) hit first
+    const int pos = (int)(d->next_steps % fw_dseq_len(fw_data_get(&d->m, FW_DSEQ_SETTINGS + k)));
+    d->early_steps[k] = d->next_steps;
+    d->early_pattern[k] = d->next_pattern;
+    d->early_pos[k] = pos;
+    d->early_at[k] = -1;
+    fire_track(d, k, d->next_steps, d->next_pattern, pos, d->next_roll[k]);
 }
 
 static void dseq_process(FwModule* m, int n) {
     FwDrumSeq* d = (FwDrumSeq*)m;
     const float swing = fw_param_advance(&m->params[FW_DSEQ_P_SWING], n);
     const int want = (int)lroundf(fw_param_advance(&m->params[FW_DSEQ_P_PATTERN], n));
+    d->want = want;
     const float* clk = m->in[FW_DSEQ_IN_CLOCK];
     const float* rst = m->in[FW_DSEQ_IN_RESET];
+    plan_early(d, swing); // (edits since the last block)
     for (int s = 0; s < n; ++s) {
         const int64_t at = d->tr.now + s;
         const FwSeqEvent ev = fw_seq_transport_sample(&d->tr, s, clk[s], rst[s], want);
         if (ev.step) {
-            if (d->due >= 0) fire(d); // a swung step still waiting: play it now, before the next
+            for (int k = 0; k < FW_DSEQ_TRACKS; ++k) fire_due(d, k); // a swung / late step still waiting: now, before the next
             d->steps = ev.restart ? 0 : d->steps + 1;
             if (ev.restart)
                 for (int k = 0; k < FW_DSEQ_TRACKS; ++k) atomic_store_explicit(&d->skip_at[k], -1, memory_order_relaxed);
-            d->fire_steps = d->steps;
             atomic_store_explicit(&d->ui_bar_step, d->tr.bar_step, memory_order_relaxed);
             atomic_store_explicit(&d->ui_steps, d->steps, memory_order_release);
-            for (int k = 0; k < FW_DSEQ_TRACKS; ++k)
-                d->pending_pos[k] = (int)(d->steps % fw_dseq_len(fw_data_get(m, FW_DSEQ_SETTINGS + k)));
-            d->pending_pattern = d->tr.pattern;
-            // Swing: every second step of the bar comes late.
-            const int64_t delay = d->tr.bar_step % 2 == 1
-                                      ? (int64_t)lround((swing - 0.5) * 2.0 * (double)fw_seq_period(&d->tr, m->sample_rate))
-                                      : 0;
-            d->due = at + delay;
+            int roll[FW_DSEQ_TRACKS];
+            for (int k = 0; k < FW_DSEQ_TRACKS; ++k) roll[k] = d->next_roll[k];
+            roll_ahead(d);
+            const int64_t sw = swing_of(d, d->tr.bar_step, swing); // every second step of the bar comes late
+            const int64_t period = fw_seq_period(&d->tr, m->sample_rate);
+            for (int k = 0; k < FW_DSEQ_TRACKS; ++k) {
+                const int pos = (int)(d->steps % fw_dseq_len(fw_data_get(m, FW_DSEQ_SETTINGS + k)));
+                const int pattern = d->tr.pattern;
+                if (d->early_steps[k] >= 0) {
+                    const int done = d->early_steps[k] == d->steps && d->early_pattern[k] == pattern && d->early_pos[k] == pos;
+                    d->early_steps[k] = -1;
+                    if (done) continue; // played early already
+                }
+                const int u = fw_drum_seq_nudge(m, pattern, k, pos);
+                int64_t off = sw + (u ? fw_seq_nudge_samples(u, period) : 0);
+                if (off < 0) off = 0; // early, but not foreseen (the clock just started, a reset): on the edge
+                d->due[k] = at + off;
+                d->due_steps[k] = d->steps;
+                d->due_pattern[k] = pattern;
+                d->due_pos[k] = pos;
+                d->due_roll[k] = roll[k];
+            }
+            plan_early(d, swing);
         }
-        if (d->due >= 0 && at >= d->due) fire(d);
         for (int k = 0; k < FW_DSEQ_TRACKS; ++k) {
+            if (d->due[k] >= 0 && at >= d->due[k]) fire_due(d, k);
+            if (d->early_at[k] >= 0 && at >= d->early_at[k] && at > d->tr.last_edge) fire_early(d, k);
             m->out[FW_DSEQ_OUT_TRIG(k)][s] = d->trig_left[k] > 0 ? FW_GATE_HIGH_V : 0.0f;
             if (d->trig_left[k] > 0) --d->trig_left[k];
             m->out[FW_DSEQ_OUT_ACC(k)][s] = d->acc_v[k];

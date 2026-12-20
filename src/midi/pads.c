@@ -23,6 +23,7 @@ static const FwParamDesc k_params[FW_PADS_NUM_PARAMS] = {
     {"REPEAT", "|off|1/8|1/16|1/32|1/8T|1/16T|1/32T", 0.0f, 6.0f, 0.0f, FW_CURVE_STEP, 0.0f},
     {"RECORD", "on/off", 0.0f, 1.0f, 0.0f, FW_CURVE_STEP, 0.0f},
     {"QUANTIZE", "on/off", 0.0f, 1.0f, 1.0f, FW_CURVE_STEP, 0.0f},
+    {"FREE", "on/off", 0.0f, 1.0f, 0.0f, FW_CURVE_STEP, 0.0f},
 };
 
 // General MIDI drum notes, pads 1-16 (bottom-left first).
@@ -188,6 +189,7 @@ static void pads_process(FwModule* m, int n) {
     const int repeat = (int)lroundf(fw_param_advance(&m->params[FW_PADS_P_REPEAT], n));
     fw_param_advance(&m->params[FW_PADS_P_RECORD], n);
     fw_param_advance(&m->params[FW_PADS_P_QUANTIZE], n);
+    fw_param_advance(&m->params[FW_PADS_P_FREE], n);
     const int units = fw_pads_repeat_units(repeat);
     if (units != p->prev_units) p->prev_cell = -1, p->prev_units = units;
     const float* clk = m->in[FW_PADS_IN_CLOCK];

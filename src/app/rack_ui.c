@@ -398,6 +398,15 @@ static bool is_hover(const RackUi* r, int id, int widget) {
     return r->hover.node == id && r->hover.widget == widget;
 }
 
+// Where a choice name over a knob starts: centred over it, but kept inside the panel.
+static float choice_x(const RackUi* r, const FwNode* n, float cx, float tw) {
+    const RkRect pr = rk_node_rect(n);
+    const float z = r->view.zoom, left = rk_to_screen(&r->view, (RkVec){pr.x, pr.y}).x;
+    const float lo = left + 2 * z, hi = left + (pr.w - 2) * z - tw;
+    float x = cx - tw / 2;
+    return x > hi ? hi : x < lo ? lo : x;
+}
+
 static void draw_knob(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k, Vector2 c) {
     const float z = r->view.zoom;
     const FwKnobSize ks = fw_panel_knob_size(n->type, w);
@@ -421,16 +430,12 @@ static void draw_knob(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k,
             char buf[24];
             fw_param_format(d, fw_param_target_value(p), buf, sizeof buf);
             const int fs = (int)lroundf(7.5f * z);
-            an_text(buf, c.x - an_text_width(buf, fs) / 2, c.y - (a1 + 3) * z - fs, fs, accent);
+            an_text(buf, choice_x(r, n, c.x, an_text_width(buf, fs)), c.y - (a1 + 3) * z - fs, fs, accent);
         }
-        if (hot) {
+        if (hot) { // a small hardware display over the knob
             char buf[32];
             fw_param_format(d, fw_param_target_value(p), buf, sizeof buf);
-            const float tw = an_text_width(buf, 12);
-            const Rectangle tag = {c.x - tw / 2 - 5, c.y - (a1 * z) - 20, tw + 10, 17};
-            DrawRectangleRec(tag, (Color){10, 10, 11, 235});
-            DrawRectangleLinesEx(tag, 1.0f, Fade(accent, 0.6f));
-            an_text(buf, tag.x + 5, tag.y + 2, 12, accent);
+            an_value_tag(c, a1 * z, buf, accent);
         }
         return;
     }
@@ -444,7 +449,7 @@ static void draw_knob(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k,
         char buf[24];
         fw_param_format(d, fw_param_target_value(p), buf, sizeof buf);
         const int fs = (int)(7 * z);
-        DrawText(buf, (int)(c.x - MeasureText(buf, fs) / 2.0f), (int)(c.y - (t1 + 3) * z - fs), fs, accent);
+        DrawText(buf, (int)choice_x(r, n, c.x, (float)MeasureText(buf, fs)), (int)(c.y - (t1 + 3) * z - fs), fs, accent);
     }
     if (hot) { // the value, in a little tag over the knob
         char buf[32];
@@ -525,6 +530,12 @@ static void draw_meter(RackUi* r, const FwNode* n, const FwPanelWidget* w, doubl
     const RkRect pr = rk_node_rect(n);
     const RkVec tl = rk_to_screen(&r->view, (RkVec){pr.x + w->x, pr.y + w->y});
     const float z = r->view.zoom, bw = (w->w / 2 - 6) * z;
+    if (analog_on(r, n)) {
+        an_meter((Rectangle){tl.x + 4 * z, tl.y + 2 * z, bw, (w->h - 4) * z}, l->meter[0], l->hold[0], z);
+        an_meter((Rectangle){tl.x + w->w * z / 2 + 2 * z, tl.y + 2 * z, bw, (w->h - 4) * z}, l->meter[1], l->hold[1], z);
+        if (now < l->limit_until) DrawRectangle((int)tl.x, (int)tl.y, (int)(w->w * z), (int)fmaxf(2, 3 * z), (Color){240, 70, 56, 255});
+        return;
+    }
     ui_meter((Rectangle){tl.x + 4 * z, tl.y + 2 * z, bw, (w->h - 4) * z}, l->meter[0], l->hold[0]);
     ui_meter((Rectangle){tl.x + w->w * z / 2 + 2 * z, tl.y + 2 * z, bw, (w->h - 4) * z}, l->meter[1], l->hold[1]);
     if (now < l->limit_until) DrawRectangle((int)tl.x, (int)tl.y, (int)(w->w * z), (int)fmaxf(2, 3 * z), UI_REC);
@@ -552,7 +563,9 @@ static void draw_grid(RackUi* r, const FwNode* n, const FwPanelWidget* w) {
     const RkRect pr = rk_node_rect(n);
     const float z = r->view.zoom;
     const int rows = rk_grid_rows(w->index);
-    const Color on_col = UI_FERN, acc_col = UI_WARN, slide_col = {127, 184, 224, 255};
+    const bool analog = analog_on(r, n);
+    const Color on_col = analog ? (Color){110, 222, 110, 255} : UI_FERN, acc_col = analog ? (Color){244, 184, 64, 255} : UI_WARN,
+                slide_col = {127, 184, 224, 255};
     for (int row = 0; row < rows; ++row) {
         const int play = rk_grid_playhead(n->m, w->index, row);
         for (int col = 0; col < RK_GRID_COLS; ++col) {
@@ -562,6 +575,35 @@ static void draw_grid(RackUi* r, const FwNode* n, const FwPanelWidget* w) {
             const Rectangle c = {tl.x + 1.0f * z, tl.y + 1.0f * z, (wd - 2.0f) * z, (ht - 2.0f) * z};
             const RkCellView v = rk_grid_cell_view(n->m, w->index, row, col);
             const bool beat = col % 4 == 0;
+            if (analog) { // lit hardware keys; STEP SEQ's pitch row: LED columns
+                const float alpha = (v.in_length ? 1.0f : 0.35f) * (v.muted ? 0.35f : 1.0f) * (0.35f + 0.65f * v.prob / 100.0f);
+                const Rectangle k = {c.x + 0.8f * z, c.y + 0.8f * z, c.width - 1.6f * z, c.height - 1.6f * z};
+                if (w->index == FW_GRID_DRUM_SEQ) {
+                    an_step_key(k, z, beat, v.in_length, v.accent ? acc_col : on_col, v.on ? alpha : 0.0f, col == play);
+                } else if (row == 0) {
+                    an_pitch_leds(c, z, v.pitch, FW_STEP_PITCH_MAX, v.on, alpha, on_col, col == play);
+                    if (z >= 0.9f && v.on) {
+                        const char* t = TextFormat("%+d", v.pitch);
+                        const int fs = (int)lroundf(8 * z);
+                        an_text(t, c.x + c.width / 2 - an_text_width(t, fs) / 2, c.y + 1 * z, fs, (Color){226, 222, 206, 255});
+                    }
+                } else {
+                    const int lit = row == 1 ? v.on : row == 2 ? v.accent : v.slide;
+                    an_step_key(k, z, beat, v.in_length, row == 1 ? on_col : row == 2 ? acc_col : slide_col,
+                                lit ? (row == 1 ? alpha : 1.0f) : 0.0f, col == play);
+                    if (row == 1 && v.ratchet > 1)
+                        for (int q = 0; q < v.ratchet; ++q)
+                            DrawCircleV((Vector2){k.x + k.width * (q + 0.5f) / v.ratchet, k.y + k.height - 3 * z}, 1.6f * z, (Color){12, 14, 13, 255});
+                }
+                if (v.nudge && (w->index == FW_GRID_DRUM_SEQ || row == 1)) {
+                    const float cx = c.x + c.width / 2, len = (float)v.nudge / (float)-FW_SEQ_NUDGE_MIN * (c.width / 2);
+                    const float th = fmaxf(1.5f, 2.0f * z), y0 = c.y + c.height - th - 1.0f * z;
+                    const Color nc = {236, 214, 120, 255};
+                    DrawRectangleRec((Rectangle){len < 0 ? cx + len : cx, y0, fabsf(len) + 1.0f, th}, nc);
+                    DrawRectangleRec((Rectangle){cx + len - (len < 0 ? 0.0f : th), y0 - 3.0f * z, th, th + 3.0f * z}, nc);
+                }
+                continue;
+            }
             Color bg = beat ? (Color){44, 49, 46, 255} : (Color){34, 38, 36, 255};
             if (!v.in_length) bg = (Color){22, 24, 23, 255};
             DrawRectangleRec(c, bg);
@@ -642,6 +684,35 @@ static void draw_pads(RackUi* r, const FwNode* n, const FwPanelWidget* w, double
         const RkVec tl = rk_to_screen(&r->view, (RkVec){pr.x + x, pr.y + y});
         const Rectangle c = {tl.x + 2.5f * z, tl.y + 2.5f * z, (wd - 5.0f) * z, (ht - 5.0f) * z};
         const bool jack = pad < FW_PADS_JACKS;
+        const bool held_ = (r->mode == RACK_PADS && r->pads_id == n->id && r->pads_pad == pad) || (keys && (r->key_pads_down >> pad) & 1u);
+        if (analog_on(r, n)) {
+            const float fl = l->until[pad] > now ? (float)((l->until[pad] - now) / 0.18) * (0.35f + 0.65f * l->vel[pad] / 127.0f) : 0.0f;
+            an_pad(c, z, jack, fl, l->vel[pad] >= RK_PADS_ACCENT_VEL ? (Color){244, 184, 64, 255} : (Color){227, 155, 79, 255},
+                   learning == pad ? 2 : held_ ? 1 : 0, 0.5f + 0.5f * sinf((float)now * 9.0f));
+            if (z < 0.55f) continue;
+            const int fk = (int)lroundf(12 * z), fs = (int)lroundf(fmaxf(7.0f, 8.0f * z));
+            const Color txt = {226, 222, 206, 255}, dim = {176, 174, 162, 255};
+            an_text(rk_pads_key_label(pad), c.x + 4 * z, c.y + 3 * z, fk, keys ? txt : dim);
+            char lab[40];
+            rk_pads_label(&r->engine->graph, n->id, pad, lab, sizeof lab);
+            if (learning == pad) snprintf(lab, sizeof lab, "play a note");
+            if (lab[0]) {
+                float tw = an_text_width(lab, fs);
+                while (tw > c.width - 4 * z && strlen(lab) > 3) {
+                    lab[strlen(lab) - 3] = '\0';
+                    strcat(lab, "..");
+                    tw = an_text_width(lab, fs);
+                }
+                an_text(lab, c.x + c.width / 2 - tw / 2, c.y + c.height / 2 - fs / 2.0f + 2 * z, fs, txt);
+            }
+            char note[12];
+            const uint32_t word = fw_data_get(&p->m, pad);
+            fw_midi_note_name(fw_pads_note(word), note, sizeof note);
+            an_text(note, c.x + c.width - an_text_width(note, fs) - 4 * z, c.y + c.height - fs - 3 * z, fs, dim);
+            if (fw_pads_track(word))
+                an_text(TextFormat("T%d", fw_pads_track(word)), c.x + 4 * z, c.y + c.height - fs - 3 * z, fs, (Color){110, 222, 110, 220});
+            continue;
+        }
         DrawRectangleRounded(c, 0.12f, 6, jack ? (Color){52, 50, 46, 255} : (Color){42, 42, 40, 255});
         if (l->until[pad] > now) { // lit: brighter for a harder hit
             const float a = (float)((l->until[pad] - now) / 0.18) * (0.35f + 0.65f * l->vel[pad] / 127.0f);
@@ -818,6 +889,19 @@ static void draw_ft_latency(RackUi* r, const FwNode* n, const FwPanelWidget* w) 
     const RkVec tl = rk_to_screen(&r->view, (RkVec){nr.x + w->x, nr.y + w->y});
     const FwFreeTime* f = (const FwFreeTime*)n->m;
     const char* t = TextFormat("LATENCY %.1f ms", fw_free_time_latency_ms(f));
+    if (analog_on(r, n)) {
+        int fs = (int)lroundf(9 * z);
+        while (fs > 6 && an_text_width(t, fs) > (w->w - 8) * z) --fs;
+        an_display_text(t, tl.x + w->w * z / 2, tl.y + 2 * z, fs, true);
+        const int lit = fw_free_time_early_clipped(f);
+        const char* c = "EARLY CLIPPED";
+        int cs = (int)lroundf(8 * z);
+        while (cs > 5 && an_text_width(c, cs) + 10 * z > (w->w - 8) * z) --cs;
+        const float cw = an_text_width(c, cs) + 10 * z, cx = tl.x + (w->w * z - cw) / 2, cy = tl.y + (w->h - 3) * z - cs;
+        an_light((Vector2){cx + 3 * z, cy + cs / 2.0f}, z * 0.65f, lit ? 1.0f : 0.0f, (Color){240, 70, 56, 255});
+        an_text(c, cx + 10 * z, cy, cs, lit ? (Color){255, 120, 96, 255} : (Color){110, 80, 52, 255});
+        return;
+    }
     int fs = (int)(8 * z);
     while (fs > 5 && MeasureText(t, fs) > (w->w - 8) * z) --fs;
     DrawText(t, (int)(tl.x + (w->w * z - MeasureText(t, fs)) / 2), (int)(tl.y + 2 * z), fs, UI_WARN);
@@ -841,6 +925,33 @@ static void draw_readout(RackUi* r, const FwNode* n, const FwPanelWidget* w) {
     const float z = r->view.zoom;
     const RkVec tl = rk_to_screen(&r->view, (RkVec){nr.x + w->x, nr.y + w->y});
     const float cx = tl.x + w->w * z / 2;
+    if (analog_on(r, n)) { // the backlit display
+        const int PX10 = (int)lroundf(10 * z), PX9 = (int)lroundf(9 * z);
+        if (!pr.patched) {
+            an_display_text("patch a pitch", cx, tl.y + 58 * z, PX10, false);
+            return;
+        }
+        char name[16];
+        float cents;
+        fw_pitch_name(pr.volts, pr.a_hz, name, sizeof name, &cents);
+        const bool in_tune = fabsf(cents) < 3.0f;
+        an_display_text(name, cx, tl.y + 6 * z, (int)lroundf(26 * z), true);
+        an_display_text(TextFormat("%+.1f ct", cents), cx, tl.y + 36 * z, (int)lroundf(11 * z), in_tune);
+        // A row of LEDs, -50 .. +50 cents: lit at the reading, the middle one green when in tune.
+        const int nled = 11;
+        const float bx = tl.x + 8 * z, bw = (w->w - 16) * z, by = tl.y + 54 * z;
+        const int at = (int)lroundf((0.5f + fmaxf(-0.5f, fminf(0.5f, cents / 100.0f))) * (nled - 1));
+        for (int i = 0; i < nled; ++i) {
+            const Color col = i == nled / 2 ? (Color){110, 222, 110, 255} : (Color){255, 190, 96, 255};
+            an_light((Vector2){bx + bw * i / (nled - 1), by}, z * 0.55f, i == at ? 1.0f : 0.0f, col);
+        }
+        an_display_text(TextFormat("%.2f Hz", fw_pitch_hz(pr.volts)), cx, tl.y + 70 * z, PX9, false);
+        an_display_text(TextFormat("A = %.1f Hz", pr.a_hz), cx, tl.y + 84 * z, PX9, false);
+        an_display_text(pr.degree >= 0 ? TextFormat("degree %d of %d", pr.degree, pr.n_degrees) : "no notes mapped", cx, tl.y + 104 * z,
+                        (int)lroundf(11 * z), true);
+        an_display_text(TextFormat("%+.1f ct off it", pr.deg_cents), cx, tl.y + 122 * z, PX9, fabsf(pr.deg_cents) < 3.0f);
+        return;
+    }
     if (!pr.patched) {
         const char* t = "patch a pitch";
         DrawText(t, (int)(cx - MeasureText(t, (int)(8 * z)) / 2), (int)(tl.y + 60 * z), (int)(8 * z), UI_TEXT_DIM);
@@ -876,6 +987,12 @@ static void draw_scale(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k
         const RkRect pr = rk_node_rect(n);
         const float z = r->view.zoom;
         const RkVec tl = rk_to_screen(&r->view, (RkVec){pr.x + w->x, pr.y + w->y});
+        if (analog_on(r, n)) {
+            const int fs = (int)lroundf(10 * z);
+            an_text("RESEED", tl.x + (w->w * z - an_text_width("RESEED", fs)) / 2, tl.y + (w->h * z - fs) / 2, fs, (Color){226, 222, 206, 255});
+            if (is_hover(r, n->id, k)) DrawRectangleLinesEx((Rectangle){tl.x, tl.y, w->w * z, w->h * z}, 1.5f, (Color){255, 190, 96, 160});
+            return;
+        }
         const int fs = (int)(9 * z);
         DrawText("RESEED", (int)(tl.x + (w->w * z - MeasureText("RESEED", fs)) / 2), (int)(tl.y + (w->h * z - fs) / 2), fs,
                  UI_TEXT);
@@ -887,6 +1004,16 @@ static void draw_scale(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k
     const RkRect pr = rk_node_rect(n);
     const float z = r->view.zoom;
     const RkVec tl = rk_to_screen(&r->view, (RkVec){pr.x + w->x, pr.y + w->y});
+    if (analog_on(r, n)) { // the backlit display, small arrows either side
+        int fs = (int)lroundf(10 * z);
+        while (fs > 6 && an_text_width(name, fs) > (w->w - 22) * z) --fs;
+        an_display_text(name, tl.x + w->w * z / 2, tl.y + (w->h * z - fs) / 2, fs, true);
+        const float ay = tl.y + w->h * z / 2, aw = 3.0f * z;
+        const Color ac = is_hover(r, n->id, k) ? (Color){255, 190, 96, 255} : (Color){160, 112, 58, 255};
+        DrawTriangle((Vector2){tl.x + 5 * z, ay}, (Vector2){tl.x + 5 * z + aw, ay + aw}, (Vector2){tl.x + 5 * z + aw, ay - aw}, ac);
+        DrawTriangle((Vector2){tl.x + (w->w - 5) * z, ay}, (Vector2){tl.x + (w->w - 5) * z - aw, ay - aw}, (Vector2){tl.x + (w->w - 5) * z - aw, ay + aw}, ac);
+        return;
+    }
     int fs = (int)(9 * z);
     while (fs > 5 && MeasureText(name, fs) > (w->w - 20) * z) --fs;
     DrawText(name, (int)(tl.x + (w->w * z - MeasureText(name, fs)) / 2), (int)(tl.y + (w->h * z - fs) / 2), fs, UI_TEXT);
@@ -909,8 +1036,15 @@ static void draw_gamepad(RackUi* r, const FwNode* n, const FwPanelWidget* w, int
     const Color lit = {240, 186, 70, 255};
     switch (w->index) {
     case FW_GPW_NAME: {
-        int fs = (int)(9 * z);
         const char* t = TextFormat("%s   (click: choose the controller)", g->status);
+        if (analog_on(r, n)) {
+            int fs = (int)lroundf(10 * z);
+            while (fs > 6 && an_text_width(t, fs) > (w->w - 10) * z) --fs;
+            an_text(t, tl.x + 5 * z, tl.y + (w->h * z - fs) / 2, fs, connected ? (Color){255, 190, 96, 255} : (Color){160, 112, 58, 255});
+            if (is_hover(r, n->id, k)) DrawRectangleLinesEx(box, 1.5f, (Color){255, 190, 96, 160});
+            break;
+        }
+        int fs = (int)(9 * z);
         while (fs > 5 && MeasureText(t, fs) > (w->w - 8) * z) --fs;
         DrawText(t, (int)(tl.x + 4 * z), (int)(tl.y + (w->h * z - fs) / 2), fs, connected ? UI_FERN : UI_TEXT_DIM);
         if (is_hover(r, n->id, k)) DrawRectangleLinesEx(box, 1.5f, UI_TEXT_DIM);

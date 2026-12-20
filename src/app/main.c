@@ -838,6 +838,21 @@ static void set_theme(App* a, RkTheme t) {
     if (a->persist) rk_theme_save(a->midi.path, t);
 }
 
+// Every panel's labels and choice names at 100%, both themes (smoke,
+// FERNWIRE_LABEL_CHECK): prints the overlaps, returns how many.
+static int label_check(void) {
+    static char rep[16384];
+    int total = 0;
+    for (int flat = 0; flat < 2; ++flat) {
+        const int n = an_check_labels(flat, rep, sizeof rep);
+        printf("smoke: label check %s at 100%%: %d overlaps in %d panel types%s\n", flat ? "FLAT" : "ANALOG", n, fw_registry_count(),
+               n ? ":" : "");
+        if (n) fputs(rep, stdout);
+        total += n;
+    }
+    return total;
+}
+
 static void set_on_top(App* a, bool on) {
     a->on_top = on;
     if (on) SetWindowState(FLAG_WINDOW_TOPMOST);
@@ -1413,6 +1428,11 @@ int main(void) {
         gamepad_ui_init(&a->gamepad, &g_engine, &a->rack, a->persist, a->midi.path);
     }
     window_restore(a);
+    if (getenv("FERNWIRE_LABEL_CHECK")) { // just the label check, then exit
+        const int bad = label_check();
+        CloseWindow();
+        return bad ? 1 : 0;
+    }
     // The look: the settings' (default ANALOG); FERNWIRE_THEME for a run (smoke, bench), not saved.
     a->rack.theme = a->persist ? rk_theme_load(a->midi.path) : RK_THEME_DEFAULT;
     if (getenv("FERNWIRE_THEME")) a->rack.theme = rk_theme_parse(getenv("FERNWIRE_THEME"));
@@ -1663,6 +1683,21 @@ int main(void) {
                 set_theme(a, rk_theme_next(a->rack.theme));
                 printf("smoke: THEME %s -> FLAT (%d panels re-rendered) -> %s | panel font %s\n", rk_theme_name(RK_THEME_DEFAULT),
                        flat_renders, rk_theme_name(a->rack.theme), an_font_name());
+                label_check();
+            }
+            if (frame == 107) { // the knob value tag: hover the VCO's COARSE (screenshot at 109)
+                const FwNode* vn = fw_graph_find_type(&g_engine.graph, "VCO");
+                const FwPanelLayout* vl = vn ? rk_panel(vn->type) : NULL;
+                for (int k = 0; vl && k < vl->n; ++k)
+                    if (vl->w[k].kind == FW_W_KNOB && vl->w[k].index == 0) {
+                        const RkVec sc = rk_to_screen(&a->rack.view, rk_widget_world(vn, &vl->w[k]));
+                        a->rack.use_fake_mouse = true;
+                        a->rack.fake_mouse = (Vector2){sc.x, sc.y};
+                    }
+            }
+            if (frame == 109) {
+                TakeScreenshot(TextFormat("%s-knobtag.png", shot_base));
+                a->rack.use_fake_mouse = false;
             }
             if (frame == 120) TakeScreenshot(TextFormat("%s-browser.png", shot_base));
             if (frame == 132) TakeScreenshot(TextFormat("%s-graph.png", shot_base));

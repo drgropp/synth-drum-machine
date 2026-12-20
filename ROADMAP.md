@@ -220,8 +220,10 @@ Each milestone ends with all tests passing and a commit.
   slider switches, rubber pads; rails with holes; crisp 1x TrueType text.
 - Static art cached (panel art 2x, text 1x, the rail strip): 32 modules /
   58 cables at 60 fps in both themes (README: frame times).
-- Not yet in the style: the contents of the step grids, meters, choosers
-  and readouts.
+- Polish: grids, meter, choosers and readouts restyled (LED keys, LED
+  ladder, backlit displays); the knob value tag; a label-overlap check in
+  smoke (0 overlaps at 100% in both themes after fixing FREE TIME, MERGE,
+  MIDI-CV, MIXER, LFO, EPIANO).
 
 ## 11. Recreation modules
 - Modules that recreate the sound and behavior of instruments I like, with

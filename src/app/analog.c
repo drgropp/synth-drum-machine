@@ -23,6 +23,8 @@ static Color with_a(Color c, float a) { return rgba(c.r, c.g, c.b, (int)(255 * f
 #define AN_POINTER rgba(238, 234, 222, 255)
 #define AN_HOLE rgba(9, 9, 10, 255)
 #define AN_RACK rgba(11, 11, 12, 255)
+#define AN_LCD rgba(255, 190, 96, 255) // backlit display text: amber
+#define AN_LCD_DIM rgba(160, 112, 58, 255)
 
 static uint32_t hash32(uint32_t x) {
     x ^= x >> 16, x *= 0x7feb352du, x ^= x >> 15, x *= 0x846ca68bu, x ^= x >> 16;
@@ -206,6 +208,14 @@ static void recess(Rectangle r, float s, float round_, Color fill) {
     DrawRectangleRec((Rectangle){r.x + 1 * s, r.y, r.width - 2 * s, 1.2f * s}, rgba(0, 0, 0, 120)); // shade at the top
 }
 
+// A small backlit display: dark amber glass in a recess, a faint gloss.
+static void glass(Rectangle r, float s) {
+    recess(r, s, 0.08f, rgba(14, 10, 6, 255));
+    DrawRectangleGradientV((int)(r.x + 1 * s), (int)(r.y + 1 * s), (int)(r.width - 2 * s), (int)(r.height - 2 * s), rgba(40, 28, 14, 255),
+                           rgba(20, 14, 8, 255));
+    DrawRectangleRec((Rectangle){r.x + 2 * s, r.y + 1.5f * s, r.width - 4 * s, fminf(r.height * 0.35f, 6 * s)}, rgba(255, 230, 190, 10));
+}
+
 static void knob_art(Vector2 c, float s, FwKnobSize size) {
     const float r = fw_panel_knob_r(size);
     float t0, t1;
@@ -318,7 +328,11 @@ void an_panel_art(const FwNode* n, float s, int w_px, int h_px, Color accent) {
         case FW_W_GAMEPAD: {
             const float pad = w->kind == FW_W_GRID ? 3.0f : 0.0f;
             const Rectangle br = {(w->x - pad) * s, (w->y - pad) * s, (w->w + 2 * pad) * s, (w->h + 2 * pad) * s};
-            recess(br, s, w->kind == FW_W_GAMEPAD ? 0.12f : 0.05f, rgba(10, 11, 11, 255));
+            if (w->kind == FW_W_READOUT || (w->kind == FW_W_GAMEPAD && w->index == FW_GPW_NAME)) {
+                glass(br, s);
+                break;
+            }
+            recess(br, s, w->kind == FW_W_GAMEPAD ? 0.12f : 0.05f, w->kind == FW_W_METER ? rgba(6, 6, 7, 255) : rgba(10, 11, 11, 255));
             if (w->kind == FW_W_GAMEPAD && (w->index == FW_GPW_LSTICK || w->index == FW_GPW_RSTICK)) {
                 const Vector2 sc = {br.x + br.width / 2, br.y + br.height / 2};
                 DrawRing(sc, br.width / 2 - 4 * s, br.width / 2 - 3 * s, 0, 360, 48, rgba(70, 72, 76, 255));
@@ -327,8 +341,12 @@ void an_panel_art(const FwNode* n, float s, int w_px, int h_px, Color accent) {
             }
             break;
         }
-        case FW_W_SCALE: { // a push button with a bevel
+        case FW_W_SCALE: { // a chooser: a backlit display; RESEED: a push button with a bevel
             const Rectangle br = {w->x * s, w->y * s, w->w * s, w->h * s};
+            if (w->index != FW_SCW_RESEED) {
+                glass(br, s);
+                break;
+            }
             DrawRectangleRounded((Rectangle){br.x + 0.8f * s, br.y + 1.4f * s, br.width, br.height}, 0.25f, 6, rgba(0, 0, 0, 120));
             DrawRectangleRounded(br, 0.25f, 6, rgba(40, 42, 45, 255));
             DrawRectangleRounded((Rectangle){br.x + 1 * s, br.y + 1 * s, br.width - 2 * s, br.height * 0.5f}, 0.35f, 6, rgba(255, 255, 255, 16));
@@ -607,4 +625,252 @@ void an_cable_pass(int pass, Vector2 a, Vector2 c1, Vector2 c2, Vector2 b, float
         }
         break;
     }
+}
+
+// ---------------------------------------------------------------- windows: steps, pads, meter, displays
+
+static Color dim_of(Color c, float k) { return rgba((int)(c.r * k), (int)(c.g * k), (int)(c.b * k), c.a); }
+
+void an_step_key(Rectangle c, float z, bool beat, bool in_length, Color lit, float lit_a, bool play) {
+    // A small square key: bevelled body; lit, its face glows in the LED colour.
+    const Color body = !in_length ? rgba(24, 25, 27, 255) : beat ? rgba(52, 54, 58, 255) : rgba(42, 44, 47, 255);
+    DrawRectangleRec(c, body);
+    DrawRectangleRec((Rectangle){c.x, c.y, c.width, fmaxf(1.0f, 1.0f * z)}, rgba(255, 255, 255, in_length ? 30 : 12));
+    DrawRectangleRec((Rectangle){c.x, c.y + c.height - fmaxf(1.0f, 1.2f * z), c.width, fmaxf(1.0f, 1.2f * z)}, rgba(0, 0, 0, 110));
+    if (lit_a > 0.01f) {
+        const float in = fmaxf(1.0f, 1.6f * z);
+        DrawRectangleRec((Rectangle){c.x - in, c.y - in, c.width + 2 * in, c.height + 2 * in}, with_a(lit, 0.16f * lit_a)); // glow
+        DrawRectangleRec((Rectangle){c.x + in * 0.5f, c.y + in * 0.5f, c.width - in, c.height - in}, with_a(mixc(body, lit, 0.85f), lit_a));
+        DrawRectangleRec((Rectangle){c.x + c.width * 0.25f, c.y + c.height * 0.22f, c.width * 0.5f, c.height * 0.3f},
+                         with_a(mixc(lit, WHITE, 0.45f), 0.55f * lit_a)); // the hot middle
+    }
+    if (play) { // the playhead: a warm white LED edge
+        const float t = fmaxf(1.0f, 1.6f * z);
+        const Color pc = rgba(255, 240, 210, 230);
+        DrawRectangleRec((Rectangle){c.x - t, c.y - t, c.width + 2 * t, t}, pc);
+        DrawRectangleRec((Rectangle){c.x - t, c.y + c.height, c.width + 2 * t, t}, pc);
+        DrawRectangleRec((Rectangle){c.x - t, c.y, t, c.height}, pc);
+        DrawRectangleRec((Rectangle){c.x + c.width, c.y, t, c.height}, pc);
+    }
+}
+
+void an_pitch_leds(Rectangle c, float z, int pitch, int pitch_max, bool on, float alpha, Color col, bool play) {
+    // A column of LEDs up (or down) from the middle: one per step of a
+    // fixed share of the range.
+    DrawRectangleRec(c, rgba(14, 14, 15, 255));
+    const float mid = c.y + c.height / 2, seg = fmaxf(2.0f, 3.0f * z), gap = fmaxf(1.0f, 1.0f * z);
+    const int n = (int)((c.height / 2) / (seg + gap));
+    const float frac = pitch_max ? (float)pitch / (float)pitch_max : 0.0f;
+    const int lit = (int)ceilf(fabsf(frac) * n - 0.001f);
+    for (int i = 0; i < n; ++i)
+        for (int e = 0; e < 2; ++e) {
+            const bool is = (e == 0) == (pitch >= 0) && i < lit;
+            const float y = e == 0 ? mid - gap / 2 - (i + 1) * (seg + gap) + gap : mid + gap / 2 + i * (seg + gap);
+            const Color cc = is ? with_a(on ? col : rgba(170, 168, 156, 255), on ? alpha : 0.5f) : rgba(30, 32, 30, 255);
+            DrawRectangleRec((Rectangle){c.x + 2 * z, y, c.width - 4 * z, seg}, cc);
+        }
+    DrawRectangleRec((Rectangle){c.x, mid - 0.5f, c.width, 1}, rgba(90, 88, 80, 255));
+    if (play) DrawRectangleLinesEx((Rectangle){c.x - 1, c.y - 1, c.width + 2, c.height + 2}, fmaxf(1.0f, 1.4f * z), rgba(255, 240, 210, 200));
+}
+
+void an_pad(Rectangle c, float z, bool jack, float flash, Color flash_col, int edge, float pulse) {
+    // A rubber pad: soft body, a sheen at the top; hit, it lights from inside.
+    DrawRectangleRounded((Rectangle){c.x + 0.6f * z, c.y + 1.4f * z, c.width, c.height}, 0.14f, 4, rgba(0, 0, 0, 120));
+    const Color body = jack ? rgba(60, 57, 52, 255) : rgba(48, 47, 45, 255);
+    DrawRectangleRounded(c, 0.14f, 4, body);
+    DrawRectangleRounded((Rectangle){c.x + 2 * z, c.y + 1.5f * z, c.width - 4 * z, c.height * 0.4f}, 0.25f, 4, rgba(255, 255, 255, 12));
+    if (flash > 0.01f) {
+        DrawRectangleRounded(c, 0.14f, 4, with_a(flash_col, 0.75f * flash));
+        DrawRectangleRounded((Rectangle){c.x + c.width * 0.2f, c.y + c.height * 0.2f, c.width * 0.6f, c.height * 0.6f}, 0.4f, 4,
+                             with_a(mixc(flash_col, WHITE, 0.5f), 0.45f * flash));
+    }
+    const Color ec = edge == 2 ? with_a(rgba(127, 184, 224, 255), 0.4f + 0.6f * pulse) : edge == 1 ? rgba(255, 244, 220, 255) : rgba(20, 20, 21, 255);
+    DrawRectangleRoundedLinesEx(c, 0.14f, 4, edge ? 2.0f * z : fmaxf(1.0f, z), ec);
+}
+
+static float meter_frac(float db) {
+    const float f = (db + 60.0f) / 60.0f; // -60 .. 0 dB (as the FLAT meter)
+    return f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
+}
+
+void an_meter(Rectangle r, float level, float hold, float z) {
+    // An LED ladder: green to -12 dB, amber to -3, red above; the peak hold LED stays lit.
+    const float f = meter_frac(level > 1e-6f ? 20.0f * log10f(level) : -120.0f);
+    const float hf = hold > 1e-6f ? meter_frac(20.0f * log10f(hold)) : -1.0f;
+    const int segs = 24;
+    const float sh = r.height / segs, gap = fmaxf(1.0f, 1.4f * z);
+    for (int i = 0; i < segs; ++i) {
+        const float sf = (i + 0.5f) / segs, sdb = sf * 60.0f - 60.0f;
+        const Color col = sdb > -3.0f ? rgba(240, 70, 56, 255) : sdb > -12.0f ? rgba(244, 184, 64, 255) : rgba(110, 222, 110, 255);
+        const bool on = sf <= f || (hf >= 0 && fabsf(sf - hf) < 0.5f / segs);
+        const Rectangle led = {r.x + 1.5f * z, r.y + r.height - (i + 1) * sh + gap / 2, r.width - 3 * z, sh - gap};
+        if (on) {
+            DrawRectangleRec((Rectangle){led.x - 1.2f * z, led.y - 1.0f * z, led.width + 2.4f * z, led.height + 2.0f * z}, with_a(col, 0.18f));
+            DrawRectangleRec(led, col);
+            DrawRectangleRec((Rectangle){led.x, led.y, led.width, fmaxf(1.0f, led.height * 0.35f)}, with_a(mixc(col, WHITE, 0.5f), 0.6f));
+        } else {
+            DrawRectangleRec(led, dim_of(col, 0.16f));
+        }
+    }
+}
+
+void an_display_text(const char* t, float cx, float y, int px, bool bright) {
+    if (!t) return;
+    an_text(t, cx - an_text_width(t, px) / 2, y, px, bright ? AN_LCD : AN_LCD_DIM);
+}
+
+void an_value_tag(Vector2 knob, float above, const char* t, Color accent) {
+    // A small hardware display on a stalk over the knob: bezel, amber glass, digits.
+    const int px = 12;
+    const float tw = an_text_width(t, px), w = tw + 12, h = 18;
+    const Rectangle r = {floorf(knob.x - w / 2), floorf(knob.y - above - h - 5), w, h};
+    DrawTriangle((Vector2){knob.x, r.y + h + 5}, (Vector2){knob.x + 5, r.y + h - 0.5f}, (Vector2){knob.x - 5, r.y + h - 0.5f}, rgba(6, 6, 7, 240));
+    DrawRectangleRec((Rectangle){r.x - 2, r.y - 2, r.width + 4, r.height + 4}, rgba(6, 6, 7, 240));
+    DrawRectangleGradientV((int)r.x, (int)r.y, (int)r.width, (int)r.height, rgba(44, 31, 15, 255), rgba(22, 15, 8, 255));
+    DrawRectangleRec((Rectangle){r.x, r.y + r.height - 2, r.width, 2}, with_a(accent, 0.8f));
+    an_text(t, r.x + 6, r.y + 2, px, AN_LCD);
+}
+
+// ---------------------------------------------------------------- label check (smoke)
+
+typedef struct {
+    float x0, y0, x1, y1;
+    int widget;
+    const char* what;
+} LRect;
+
+static const char* type_widget_text(const FwModuleType* t, const FwPanelWidget* w) {
+    if (w->text) return w->text;
+    const FwModuleClass* c = t->cls;
+    switch (w->kind) {
+    case FW_W_KNOB:
+    case FW_W_KNOB_SMALL:
+    case FW_W_SWITCH: return c->params[w->index].name;
+    case FW_W_IN: return c->inputs[w->index].name;
+    case FW_W_OUT: return c->outputs[w->index].name;
+    default: return NULL;
+    }
+}
+
+// The longest of a choice param's names ("|before|after|both").
+static void longest_choice(const char* unit, char* out, int len) {
+    out[0] = '\0';
+    if (!unit || unit[0] != '|') return;
+    const char* p = unit + 1;
+    while (*p) {
+        const char* e = strchr(p, '|');
+        const int n = e ? (int)(e - p) : (int)strlen(p);
+        if (n < len && n > (int)strlen(out)) memcpy(out, p, (size_t)n), out[n] = '\0';
+        if (!e) break;
+        p = e + 1;
+    }
+}
+
+int an_check_labels(int flat, char* report, int cap) {
+    static LRect lr[256];
+    static char choice_buf[64][24];
+    int problems = 0, used = 0;
+    if (cap > 0) report[0] = '\0';
+    for (int ti = 0; ti < fw_registry_count(); ++ti) {
+        const FwModuleType* t = fw_registry_at(ti);
+        const FwPanelLayout* p = rk_panel(t);
+        const FwNode fake = {.type = t, .m = NULL};
+        FwModule mod = {.cls = t->cls};
+        FwNode node = fake;
+        node.m = &mod;
+        const float W = p->hp * FW_HP_PX;
+        int nl = 0, nc = 0;
+        // Text: labels and choice names, as drawn at 100%.
+        for (int k = 0; k < p->n && nl < 250; ++k) {
+            const FwPanelWidget* w = &p->w[k];
+            const char* txt = type_widget_text(t, w);
+            float x = 0, y = 0, px = 8, tw = 0;
+            if (txt && label_at(&node, w, &x, &y)) {
+                if (flat) { // FLAT: the default font at 8 (lights 7), drawn at 2x
+                    px = w->kind == FW_W_LIGHT ? 7 : 8;
+                    tw = MeasureText(txt, (int)(px * 2)) / 2.0f;
+                    if (w->kind == FW_W_KNOB || w->kind == FW_W_KNOB_SMALL) {
+                        float t0, t1;
+                        fw_panel_knob_ring(fw_panel_knob_size(t, w), &t0, &t1);
+                        y = w->y + t1 + 3;
+                    } else if (w->kind == FW_W_SWITCH) y = w->y + FW_SWITCH_H / 2 + 4;
+                    else if (w->kind == FW_W_OUT) y = w->y - FW_OUT_BOX_TOP + 3;
+                    else if (w->kind == FW_W_IN) y = w->y - FW_JACK_R - 11;
+                    else if (w->kind == FW_W_LIGHT) y = w->y + FW_LIGHT_R + 4;
+                    else y = w->y - 4;
+                } else {
+                    const int ip = label_px(&node, p, k, txt, 1.0f);
+                    px = (float)((w->kind == FW_W_LIGHT || w->kind == FW_W_LABEL) && ip > 8 ? 8 : ip);
+                    tw = an_text_width(txt, (int)px);
+                }
+                lr[nl++] = (LRect){x - tw / 2, y, x + tw / 2, y + px * 0.8f, k, txt};
+            }
+            if (w->kind == FW_W_SCALE && nl < 250) { // the caption under a chooser / RESEED (both themes: 8 px at y + h + 3)
+                const char* st = w->index == FW_SCW_RESEED ? "GROOVE" : w->index == FW_SCW_KBM ? "KEY MAPPING"
+                                 : strcmp(t->name, "TUNING") == 0 ? "TUNING" : "SCALE";
+                const float sw = flat ? MeasureText(st, 16) / 2.0f : an_text_width(st, 8);
+                const float sx = w->x + w->w / 2.0f, sy = w->y + w->h + 3;
+                lr[nl++] = (LRect){sx - sw / 2, sy, sx + sw / 2, sy + 8 * 0.8f, k, st};
+            }
+            // A choice param's current name, over its knob / switch (the longest it can be).
+            const FwParamDesc* d = (w->kind == FW_W_KNOB || w->kind == FW_W_KNOB_SMALL || w->kind == FW_W_SWITCH) ? &t->cls->params[w->index] : NULL;
+            const bool shows = d && ((w->kind == FW_W_SWITCH && d->unit && d->unit[0] == '|') || w->show_choice);
+            if (shows && nc < 64) {
+                longest_choice(d->unit, choice_buf[nc], sizeof choice_buf[nc]);
+                if (choice_buf[nc][0]) {
+                    const float cpx = flat ? 7.0f : 8.0f; // (7.5 rounds to 8 at 100%)
+                    const float cw = flat ? MeasureText(choice_buf[nc], 7) : an_text_width(choice_buf[nc], 8);
+                    float top;
+                    if (w->kind == FW_W_SWITCH) top = w->y - FW_SWITCH_H / 2 - cpx - (flat ? 2 : 3);
+                    else {
+                        float t0, t1;
+                        fw_panel_knob_ring(fw_panel_knob_size(t, w), &t0, &t1);
+                        top = w->y - (t1 + 3) - cpx;
+                    }
+                    float cx0 = w->x - cw / 2; // (knobs: kept inside the panel, as drawn)
+                    if (w->kind != FW_W_SWITCH) cx0 = fmaxf(2.0f, fminf(cx0, W - 2 - cw));
+                    lr[nl++] = (LRect){cx0, top, cx0 + cw, top + cpx * 0.8f, k, choice_buf[nc]};
+                    ++nc;
+                }
+            }
+        }
+        const int n_text = nl;
+        // Widgets, as far as they're drawn (knobs to their ring).
+        for (int k = 0; k < p->n && nl < 256; ++k) {
+            const FwPanelWidget* w = &p->w[k];
+            float x, y, wd, ht;
+            fw_panel_widget_rect(t, w, &x, &y, &wd, &ht);
+            if (w->kind == FW_W_KNOB || w->kind == FW_W_KNOB_SMALL) {
+                float t0, t1;
+                fw_panel_knob_ring(fw_panel_knob_size(t, w), &t0, &t1);
+                x = w->x - t1, y = w->y - t1, wd = ht = 2 * t1;
+            } else if (w->kind == FW_W_IN) {
+                x = w->x - (FW_JACK_R + 2.2f), y = w->y - (FW_JACK_R + 2.2f), wd = ht = 2 * (FW_JACK_R + 2.2f);
+            } else if (w->kind == FW_W_LABEL) {
+                continue;
+            }
+            lr[nl++] = (LRect){x, y, x + wd, y + ht, k, NULL};
+        }
+        for (int i = 0; i < n_text; ++i) {
+            const LRect* a = &lr[i];
+            char line[160] = "";
+            if (a->x0 < 1.5f || a->x1 > W - 1.5f) snprintf(line, sizeof line, "%s: \"%s\" leaves the panel\n", t->name, a->what);
+            for (int j = 0; j < nl && !line[0]; ++j) {
+                const LRect* b = &lr[j];
+                if (j == i || b->widget == a->widget || (j < n_text && j < i)) continue;
+                const float ox = fminf(a->x1, b->x1) - fmaxf(a->x0, b->x0), oy = fminf(a->y1, b->y1) - fmaxf(a->y0, b->y0);
+                if (ox > 0.5f && oy > 0.5f) {
+                    const FwPanelWidget* bw = &p->w[b->widget];
+                    const char* bn = b->what ? b->what : type_widget_text(t, bw);
+                    snprintf(line, sizeof line, "%s: \"%s\" on %s \"%s\"\n", t->name, a->what, b->what ? "text" : "widget", bn ? bn : "?");
+                }
+            }
+            if (line[0]) {
+                ++problems;
+                const int l = (int)strlen(line);
+                if (used + l < cap) memcpy(report + used, line, (size_t)l + 1), used += l;
+            }
+        }
+    }
+    return problems;
 }

@@ -226,22 +226,40 @@ laptop (capped at 60 fps):
 
 | Theme | Zoom | Frame, avg | UI work, avg | UI work, p99 |
 |---|---|---|---|---|
-| ANALOG | fit (0.40) | 16.8–17.6 ms | 6.1–6.6 ms | 13–16 ms |
-| FLAT | fit (0.40) | 16.8–17.6 ms | 4.8–5.4 ms | 11–28 ms |
-| ANALOG | 100% | 17.6–17.7 ms | 6.7–7.6 ms | 14–28 ms |
-| FLAT | 100% | 17.1–18.2 ms | 6.2–6.3 ms | 16–21 ms |
+| ANALOG | fit (0.40) | 17.0–17.1 ms | 7.3–7.5 ms | 16–17 ms |
+| FLAT | fit (0.40) | 17.0–17.2 ms | 5.2–5.6 ms | 12 ms |
+| ANALOG | 100% | 17.8–17.9 ms | 8.6–9.1 ms | 23–28 ms |
+| FLAT | 100% | 17.2 ms | 6.3–6.5 ms | 21–23 ms |
 
-(Two runs each; p99 varies run to run on this machine.)
+(Two runs each, after the milestone 10 polish; p99 varies run to run on
+this machine.) A denser view, 100% over the all-types patch's grids,
+PADS and displays, runs at 18.2–18.8 ms (FLAT) and 19.2–22.1 ms (ANALOG):
+there the step grids cost about the same in both themes (about 2 ms) and
+ANALOG's extra is mostly the knob arcs' glow.
 `FERNWIRE_BENCH_VIEW="zoom x y"` and `FERNWIRE_BENCH_PATCH=file.fwp` aim the
 bench (and its screenshot, `build/bench-N.png`) at a view or a patch.
 
-Not fully in the style yet: the step grids (STEP SEQ, DRUM SEQ, PADS), the
-OUTPUT meter, the scale / tuning chooser and the readouts (PITCH READOUT,
-FREE TIME's LATENCY, GAMEPAD's display) sit in recessed hardware windows,
-but what they show inside is drawn as before (flat cells, the default
-font). The hover value tag over a knob is plain. Some dense panels (FREE
-TIME's GHOST SIDE choice over GHOST AT's label, MERGE's CHANNELS label by
-its jacks) are tight in both themes.
+Inside the recessed windows (milestone 10 polish): STEP SEQ and DRUM SEQ
+steps are lit keys with a warm playhead edge, STEP SEQ's pitch row a
+column of LEDs from the middle line; PADS are rubber pads that light from
+inside; the OUTPUT meter is an LED ladder (green to -12 dB, amber to -3,
+red above, a peak-hold LED); the scale and tuning choosers, PITCH READOUT
+(with a row of tuning LEDs), FREE TIME's LATENCY / EARLY CLIPPED and
+GAMEPAD's name bar are small amber backlit displays. A knob's hover value
+is a little display tag on a stalk. All text is Bahnschrift.
+
+Labels: every smoke run measures every panel's labels and choice names
+(the longest each can show) at 100% in both themes, against each other,
+the other widgets and the panel edges (choosers' captions too), and prints any overlap
+(`FERNWIRE_LABEL_CHECK=1 ./build/fernwire.exe` runs just that). It found,
+and the polish fixed: FREE TIME's GHOST SIDE choice on GHOST AT's label
+(VELOCITY / GHOST AT up 6 px) and its GROOVE caption on the poly outputs
+(outputs down 4 px); MERGE's CHANNELS label on its jacks' labels
+(knob up 6 px); MIDI-CV's DETUNE / SPREAD labels on the outputs' boxes
+(outputs down); MIXER's MODE choice on LEVEL 4's label (MODE and MASTER
+down 8 px); LFO's POLY PHASE and EPIANO's TREM DEPTH choice name leaving
+the panel (knobs moved in; choice names over a knob are kept inside the
+panel).
 
 ## Synth character (milestone 6a)
 

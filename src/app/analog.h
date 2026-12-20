@@ -40,6 +40,23 @@ void an_knob(const FwNode* n, const FwPanelWidget* w, Vector2 c, float z, float 
 void an_switch(Vector2 c, float z, bool on, bool hot, Color accent);
 void an_light(Vector2 c, float z, float v, Color col);
 
+// The recessed windows' contents. A step key (STEP SEQ / DRUM SEQ cell)
+// lit at lit_a (0 = off) in colour lit; play = the playhead is on it. A
+// STEP SEQ pitch cell as an LED column. A PADS pad (flash 0..1; edge 0
+// normal, 1 held, 2 learning, pulse 0..1). The OUTPUT meter as an LED
+// ladder. Display text (amber, backlit). The knob value tag.
+void an_step_key(Rectangle c, float z, bool beat, bool in_length, Color lit, float lit_a, bool play);
+void an_pitch_leds(Rectangle c, float z, int pitch, int pitch_max, bool on, float alpha, Color col, bool play);
+void an_pad(Rectangle c, float z, bool jack, float flash, Color flash_col, int edge, float pulse);
+void an_meter(Rectangle r, float level, float hold, float z);
+void an_display_text(const char* t, float cx, float y, int px, bool bright);
+void an_value_tag(Vector2 knob, float above, const char* t, Color accent);
+
+// Smoke: every type's labels and choice names, measured as drawn at 100%
+// (flat = the FLAT theme's), against each other and the other widgets.
+// Returns the number of overlaps; report gets one line each.
+int an_check_labels(int flat, char* report, int cap);
+
 // The rack behind the panels: dark, with rails (with holes) at the top and
 // bottom of every row.
 void an_rack_prepare(RkRect area, const RkView* v); // before drawing (renders the rail strip if needed)

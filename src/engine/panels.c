@@ -114,10 +114,10 @@ static const FwPanelWidget fw_panel_midi_cv_w[] = {
     SKNOB(22, 66, FW_MCV_P_OCTAVE),    SKNOB(60, 66, FW_MCV_P_GLIDE),     SKNOB(98, 66, FW_MCV_P_BEND),
     SKNOB(22, 118, FW_MCV_P_CHANNEL),  SWITCH(60, 118, FW_MCV_P_RETRIG),  SWITCH(98, 118, FW_MCV_P_LISTEN),
     SKNOB(22, 168, FW_MCV_P_CHANNELS), CHOICE(60, 168, FW_MCV_P_ALLOC),   SKNOB(98, 168, FW_MCV_P_UNISON),
-    SKNOB(40, 216, FW_MCV_P_DETUNE),   SKNOB(80, 216, FW_MCV_P_SPREAD),
+    SKNOB(40, 214, FW_MCV_P_DETUNE),   SKNOB(80, 214, FW_MCV_P_SPREAD), // (10 polish: their labels clear the outputs)
     LIGHT(100, 34, "GATE", l_gate, FW_LIGHT_LEVEL, 0x9EE08A),
-    OUT(22, 262, FW_MCV_OUT_PITCH), OUT(60, 262, FW_MCV_OUT_GATE), OUT(98, 262, FW_MCV_OUT_TRIG),
-    OUT(22, 310, FW_MCV_OUT_VEL),   OUT(60, 310, FW_MCV_OUT_MOD),  OUT(98, 310, FW_MCV_OUT_BEND),
+    OUT(22, 268, FW_MCV_OUT_PITCH), OUT(60, 268, FW_MCV_OUT_GATE), OUT(98, 268, FW_MCV_OUT_TRIG),
+    OUT(22, 313, FW_MCV_OUT_VEL),   OUT(60, 313, FW_MCV_OUT_MOD),  OUT(98, 313, FW_MCV_OUT_BEND),
     OUT(60, 358, FW_MCV_OUT_PAN),   IN(98, 358, FW_MCV_IN_TUNING),
 };
 LAYOUT(fw_panel_midi_cv, 8, NULL);
@@ -167,8 +167,8 @@ static const FwPanelWidget fw_panel_mixer_w[] = {
     SKNOB(36, 122, 1), IN(88, 122, 1),
     SKNOB(36, 178, 2), IN(88, 178, 2),
     SKNOB(36, 234, 3), IN(88, 234, 3),
-    KNOB(36, 316, 4),  OUT(88, 340, 0), // MASTER, out
-    SKNOB(88, 280, FW_MIX_P_ANALOG), SWITCH(36, 272, FW_MIX_P_MODE),
+    KNOB(36, 324, 4),  OUT(88, 340, 0), // MASTER, out
+    SKNOB(88, 280, FW_MIX_P_ANALOG), SWITCH(36, 280, FW_MIX_P_MODE), // (10 polish: MODE's choice clear of LEVEL 4's label)
 };
 LAYOUT(fw_panel_mixer, 8, NULL);
 
@@ -220,7 +220,7 @@ static const FwPanelWidget fw_panel_lfo_w[] = {
     SWITCH(34, 132, FW_LFO_P_SYNC),  SKNOB(86, 132, FW_LFO_P_DIV),
     SKNOB(34, 186, FW_LFO_P_PHASE),  SWITCH(86, 186, FW_LFO_P_BIPOLAR),
     LIGHT(60, 222, "LFO", l_lfo, FW_LIGHT_LEVEL, 0),
-    SKNOB(24, 232, FW_LFO_P_CHANNELS), SKNOB(96, 232, FW_LFO_P_POLY_PHASE),
+    SKNOB(26, 232, FW_LFO_P_CHANNELS), SKNOB(90, 232, FW_LFO_P_POLY_PHASE), // (10 polish: labels inside the panel)
     IN(22, 286, 0), IN(60, 286, 1), IN(98, 286, 2), // clock, reset, rate (10: lower, clear of the labels above)
     OUT(60, 345, 0),
 };
@@ -299,13 +299,13 @@ static const FwPanelWidget fw_panel_free_time_w[] = {
     SKNOB(362, 198, FW_FT_P_DRIFT(7)), SKNOB(362, 248, FW_FT_P_JITTER(7)), OUT(362, 300, FW_FT_OUT(7)),
     OUT(362, 350, FW_FT_OUT_VEL(7)),
     KNOB(428, 66, FW_FT_P_FEEL),          KNOB(484, 66, FW_FT_P_LOOKAHEAD),
-    SKNOB(428, 132, FW_FT_P_VELOCITY),    SKNOB(484, 132, FW_FT_P_GHOST_AT),
+    SKNOB(428, 126, FW_FT_P_VELOCITY),    SKNOB(484, 126, FW_FT_P_GHOST_AT), // (10 polish: clear of GHOST SIDE's choice)
     SKNOB(428, 186, FW_FT_P_GHOST),       CHOICE(484, 186, FW_FT_P_GHOST_SIDE),
     SKNOB(428, 240, FW_FT_P_GHOST_LVL),   IN(484, 240, FW_FT_IN_RESET),
     {.kind = FW_W_READOUT, .x = 400, .y = 270, .w = 108, .h = 24, .index = -1},
     {.kind = FW_W_SCALE, .x = 400, .y = 298, .w = 64, .h = 20, .index = FW_SCW_RESEED},
     LIGHT(486, 308, "HIT", l_ft_hits, FW_LIGHT_COUNT, 0xF0BA46),
-    OUT(428, 350, FW_FT_OUT_POLY),        OUT(484, 350, FW_FT_OUT_POLY_VEL),
+    OUT(428, 354, FW_FT_OUT_POLY),        OUT(484, 354, FW_FT_OUT_POLY_VEL), // (10 polish: clear of GROOVE)
 };
 LAYOUT(fw_panel_free_time, 34, NULL);
 
@@ -504,7 +504,7 @@ LAYOUT(fw_panel_drive, 8, NULL);
 // ---------------------------------------------------------------- poly (7a)
 
 static const FwPanelWidget fw_panel_merge_w[] = {
-    SKNOB(60, 64, FW_MERGE_P_CHANNELS),
+    SKNOB(60, 58, FW_MERGE_P_CHANNELS), // (10 polish: its label clear of the jacks' labels)
     IN(18, 112, 0),  IN(46, 112, 1),  IN(74, 112, 2),  IN(102, 112, 3),
     IN(18, 156, 4),  IN(46, 156, 5),  IN(74, 156, 6),  IN(102, 156, 7),
     IN(18, 200, 8),  IN(46, 200, 9),  IN(74, 200, 10), IN(102, 200, 11),

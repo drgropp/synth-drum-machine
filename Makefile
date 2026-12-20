@@ -57,8 +57,14 @@ STATIC   := -static
 
 all: $(APP)
 
+# Windows locks a running exe: if Fernwire is open the link fails, and the
+# old exe would stay (and look like the new code didn't take). Say so.
 $(APP): $(CORE_OBJ) $(PLAT_OBJ) $(APP_OBJ)
-	$(CC) $^ -o $@ $(APP_LIBS) $(STATIC)
+	@$(CC) $^ -o $@ $(APP_LIBS) $(STATIC) || { \
+	  echo ""; \
+	  echo "*** could not write $@ - is Fernwire still open? Close it and run make again."; \
+	  echo "*** (the old $@ is unchanged and would show the old build)"; exit 1; }
+	@echo "linked $@"
 
 # Tests link only dsp + midi + io + engine + rack: no raylib, no miniaudio. If core code
 # ever depends on either, this fails to build.
@@ -105,6 +111,9 @@ $(BUILD)/tests/%.o: tests/%.c
 # Always the main build, so `make run` never starts a scratch build's app.
 run:
 	@"$(MAKE)" --no-print-directory BUILD=$(MAIN_BUILD) $(MAIN_BUILD)/fernwire.exe
+	@exe=$$(stat -c %Y $(MAIN_BUILD)/fernwire.exe); \
+	 stale=$$(stat -c '%Y %n' $(CORE_OBJ) $(PLAT_OBJ) $(APP_OBJ) | awk -v e=$$exe '$$1 > e {print $$2; exit}'); \
+	 if [ -n "$$stale" ]; then echo "*** $(MAIN_BUILD)/fernwire.exe is older than $$stale: not running a stale build"; exit 1; fi
 	./$(MAIN_BUILD)/fernwire.exe
 
 # Everything rebuilt from scratch (-B: no stale objects trusted, nothing

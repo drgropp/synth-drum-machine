@@ -175,7 +175,10 @@ struct FwModule {
     // i is at in_poly[i] + (c - 1) * FW_BLOCK while in_ch[i] > c.
     const float* in_poly[FW_MAX_IN];
     unsigned char in_ch[FW_MAX_IN];
-    const FwModule* in_src[FW_MAX_IN]; // (tests' direct patching only: fw_connect_poly)
+    // The module feeding input i (NULL: unpatched), set by the engine before
+    // each process() (tests: fw_connect_poly). Read it only in process():
+    // a TUNING module's table (dsp/tuning_mod.h) is read through it.
+    const FwModule* in_src[FW_MAX_IN];
     unsigned char in_src_port[FW_MAX_IN];
     float normals[FW_MAX_IN][FW_BLOCK];    // constant buffers for non-zero normals
     atomic_uint data_seq;                  // data writes: odd while a write is under way

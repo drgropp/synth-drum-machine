@@ -1,4 +1,5 @@
 #include "dsp/epiano.h"
+#include "dsp/tuning_mod.h"
 
 #include <math.h>
 #include <string.h>
@@ -6,6 +7,9 @@
 #include "dsp/dsp_math.h"
 #include "midi/midi.h"
 
+static const FwPortDesc k_in[FW_EP_NUM_IN] = {
+    {"tuning", FW_PORT_CV, 0.0f, 0},
+};
 static const FwPortDesc k_out[FW_EP_NUM_OUT] = {
     {"l", FW_PORT_AUDIO, 0.0f, 0},
     {"r", FW_PORT_AUDIO, 0.0f, 0},
@@ -60,6 +64,7 @@ static void damp(FwEpSlot* s) {
 }
 
 static void fade_out(FwEpiano* e, FwEpSlot* s) {
+    e->ji_dirty = 1;
     s->fading = 1;
     s->fade = 0.0f;
     s->fade_step = 1.0f / (FW_EP_STEAL_MS * 0.001f * 2.0f * e->m.sample_rate);
@@ -105,6 +110,7 @@ void fw_epiano_note_on(FwEpiano* e, int note, int velocity) {
         return;
     }
     note = note < 0 ? 0 : note > 127 ? 127 : note;
+    if (e->keys.degree[note] < 0) return; // a key the tuning leaves unmapped: silent
     for (int i = 0; i < FW_EP_SLOTS; ++i) { // the same key again: the old strike fades as the new one starts
         FwEpSlot* s = &e->slot[i];
         if (s->active && !s->fading && s->note == note) fade_out(e, s);
@@ -114,7 +120,8 @@ void fw_epiano_note_on(FwEpiano* e, int note, int velocity) {
     const FwEpParams p = {2.0f * e->m.sample_rate,        knob(e, FW_EP_P_TONE),   knob(e, FW_EP_P_DRIVE),
                           knob(e, FW_EP_P_DECAY),         knob(e, FW_EP_P_HAMMER), knob(e, FW_EP_P_SPREAD)};
     const float cents = fw_epiano_key_cents(note, p.spread);
-    const float freq = 440.0f * exp2f(((float)(note - 69) + cents * 0.01f) / 12.0f);
+    const float freq = e->keys.standard ? 440.0f * exp2f(((float)(note - 69) + cents * 0.01f) / 12.0f)
+                                        : FW_C4_HZ * exp2f(e->keys.volts[note] + cents * (1.0f / 1200.0f));
     memset(s, 0, sizeof *s);
     s->model = fw_epiano_model(e);
     s->model->strike(&s->v, &p, freq, (float)velocity / 127.0f);
@@ -123,6 +130,8 @@ void fw_epiano_note_on(FwEpiano* e, int note, int velocity) {
     s->held = 1;
     s->note = note;
     s->age = e->next_age++;
+    s->ji_snap = 1;
+    e->ji_dirty = 1;
     atomic_fetch_add_explicit(&e->ui_notes, 1u, memory_order_relaxed);
 }
 
@@ -131,6 +140,7 @@ void fw_epiano_note_off(FwEpiano* e, int note) {
         FwEpSlot* s = &e->slot[i];
         if (!s->active || s->fading || s->note != note || !s->held) continue;
         s->held = 0;
+        e->ji_dirty = 1;
         if (e->pedal) s->sustained = 1;
         else damp(s);
     }
@@ -138,6 +148,7 @@ void fw_epiano_note_off(FwEpiano* e, int note) {
 
 void fw_epiano_sustain(FwEpiano* e, int down) {
     e->pedal = down;
+    e->ji_dirty = 1;
     if (down) return;
     for (int i = 0; i < FW_EP_SLOTS; ++i) {
         FwEpSlot* s = &e->slot[i];
@@ -150,6 +161,7 @@ void fw_epiano_sustain(FwEpiano* e, int down) {
 
 void fw_epiano_release_all(FwEpiano* e) {
     e->pedal = 0;
+    e->ji_dirty = 1;
     for (int i = 0; i < FW_EP_SLOTS; ++i) {
         FwEpSlot* s = &e->slot[i];
         if (!s->active) continue;
@@ -193,6 +205,7 @@ int fw_epiano_midi(FwModule* m, const FwMidiMsg* msg) {
 // Per chunk of FW_EP_CHUNK samples: the pitch ratio (bend, vibrato) and the
 // mod wheel's drive factor for each model.
 typedef struct {
+    float ji_c; // adaptive JI glide, per chunk
     float ratio[FW_BLOCK / FW_EP_CHUNK + 1];
     float drive_f[2][FW_BLOCK / FW_EP_CHUNK + 1]; // [REED, TINE]
 } EpControl;
@@ -223,7 +236,13 @@ static void render_slot(FwEpSlot* s, float* out, int n2, const EpControl* ctl) {
     const int tine = s->model == &fw_ep_model_tine;
     for (int i = 0, c = 0, chunk_end = 0; i < n2; ++i) {
         if (i == chunk_end) { // a new chunk: pitch and drive for it
-            voice_controls(s, ctl->ratio[c], ctl->drive_f[tine][c]);
+            float ratio = ctl->ratio[c];
+            if (s->ji_now != 0.0f || s->ji_target != 0.0f) { // (never with JI off: the ratio as before)
+                s->ji_now += (s->ji_target - s->ji_now) * ctl->ji_c;
+                if (fabsf(s->ji_now - s->ji_target) < 1e-4f) s->ji_now = s->ji_target;
+                ratio *= exp2f(s->ji_now * (1.0f / 1200.0f));
+            }
+            voice_controls(s, ratio, ctl->drive_f[tine][c]);
             ++c;
             chunk_end += 2 * FW_EP_CHUNK;
         }
@@ -298,6 +317,23 @@ static void ep_process(FwModule* m, int n) {
     // The controllers, smoothed per sample; the voices follow per chunk.
     float modv[FW_BLOCK];
     EpControl ctl;
+    ctl.ji_c = 1.0f - expf(-(float)FW_EP_CHUNK / (FW_JI_GLIDE_MS / 3.0f * 0.001f * m->sample_rate));
+    if (fw_tuning_keys_take(&e->keys, fw_tuning_of(m, FW_EP_IN_TUNING))) e->ji_dirty = 1;
+    if (e->ji_dirty) { // adaptive JI: where each held note goes
+        float cents[FW_EP_SLOTS], off[FW_EP_SLOTS];
+        int idx[FW_EP_SLOTS], nh = 0;
+        for (int i = 0; i < FW_EP_SLOTS; ++i) {
+            FwEpSlot* s = &e->slot[i];
+            const int chord = s->active && !s->fading && (s->held || s->sustained);
+            if (e->keys.adaptive && chord) cents[nh] = e->keys.volts[s->note] * 1200.0f, idx[nh++] = i;
+            else if (!e->keys.adaptive) s->ji_target = 0.0f; // (released ones keep theirs while JI is on)
+        }
+        fw_ji_offsets(cents, nh, off);
+        for (int j = 0; j < nh; ++j) e->slot[idx[j]].ji_target = off[j];
+        e->ji_dirty = 0;
+    }
+    for (int i = 0; i < FW_EP_SLOTS; ++i)
+        if (e->slot[i].ji_snap) e->slot[i].ji_now = e->slot[i].ji_target, e->slot[i].ji_snap = 0;
     const float drive_knob = m->params[FW_EP_P_DRIVE].value;
     for (int s = 0; s < n; ++s) {
         e->bend_now += (e->bend - e->bend_now) * e->bend_coeff;
@@ -385,6 +421,8 @@ static void ep_carry(FwModule* to, const FwModule* from) {
     d->tone_z = s->tone_z, d->dc_x1 = s->dc_x1, d->dc_y1 = s->dc_y1, d->trem_phase = s->trem_phase;
     d->dc_x2 = s->dc_x2, d->dc_y2 = s->dc_y2;
     d->bend = s->bend, d->bend_now = s->bend_now, d->mod = s->mod, d->mod_now = s->mod_now;
+    d->keys = s->keys;
+    d->ji_dirty = 1;
 }
 
 // PLAY switched away: let go of the notes, and of the bend and the wheel
@@ -395,7 +433,7 @@ static void ep_release_all(FwModule* m) {
 }
 
 const FwModuleClass fw_epiano_class = {
-    "EPIANO", FW_EP_NUM_IN, FW_EP_NUM_OUT, FW_EP_NUM_PARAMS, NULL, k_out, k_params, ep_reset, ep_process, fw_epiano_midi, 0,
+    "EPIANO", FW_EP_NUM_IN, FW_EP_NUM_OUT, FW_EP_NUM_PARAMS, k_in, k_out, k_params, ep_reset, ep_process, fw_epiano_midi, 0,
     ep_carry, 0, 0, "EPIANO", FW_EP_P_LISTEN, ep_release_all, NULL, NULL,
 };
 
@@ -404,5 +442,7 @@ void fw_epiano_init(FwEpiano* e, const char* label, float sample_rate) {
     e->oversample = 1;
     atomic_init(&e->ui_voices, 0);
     atomic_init(&e->ui_notes, 0u);
+    fw_tuning_keys_init(&e->keys);
+    e->ji_dirty = 1;
     fw_module_init(&e->m, &fw_epiano_class, label, sample_rate);
 }

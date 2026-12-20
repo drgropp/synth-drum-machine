@@ -104,6 +104,7 @@ typedef struct {
     const float* poly;      // source channels 2.. (NULL: mono-only output)
     const atomic_uchar* ch; // source channel count
     int src_k, src_port;    // the source's plan entry and output (-1: normal)
+    const FwModule* mod;    // the source module (NULL: normal): its input's in_src
 } FwBinding;
 
 typedef struct {

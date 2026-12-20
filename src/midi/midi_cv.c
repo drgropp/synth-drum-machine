@@ -5,12 +5,16 @@
 #include <string.h>
 
 #include "dsp/dsp_math.h"
+#include "dsp/tuning_mod.h"
 #include "midi/midi.h"
 
 #define TRIG_MS 2.0f
 #define BEND_SMOOTH_MS 3.0f // MIDI bend arrives in steps: glide between them
 #define MOD_SMOOTH_MS 8.0f  // 7-bit mod wheel: no zipper on the filter
 
+static const FwPortDesc k_in[FW_MCV_NUM_IN] = {
+    {"tuning", FW_PORT_CV, 0.0f, 0},
+};
 static const FwPortDesc k_out[FW_MCV_NUM_OUT] = {
     {"pitch", FW_PORT_PITCH, 0.0f, 0},
     {"gate", FW_PORT_GATE, 0.0f, 0},
@@ -24,7 +28,7 @@ static const FwParamDesc k_params[FW_MCV_NUM_PARAMS] = {
     {"OCTAVE", "oct", -3.0f, 3.0f, 0.0f, FW_CURVE_STEP, 0.0f},
     {"GLIDE", "s", 0.0f, 2.0f, 0.0f, FW_CURVE_SQUARE, 10.0f},
     {"RETRIG", "on/off", 0.0f, 1.0f, 1.0f, FW_CURVE_STEP, 0.0f},
-    {"BEND", "st", 0.0f, 12.0f, 2.0f, FW_CURVE_STEP, 0.0f},
+    {"BEND", "st", 0.0f, 48.0f, 2.0f, FW_CURVE_STEP, 0.0f},
     {"CHANNEL", "ch", 0.0f, 16.0f, 1.0f, FW_CURVE_STEP, 0.0f}, // 0 = omni
     {"LISTEN", "|PLAY|OWN", 0.0f, 1.0f, 0.0f, FW_CURVE_STEP, 0.0f},
     {"CHANNELS", "", 1.0f, 16.0f, 1.0f, FW_CURVE_STEP, 0.0f},
@@ -52,7 +56,7 @@ static void kb_reset(FwModule* m) {
 
 // ---------------------------------------------------------------- poly (7a)
 
-static float note_volts(int note);
+static float note_volts(const FwMidiCv* k, int note);
 static void remove_held(FwMidiCv* k, int note);
 
 static void poly_clear(FwMidiCv* k) {
@@ -64,7 +68,10 @@ static void poly_clear(FwMidiCv* k) {
         sl->pitch_now = sl->target = sl->pend_target = 0.0f;
         sl->trig_left = sl->gap_left = 0;
         sl->on_order = sl->off_order = 0;
+        sl->ji_now = sl->ji_target = 0.0f;
+        sl->ji_snap = 0;
     }
+    k->ji_dirty = 1;
     k->rot = 0;
     k->order = 0;
     k->mono_sustained = 0;
@@ -100,7 +107,7 @@ static int trig_samples(const FwMidiCv* k) { return (int)(TRIG_MS * 0.001f * k->
 // A note starts on a voice: straight away if the voice is silent, after a
 // gate gap at its old pitch if it is sounding (stolen or restarted).
 static void slot_start(FwMidiCv* k, FwMcvSlot* sl, int note, float vel) {
-    const float tgt = note_volts(note);
+    const float tgt = note_volts(k, note);
     if (sl->gate || sl->gap_left > 0) {
         sl->gap_left = (int)fmaxf(1.0f, FW_MCV_GAP_MS * 0.001f * k->m.sample_rate);
         sl->pend_target = tgt;
@@ -108,7 +115,9 @@ static void slot_start(FwMidiCv* k, FwMcvSlot* sl, int note, float vel) {
     } else {
         sl->target = sl->pitch_now = tgt; // no glide from silence
         sl->trig_left = trig_samples(k);
+        sl->ji_snap = 1;
     }
+    k->ji_dirty = 1;
     sl->note = note;
     sl->vel = vel;
     sl->key_down = 1;
@@ -121,13 +130,15 @@ static void slot_legato(FwMidiCv* k, FwMcvSlot* sl, int note, float vel, int tri
     sl->note = note;
     sl->vel = vel;
     sl->key_down = 1;
-    if (sl->gap_left > 0) sl->pend_target = note_volts(note);
-    else sl->target = note_volts(note);
+    if (sl->gap_left > 0) sl->pend_target = note_volts(k, note);
+    else sl->target = note_volts(k, note);
     if (trig && sl->gap_left == 0) sl->trig_left = trig_samples(k);
+    k->ji_dirty = 1;
 }
 
 static void slot_release(FwMidiCv* k, FwMcvSlot* sl) {
     sl->key_down = 0;
+    k->ji_dirty = 1;
     if (!k->sustain) {
         sl->gate = 0;
         sl->off_order = ++k->order;
@@ -213,6 +224,7 @@ static void poly_note_off(FwMidiCv* k, int note, int kk) {
 
 static void poly_sustain(FwMidiCv* k, int down, int kk) {
     k->sustain = down;
+    k->ji_dirty = 1;
     if (down) return;
     for (int i = 0; i < kk; ++i) {
         FwMcvSlot* sl = &k->slot[i];
@@ -232,6 +244,7 @@ static void poly_all_off(FwMidiCv* k) {
         if (sl->gap_left > 0) sl->target = sl->pend_target, sl->gap_left = 0;
     }
     k->n_held = 0;
+    k->ji_dirty = 1;
 }
 
 static void remove_held(FwMidiCv* k, int note) {
@@ -241,10 +254,13 @@ static void remove_held(FwMidiCv* k, int note) {
     k->n_held = j;
 }
 
-static float note_volts(int note) { return (float)(note - 60) / 12.0f; }
+// The key's pitch in the tuning (12-TET at A = 440: (note - 60) / 12, as
+// it always was).
+static float note_volts(const FwMidiCv* k, int note) { return k->keys.volts[note]; }
 
 void fw_midi_cv_note_on(FwMidiCv* k, int note, float velocity) {
     if (note < 0 || note > 127) return;
+    if (k->keys.degree[note] < 0) return; // a key the tuning leaves unmapped: silent
     int u, kk;
     if (poly_sync(k, &u, &kk) > 1) {
         poly_note_on(k, note, fw_clampf(velocity, 0.0f, 1.0f), kk);
@@ -255,7 +271,7 @@ void fw_midi_cv_note_on(FwMidiCv* k, int note, float velocity) {
     if (k->n_held == FW_MCV_MAX_HELD) remove_held(k, k->held[0]); // drop the oldest
     k->held[k->n_held++] = (uint8_t)note;
     k->vel = fw_clampf(velocity, 0.0f, 1.0f);
-    if (!was_playing) k->pitch_now = note_volts(note); // no glide from silence
+    if (!was_playing) k->pitch_now = note_volts(k, note); // no glide from silence
     const int retrig = fw_param_target_value(&k->m.params[FW_MCV_P_RETRIG]) > 0.5f;
     if (!was_playing || retrig) k->trig_remaining = (int)(TRIG_MS * 0.001f * k->m.sample_rate);
     atomic_store_explicit(&k->sounding, note, memory_order_relaxed);
@@ -286,6 +302,7 @@ static void kb_process_poly(FwMidiCv* k, int n, int u, int kk);
 static void kb_process(FwModule* m, int n) {
     FwMidiCv* k = (FwMidiCv*)m;
     const float sr = m->sample_rate;
+    if (fw_tuning_keys_take(&k->keys, fw_tuning_of(m, FW_MCV_IN_TUNING))) k->ji_dirty = 1;
     {
         int u, kk;
         if (poly_sync(k, &u, &kk) > 1) {
@@ -302,7 +319,7 @@ static void kb_process(FwModule* m, int n) {
     const float bend_range = fw_param_advance(&m->params[FW_MCV_P_BEND], n) / 12.0f; // V at full bend
 
     const int gate = k->n_held > 0;
-    const float target = gate ? note_volts(k->held[k->n_held - 1]) : k->pitch_now;
+    const float target = gate ? note_volts(k, k->held[k->n_held - 1]) : k->pitch_now;
     // Glide: one-pole toward the target; GLIDE is roughly the time to arrive.
     const float c = glide < 0.0005f ? 1.0f : fw_onepole_coeff(glide * 1000.0f / 3.0f, sr);
 
@@ -348,6 +365,39 @@ static void kb_process_poly(FwMidiCv* k, int n, int u, int kk) {
     const float c = glide < 0.0005f ? 1.0f : fw_onepole_coeff(glide * 1000.0f / 3.0f, sr);
     const int trig_len = trig_samples(k);
 
+    // The tuning: a sounding voice follows a change of it (its own key's
+    // new pitch; the same value when nothing changed).
+    for (int i = 0; i < kk; ++i) {
+        FwMcvSlot* sl = &k->slot[i];
+        if (sl->note >= 0 && sl->gap_left == 0 && k->keys.degree[sl->note] >= 0) sl->target = note_volts(k, sl->note);
+    }
+    // Adaptive JI: where each held note goes (only when they changed).
+    const int ji = k->keys.adaptive && kk > 1;
+    if (k->ji_dirty) {
+        float cents[FW_MAX_CHANNELS], off[FW_MAX_CHANNELS];
+        int idx[FW_MAX_CHANNELS], nh = 0;
+        for (int i = 0; i < kk; ++i) {
+            FwMcvSlot* sl = &k->slot[i];
+            if (ji && sl->gate && sl->note >= 0) {
+                cents[nh] = note_volts(k, sl->note) * 1200.0f;
+                idx[nh++] = i;
+            } else if (!sl->gate) {
+                // a released voice keeps where it is (JI off: back to 0)
+                if (!ji) sl->ji_target = 0.0f;
+            } else {
+                sl->ji_target = 0.0f;
+            }
+        }
+        fw_ji_offsets(cents, nh, off);
+        for (int j = 0; j < nh; ++j) k->slot[idx[j]].ji_target = off[j];
+        k->ji_dirty = 0;
+    }
+    for (int i = 0; i < kk; ++i)
+        if (k->slot[i].ji_snap) {
+            if (k->slot[i].gap_left == 0) k->slot[i].ji_now = k->slot[i].ji_target;
+            k->slot[i].ji_snap = 0;
+        }
+
     // The wheel and bend: one channel, the same for every voice.
     float bend_v[FW_BLOCK];
     float* o_mod = m->out[FW_MCV_OUT_MOD];
@@ -376,10 +426,16 @@ static void kb_process_poly(FwMidiCv* k, int n, int u, int kk) {
                 if (--sl->gap_left == 0) {
                     sl->target = sl->pend_target;
                     sl->trig_left = trig_len;
+                    sl->ji_now = sl->ji_target; // a new note: where it belongs, at once
                 }
             }
             sl->pitch_now += (sl->target - sl->pitch_now) * c;
             pitch[s] = sl->pitch_now + octave + bend_v[s];
+            if (sl->ji_now != 0.0f || sl->ji_target != 0.0f) { // (never, with JI off: the pitch as before)
+                sl->ji_now += (sl->ji_target - sl->ji_now) * k->ji_coeff;
+                if (fabsf(sl->ji_now - sl->ji_target) < 1e-4f) sl->ji_now = sl->ji_target;
+                pitch[s] += sl->ji_now * (1.0f / 1200.0f);
+            }
             gate[s] = g;
             if (sl->trig_left > 0) {
                 trig[s] = FW_GATE_HIGH_V;
@@ -431,6 +487,8 @@ static void kb_carry(FwModule* to, const FwModule* from) {
     d->poly_n = s->poly_n, d->poly_u = s->poly_u;
     memcpy(d->slot, s->slot, sizeof d->slot);
     d->rot = s->rot, d->order = s->order;
+    d->keys = s->keys;
+    d->ji_dirty = 1;
     atomic_store_explicit(&d->sounding, d->n_held ? d->held[d->n_held - 1] : -1, memory_order_relaxed);
 }
 
@@ -468,7 +526,7 @@ static void kb_release_all(FwModule* m) {
 }
 
 const FwModuleClass fw_midi_cv_class = {
-    "MIDI-CV", FW_MCV_NUM_IN, FW_MCV_NUM_OUT, FW_MCV_NUM_PARAMS, NULL, k_out, k_params, kb_reset, kb_process,
+    "MIDI-CV", FW_MCV_NUM_IN, FW_MCV_NUM_OUT, FW_MCV_NUM_PARAMS, k_in, k_out, k_params, kb_reset, kb_process,
     fw_midi_cv_midi, FW_MODF_POLY, kb_carry, 0, 0, "SYNTH", FW_MCV_P_LISTEN, kb_release_all, NULL, NULL,
 };
 
@@ -476,6 +534,8 @@ void fw_midi_cv_init(FwMidiCv* k, const char* label, float sample_rate) {
     atomic_init(&k->sounding, -1);
     k->bend_coeff = fw_onepole_coeff(BEND_SMOOTH_MS, sample_rate);
     k->mod_coeff = fw_onepole_coeff(MOD_SMOOTH_MS, sample_rate);
+    k->ji_coeff = fw_onepole_coeff(FW_JI_GLIDE_MS / 3.0f, sample_rate); // ~FW_JI_GLIDE_MS to arrive
+    fw_tuning_keys_init(&k->keys);
     fw_module_init(&k->m, &fw_midi_cv_class, label, sample_rate);
     for (int j = 0; j < FW_MCV_NUM_OUT; ++j)
         if (j != FW_MCV_OUT_MOD && j != FW_MCV_OUT_BEND) fw_module_poly_out(&k->m, j, k->poly[j]);

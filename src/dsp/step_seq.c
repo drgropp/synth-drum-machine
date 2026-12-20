@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 #include "dsp/dsp_math.h"
+#include "dsp/tuning_mod.h"
 
 #define TRIG_MS 2.0f
 #define RATCHET_GAP_MS 1.0f // the gate drops at least this long between ratchets
@@ -11,6 +12,7 @@
 static const FwPortDesc k_in[FW_SSEQ_NUM_IN] = {
     {"clock", FW_PORT_GATE, 0.0f, 0},
     {"reset", FW_PORT_GATE, 0.0f, 0},
+    {"tuning", FW_PORT_CV, 0.0f, 0},
 };
 static const FwPortDesc k_out[FW_SSEQ_NUM_OUT] = {
     {"pitch", FW_PORT_PITCH, 0.0f, 0},
@@ -103,7 +105,8 @@ static void begin_step(FwStepSeq* q, int64_t at, int len, int dir, int pattern, 
         q->accent_v = 0.0f;
         return;
     }
-    const float target = (float)fw_step_pitch(q->cur) / 12.0f;
+    // (12-TET at A = 440: volts[60 + p] is exactly p / 12, as before)
+    const float target = q->tun->volts[60 + fw_step_pitch(q->cur)];
     q->accent_v = fw_step_accent(q->cur) ? FW_GATE_HIGH_V : 0.0f;
     if (q->prev_slide && q->gate) { // tied: glide, no new trigger for the first note
         q->glide_from = q->pitch_v;
@@ -125,6 +128,7 @@ static void begin_step(FwStepSeq* q, int64_t at, int len, int dir, int pattern, 
 
 static void sseq_process(FwModule* m, int n) {
     FwStepSeq* q = (FwStepSeq*)m;
+    q->tun = fw_tuning_of(m, FW_SSEQ_IN_TUNING);
     const int len = (int)lroundf(fw_param_advance(&m->params[FW_SSEQ_P_LENGTH], n));
     const int dir = (int)lroundf(fw_param_advance(&m->params[FW_SSEQ_P_DIRECTION], n));
     const float gate_frac = fw_param_advance(&m->params[FW_SSEQ_P_GATE], n);

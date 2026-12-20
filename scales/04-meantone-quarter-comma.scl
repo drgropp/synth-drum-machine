@@ -1,0 +1,21 @@
+! 04-meantone-quarter-comma.scl
+!
+! Quarter-comma meantone: fifths narrowed by 1/4 syntonic comma (5^(1/4)),
+! giving pure 5/4 major thirds. Chain of fifths from Eb to G#. 12 notes per octave.
+! Values are cents.
+!
+Quarter-comma meantone (Eb to G#)
+ 12
+!
+ 76.048999
+ 193.156857
+ 310.264715
+ 386.313714
+ 503.421572
+ 579.470571
+ 696.578428
+ 772.627428
+ 889.735285
+ 1006.843143
+ 1082.892142
+ 2/1

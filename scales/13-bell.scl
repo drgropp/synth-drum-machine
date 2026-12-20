@@ -1,0 +1,21 @@
+! 13-bell.scl
+!
+! Original: 12 equal steps of a slightly stretched octave, 2.02/1.
+! 2.02/1 is written as 101/50: in .scl a '.' means cents, so 2.02/1 is not a valid ratio.
+! Steps are cents; the period is written as an exact ratio.
+!
+Bell (12 equal steps of 2.02/1)
+ 12
+!
+ 101.435529
+ 202.871059
+ 304.306588
+ 405.742117
+ 507.177646
+ 608.613176
+ 710.048705
+ 811.484234
+ 912.919764
+ 1014.355293
+ 1115.790822
+ 101/50

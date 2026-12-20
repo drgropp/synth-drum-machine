@@ -166,7 +166,31 @@ Each milestone ends with all tests passing and a commit.
 ## 7b. Instrument-lab link
 - Link to `../instrument-lab` over MIDI.
 
-## 8. Global tuning + free pitch
+## 8. Global tuning + free pitch  ✅
+- **Global TUNING** in the top bar (its name; click for the menu: the
+  scale, A4 in Hz, ROOT, KEY MAPPING, ADAPTIVE JI), saved with the patch.
+  12-TET at A = 440 is the default and every older patch renders bit for
+  bit as before (the null test).
+- **Scala files**: `.scl` scales (cents and ratios, any period, up to 32
+  notes) and `.kbm` keyboard mappings (unmapped keys, reference key and
+  frequency, octave degree) from `scales/`. Imported the instrument-lab
+  set; added 22-EDO, Bohlen-Pierce (equal), harmonics 8-16, Werckmeister
+  III, a just chromatic scale and a white-keys mapping.
+- **Everything that turns notes into pitch follows it**: MIDI-CV (mono and
+  poly), EPIANO, STEP SEQ, QUANTIZER (NOTES: its SCALE at the tuning's A,
+  or the TUNING's own notes), the computer keys and the on-screen piano
+  (each key shows its scale degree; unmapped keys are marked). PADS has no
+  pitch outputs, so it has nothing to retune.
+- **TUNING module**: its own scale, mapping, A, ROOT and JI; patched into
+  an instrument's `tuning` input it overrides the global tuning there.
+- **Adaptive just intonation**: held chords glide (60 ms) to 5-limit pure
+  intervals around their simplest reference; a new note starts in place.
+- **FREE PITCH**: unquantized pitch (PITCH, FINE, CV, mod wheel, two
+  stick inputs), GLIDE with a linear-to-exponential CURVE, SNAP 0-100% to
+  the current tuning. MIDI-CV BEND up to +/-48 semitones.
+- **PITCH READOUT**: a tuner (note + cents at the tuning's A, Hz, the
+  scale degree and cents off it).
+- MPE (per-note bend) later: each voice already has its own pitch offset.
 
 ## 9. FREE TIME module
 

@@ -28,12 +28,17 @@
 #include "dsp/epiano_model.h"
 #include "dsp/module.h"
 #include "dsp/oversample.h"
+#include "dsp/tuning.h"
 
 #define FW_EP_VOICES 12  // notes at once
 #define FW_EP_SLOTS 16   // + fading (stolen) voices
 #define FW_EP_STEAL_MS 5.0f
 
-enum { FW_EP_NUM_IN = 0 };
+// Tuning (milestone 8): the keys play in the tuning (dsp/tuning.h), the
+// global one or a TUNING module's patched into the tuning input; unmapped
+// keys are silent. With JI on, held notes glide toward pure intervals with
+// each other (each voice's pitch ratio, per chunk: no jumps).
+enum { FW_EP_IN_TUNING, FW_EP_NUM_IN };
 enum { FW_EP_OUT_L, FW_EP_OUT_R, FW_EP_NUM_OUT };
 enum {
     FW_EP_P_MODEL,      // REED / TINE
@@ -69,6 +74,8 @@ typedef struct {
     float fade, fade_step;
     uint32_t age;  // note-on order
     const FwEpModel* model;
+    float ji_now, ji_target; // adaptive JI offset, cents
+    int ji_snap;             // a new note: take ji_target at once
 } FwEpSlot;
 
 typedef struct {
@@ -85,6 +92,8 @@ typedef struct {
     float bend, bend_now; // -1..1
     float mod, mod_now;   // 0..1
     float bend_coeff, mod_coeff;
+    FwTuningKeys keys; // (8) the key pitches, refreshed in process()
+    int ji_dirty;
 } FwEpiano;
 
 extern const FwModuleClass fw_epiano_class;

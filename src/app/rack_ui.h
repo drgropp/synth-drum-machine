@@ -20,6 +20,7 @@
 #include "app/ui.h"
 #include "engine/engine.h"
 #include "raylib.h"
+#include "dsp/tuning.h"
 #include "dsp/scale.h"
 #include "rack/pads.h"
 #include "rack/edit.h"
@@ -114,6 +115,12 @@ typedef struct {
     // Scales the QUANTIZER chooser offers: the built-ins, then scales/*.scl.
     FwScale scales[RACK_SCALES_MAX];
     int n_scales; // 0 = not listed yet
+    // Tunings (TUNING, the top bar): 12-TET, then scales/*.scl; keyboard
+    // mappings: none (index 0, unused), then scales/*.kbm.
+    FwScale tunings[RACK_SCALES_MAX];
+    int n_tunings;
+    FwKbm kbms[RACK_SCALES_MAX];
+    int n_kbms;
 
     // Module browser.
     bool browser_open;
@@ -150,6 +157,10 @@ void rack_ui_fit(RackUi* r);
 // The view is still where the last fit put it (no zoom or pan since): the
 // app fits again when the window size changes.
 bool rack_ui_is_fitted(const RackUi* r);
+// The tunings (12-TET first) and keyboard mappings (index 0: none) on offer,
+// listed from scales/ the first time.
+const FwScale* rack_ui_tunings(RackUi* r, int* n);
+const FwKbm* rack_ui_kbms(RackUi* r, int* n);
 // One zoom step in (+1) or out (-1) about the rack's centre (the top bar's
 // buttons, Ctrl +/-), landing on 100% on the way.
 void rack_ui_zoom_step(RackUi* r, int dir);

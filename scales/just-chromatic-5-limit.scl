@@ -1,0 +1,20 @@
+! just-chromatic-5-limit.scl
+!
+! A 12-note 5-limit just chromatic scale on C: pure thirds and fifths from
+! the root (some chords off the root are far from pure).
+!
+Just chromatic (5-limit)
+ 12
+!
+ 16/15
+ 9/8
+ 6/5
+ 5/4
+ 4/3
+ 45/32
+ 3/2
+ 8/5
+ 5/3
+ 9/5
+ 15/8
+ 2/1

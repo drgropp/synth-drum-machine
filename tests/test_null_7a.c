@@ -9,6 +9,11 @@
 // FW_NULL_WRITE=1 rewrites the file (only ever at pre-7a code). A user
 // patch whose text changed since the hash was recorded is reported, not
 // failed (it is a different patch now).
+//
+// Milestone 8 (tuning) has its own reference, tests/data/null_8.txt, made
+// the same way at commit 0a79bdc (just before 8) over every patch there was
+// then, the poly ones too: 12-TET at A = 440 must sound exactly as before.
+// FW_NULL8_WRITE=1 rewrites it (only ever at pre-8 code).
 
 #include <dirent.h>
 #include <stdint.h>
@@ -143,23 +148,23 @@ static int n7_patches(N7Patch* p) {
     return n;
 }
 
-void test_null_7a(void) {
+static void null_run(const char* file, const char* write_env, const char* what, const char* header2, int min_builtins) {
     static N7Patch pt[N7_MAX];
     const int n = n7_patches(pt);
-    const int write = getenv("FW_NULL_WRITE") != NULL;
-    FILE* out = write ? fopen(N7_FILE, "w") : NULL;
+    const int write = getenv(write_env) != NULL;
+    FILE* out = write ? fopen(file, "w") : NULL;
     if (write) {
         CHECK(out != NULL);
         if (!out) return;
-        fprintf(out, "# Fernwire 7a null reference: <name> <patch text hash> <ECO render hash> <HIGH render hash>\n");
-        fprintf(out, "# Recorded at commit 8602283 (before polyphony). Do not regenerate after 7a.\n");
+        fprintf(out, "# Fernwire %s null reference: <name> <patch text hash> <ECO render hash> <HIGH render hash>\n", what);
+        fprintf(out, "%s\n", header2);
     }
     // The reference, if reading.
     static char ref_name[N7_MAX][300];
     static uint64_t ref[N7_MAX][3];
     int n_ref = 0;
     if (!write) {
-        FILE* f = fopen(N7_FILE, "r");
+        FILE* f = fopen(file, "r");
         CHECK(f != NULL);
         if (!f) return;
         char line[512];
@@ -209,10 +214,19 @@ void test_null_7a(void) {
     fw_engine_free(&g_n7);
     if (write) {
         fclose(out);
-        printf("    wrote %s: %d patches\n", N7_FILE, n);
+        printf("    wrote %s: %d patches\n", file, n);
         return;
     }
-    printf("    %d of %d patches bit-identical to before 7a at ECO and HIGH (%d changed since, %d new)\n", same, n,
+    printf("    %d of %d patches bit-identical to before %s at ECO and HIGH (%d changed since, %d new)\n", same, n, what,
            changed_text, new_patch);
-    CHECK(builtins_ref >= 4 && builtins_same == builtins_ref); // every built-in from before 7a
+    CHECK(builtins_ref >= min_builtins && builtins_same == builtins_ref); // every built-in from before
+}
+
+void test_null_7a(void) {
+    null_run(N7_FILE, "FW_NULL_WRITE", "7a", "# Recorded at commit 8602283 (before polyphony). Do not regenerate after 7a.", 4);
+}
+
+void test_null_8(void) {
+    null_run("tests/data/null_8.txt", "FW_NULL8_WRITE", "8",
+             "# Recorded at commit 0a79bdc (before tuning). Do not regenerate after milestone 8.", 6);
 }

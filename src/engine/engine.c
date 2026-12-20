@@ -154,6 +154,7 @@ static void bind_inputs(FwEngine* e, FwPlanEntry* pe, int n, int delay) {
             is->fade_left = fade_len;
         }
         if (b.src) patched |= 1u << i;
+        m->in_src[i] = b.mod; // (the new source while crossfading)
         const float* cp;
         int cch;
         if (is->fade_left <= 0) {

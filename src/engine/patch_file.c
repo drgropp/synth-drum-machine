@@ -1,5 +1,7 @@
 #include "engine/patch_file.h"
 
+#include "dsp/tuning.h"
+
 #include <errno.h>
 #include <math.h>
 #include <stdarg.h>
@@ -308,6 +310,11 @@ typedef struct {
     FwPatchLoadInfo* info;
     int pass;
     int recognised; // header or module lines seen
+    // The global tuning (milestone 8): "tuning" and "tuning_data" lines.
+    int has_tuning;
+    float tun_a;
+    int tun_root, tun_ji;
+    uint32_t tun_words[FW_TUNING_WORDS];
 } LoadCtx;
 
 static void line_pass1(void* vctx, int line, char** tok, int n, int bad_quote) {
@@ -455,6 +462,39 @@ static void do_map(LoadCtx* c, int line, char** tok, int n) {
     ++c->info->maps;
 }
 
+// tuning <A Hz> <root 0..11> <JI 0/1>
+static void do_tuning(LoadCtx* c, int line, char** tok, int n) {
+    int root, ji;
+    char* end = NULL;
+    const double a = n >= 2 ? strtod(tok[1], &end) : 0.0;
+    if (n < 4 || !end || *end || !(a >= FW_TUNING_A_MIN && a <= FW_TUNING_A_MAX) || parse_int(tok[2], 0, 11, &root) != 0 ||
+        parse_int(tok[3], 0, 1, &ji) != 0) {
+        skip(c->info, line, "malformed tuning line");
+        return;
+    }
+    c->has_tuning = 1;
+    c->tun_a = (float)a, c->tun_root = root, c->tun_ji = ji;
+}
+
+// tuning_data <first word> <hex words...> (the scale and key mapping, dsp/tuning.h)
+static void do_tuning_data(LoadCtx* c, int line, char** tok, int n) {
+    int first;
+    if (n < 3 || parse_int(tok[1], 0, FW_TUNING_WORDS - 1, &first) != 0) {
+        skip(c->info, line, "malformed tuning_data line");
+        return;
+    }
+    for (int k = 2; k < n; ++k) {
+        char* end = NULL;
+        const unsigned long v = strtoul(tok[k], &end, 16);
+        const int idx = first + k - 2;
+        if (!end || *end || idx >= FW_TUNING_WORDS) {
+            skip(c->info, line, "bad tuning_data word \"%s\"", tok[k]);
+            return;
+        }
+        c->tun_words[idx] = (uint32_t)v;
+    }
+}
+
 static void do_play(LoadCtx* c, int line, char** tok, int n) {
     const FwModuleType* t = n >= 2 ? fw_instrument_find(tok[1]) : NULL;
     if (!t) {
@@ -474,7 +514,8 @@ static void line_pass2(void* vctx, int line, char** tok, int n, int bad_quote) {
     if (c->pass == 2) { // modules first, so other lines may refer to any of them
         if (strcmp(k, "module") == 0) do_module(c, line, tok, n);
         else if (strcmp(k, "fernwire-patch") != 0 && strcmp(k, "param") != 0 && strcmp(k, "cable") != 0 &&
-                 strcmp(k, "map") != 0 && strcmp(k, "data") != 0 && strcmp(k, "play") != 0)
+                 strcmp(k, "map") != 0 && strcmp(k, "data") != 0 && strcmp(k, "play") != 0 &&
+                 strcmp(k, "tuning") != 0 && strcmp(k, "tuning_data") != 0)
             skip(c->info, line, "unknown line \"%s\"", k);
         return;
     }
@@ -483,6 +524,8 @@ static void line_pass2(void* vctx, int line, char** tok, int n, int bad_quote) {
     else if (strcmp(k, "map") == 0) do_map(c, line, tok, n);
     else if (strcmp(k, "data") == 0) do_data(c, line, tok, n);
     else if (strcmp(k, "play") == 0) do_play(c, line, tok, n);
+    else if (strcmp(k, "tuning") == 0) do_tuning(c, line, tok, n);
+    else if (strcmp(k, "tuning_data") == 0) do_tuning_data(c, line, tok, n);
 }
 
 int fw_patch_load_text(FwEngine* e, const char* text, FwPatchLoadInfo* info) {
@@ -490,7 +533,9 @@ int fw_patch_load_text(FwEngine* e, const char* text, FwPatchLoadInfo* info) {
     if (!info) info = &dummy;
     memset(info, 0, sizeof *info);
     if (!text) return -1;
-    LoadCtx c = {e, info, 1, 0};
+    LoadCtx c;
+    memset(&c, 0, sizeof c);
+    c.e = e, c.info = info, c.pass = 1;
     if (for_lines(text, line_pass1, &c) != 0 || c.recognised == 0) {
         snprintf(info->problem, sizeof info->problem, "not a Fernwire patch");
         return -1;
@@ -513,6 +558,23 @@ int fw_patch_load_text(FwEngine* e, const char* text, FwPatchLoadInfo* info) {
         }
     c.pass = 3;
     for_lines(text, line_pass2, &c);
+    // The global tuning: the patch's, else 12-TET at A = 440 (every patch
+    // from before milestone 8).
+    FwTuningSpec ts;
+    fw_tuning_spec_default(&ts);
+    if (c.has_tuning) {
+        FwScale sc;
+        FwKbm kb;
+        int hk;
+        if (fw_tuning_from_words(c.tun_words, &sc, &hk, &kb) == 0) {
+            ts.scale = sc, ts.has_kbm = hk;
+            if (hk) ts.kbm = kb;
+        } else {
+            skip(c.info, 0, "the tuning's scale is unreadable: 12-TET instead");
+        }
+        ts.a_hz = c.tun_a, ts.root = c.tun_root, ts.adaptive = c.tun_ji;
+    }
+    fw_tuning_set_global(&ts);
     if (info->version > FW_PATCH_VERSION && !info->first_bad)
         snprintf(info->problem, sizeof info->problem, "made by a newer Fernwire (version %d)", info->version);
     fw_graph_commit(&e->graph, had_patch);
@@ -859,6 +921,23 @@ char* fw_patch_save_text(const FwEngine* e) {
     put(&b, "# data <id> <first word> <hex words...>   (step patterns, scales; see the module's header)\n\n");
     const FwModuleClass* play = fw_midi_router_play(&e->router);
     put(&b, "play %s\n\n", play && play->instrument ? play->instrument : "SYNTH");
+    const FwTuningSpec* ts = fw_tuning_global_spec();
+    if (!fw_tuning_spec_is_default(ts)) { // (12-TET at A = 440 isn't written: the default)
+        uint32_t w[FW_TUNING_WORDS];
+        fw_tuning_to_words(&ts->scale, ts->has_kbm ? &ts->kbm : NULL, w);
+        put(&b, "# tuning <A Hz> <root 0-11> <JI 0/1>, tuning_data <first word> <hex words...>   (the top bar's TUNING:\n");
+        put(&b, "#   \"%s\"%s%s%s; scale and key mapping as in dsp/tuning.h)\n", ts->scale.name, ts->has_kbm ? ", mapping \"" : "",
+            ts->has_kbm ? ts->kbm.name : "", ts->has_kbm ? "\"" : "");
+        put(&b, "tuning %g %d %d\n", ts->a_hz, ts->root, ts->adaptive ? 1 : 0);
+        int last = FW_TUNING_WORDS;
+        while (last > 0 && w[last - 1] == 0) --last; // trailing zero words: not written
+        for (int i = 0; i < last; i += 8) {
+            put(&b, "tuning_data %d", i);
+            for (int k = i; k < i + 8 && k < last; ++k) put(&b, " %08X", (unsigned)w[k]);
+            put(&b, "\n");
+        }
+        put(&b, "\n");
+    }
     for (int i = 0; i < g->n_nodes; ++i) {
         const FwNode* n = g->node[i];
         if (n->state != FW_NODE_LIVE) continue;

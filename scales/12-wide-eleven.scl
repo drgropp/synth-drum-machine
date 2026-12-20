@@ -1,0 +1,19 @@
+! 12-wide-eleven.scl
+!
+! Original: 11 equal steps of a just major tenth (5/2). Repeats at the tenth.
+! Steps are cents; the period is written as an exact ratio.
+!
+Wide Eleven (11 equal steps of 5/2)
+ 11
+!
+ 144.210338
+ 288.420675
+ 432.631013
+ 576.841350
+ 721.051688
+ 865.262026
+ 1009.472363
+ 1153.682701
+ 1297.893039
+ 1442.103376
+ 5/2

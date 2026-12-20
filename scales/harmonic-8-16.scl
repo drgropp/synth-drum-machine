@@ -1,0 +1,16 @@
+! harmonic-8-16.scl
+!
+! Harmonics 8 to 16 of one fundamental: 8 notes per octave, every step
+! a superparticular ratio (9/8, 10/9 ... 16/15). Pure 7th and 11th harmonics.
+!
+Harmonic series 8-16
+ 8
+!
+ 9/8
+ 10/8
+ 11/8
+ 12/8
+ 13/8
+ 14/8
+ 15/8
+ 2/1

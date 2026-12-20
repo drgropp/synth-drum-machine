@@ -87,6 +87,7 @@ FERNWIRE_SMOKE_MODULES=30 ./build/fernwire.exe   # frame times with a 30-module 
 | CLOCK `RUN` | start / stop the beat (the default patch starts running), `BPM` knob (`MIDI SYNC` on: MIDI clock takes over when it arrives) |
 | Step grids | click a step, drag to paint, right-click for its menu (see [Sequencers](#sequencers-and-the-drum-machine)) |
 | QUANTIZER scale box | click for the next scale, right-click for the previous |
+| TUNING (top bar) | the global tuning: scale, A4, ROOT, KEY MAPPING, ADAPTIVE JI. See [Tuning](#tuning-and-free-pitch-milestone-8) |
 | Ctrl+R or the REC button | start/stop recording (24-bit 48 kHz stereo WAV). Space now pans the rack |
 | Knobs | drag vertically (Shift = fine), mouse wheel, double-click = default |
 | Right-click a knob | menu: MIDI learn / clear mapping / reset to default |
@@ -797,6 +798,83 @@ oversampled, and are brought back down with the half-band decimator; then
 TONE, a 2-stage DC blocker, tremolo and LEVEL. 12 voices take about 4% of
 one core here.
 
+## Tuning and free pitch (milestone 8)
+
+**The global tuning.** The top bar's TUNING button shows the current
+tuning's name (purple when it isn't standard 12-TET at A = 440); click it
+for the menu:
+
+| Setting | What it does |
+|---|---|
+| the list | 12-TET, then every `scales/*.scl` (wheel scrolls); the period is shown when it isn't the octave |
+| A4 = | concert pitch, 380–500 Hz (`-` / `+` 1 Hz, Shift 0.1 Hz; `432` and `440` buttons) |
+| ROOT | the key of degree 0 (C … B). It sits at its 12-TET pitch at that A; a 12-TET ROOT changes nothing you hear |
+| KEY MAPPING | none (every key the next note of the scale) or a `scales/*.kbm` mapping |
+| ADAPTIVE JI | held chords glide to pure intervals (below) |
+
+It is saved in the patch (two lines, only when it isn't the standard) and
+a patch without them loads in 12-TET at A = 440, so every older patch
+plays exactly as before. It applies to everything that turns notes into
+pitch: MIDI-CV (mono and every poly voice; notes held while you change it
+follow at once), EPIANO, STEP SEQ (step pitches are keys of the tuning),
+QUANTIZER (below), the computer keys and the on-screen piano, which shows
+each key's scale degree (0 in purple) and marks keys the mapping leaves
+unplayed with an `x`. PADS sends triggers, not pitch, so it has nothing
+to retune. Keys the tuning leaves unmapped play nothing.
+
+**Scale files.** Standard Scala files from `scales/`: `.scl` (a
+description, the note count, then each degree as cents `701.955` or a ratio
+`3/2`, the last one the period; up to 32 notes, any period: Bohlen-Pierce
+repeats at 3/1) and `.kbm` (size, first and last key, the middle key that
+plays degree 0, the reference key and its frequency, the degree a pattern
+repeat moves by, then the pattern: a degree or `x` for unplayed). `!`
+lines are comments. A mapping's reference frequency is scaled by A4 / 440.
+Included: 12-TET, just major (5-limit), Pythagorean, quarter-comma
+meantone, 19-, 22-, 24- (quarter tones) and 31-EDO, Bohlen-Pierce (just
+and equal), slendro-style, harmonics 8–16, Werckmeister III, a just
+chromatic scale, the instrument-lab originals (Nine, Seven-Sixth, Wide
+Eleven, Bell), blues, dorian; `white-keys-7.kbm` puts a 7-note scale on
+the white keys. Bad files are left out of the list (the parser reports the
+line and why).
+
+**TUNING module.** The same settings on a panel (scale and mapping
+choosers, A, ROOT, JI). Patch its `tuning` output into an instrument's
+`tuning` input (MIDI-CV, EPIANO, STEP SEQ, QUANTIZER, FREE PITCH, PITCH
+READOUT) and that instrument uses it instead of the global tuning: two
+keyboards in two tunings, say. The cable carries no signal.
+
+**Adaptive just intonation.** With JI on, the notes a poly MIDI-CV or
+EPIANO holds are retuned toward 5-limit pure intervals (5/4 thirds, 3/2
+fifths, 6/5, 9/5 …, within 25 cents of the tuning's note), measured from
+the held note that makes the simplest ratios; the corrections average to
+zero, so the chord doesn't drift. Held notes glide to their new place over
+about 60 ms, so a note added to a chord never makes the others jump; a new
+note starts at its JI place. Intervals far from every pure ratio are left
+alone. Off, nothing is added (bit for bit the plain tuning).
+
+**MIDI-CV BEND** goes up to ±48 semitones for big continuous slides
+(EPIANO's stays 0–12).
+
+**FREE PITCH** — unquantized pitch, 1 V/oct out:
+
+| Control | What it does |
+|---|---|
+| PITCH, FINE | ±48 semitones, ±100 cents (0 V = C4) |
+| `cv` | added, 1 V/oct |
+| `mod` + MOD AMT | a 0–10 V wheel (MIDI-CV `mod`): semitones at full |
+| `x`, `y` + X AMT, Y AMT | GAMEPAD stick CVs (±5 V): semitones at full deflection |
+| SNAP | 0% fully free … 100% on the nearest note of the tuning; in between, that far toward it |
+| GLIDE, CURVE | portamento time (0–5 s) and its shape: linear (constant rate, there in exactly GLIDE) to exponential (95% of the way in GLIDE) |
+
+Knob moves are smoothed per sample, so a turn is a slide, not steps.
+
+**PITCH READOUT** — a tuner: the incoming pitch as a note name and cents
+(12-TET at the tuning's A), a needle, Hz, A, and its scale degree in the
+current tuning with the cents off it.
+
+MPE (per-note bend) is for later; each voice already carries its own pitch
+offset for it.
+
 ## MIDI
 
 Pick an input with the MIDI button in the top bar (click a port, then
@@ -919,7 +997,12 @@ map 1 74 7 "CUTOFF"                        # MIDI channel, CC -> id, param (MIDI
 map 1 20 play "NEXT"                       # ... or the PLAY buttons (NEXT / PREV)
 play EPIANO                                # what the keyboard plays (SYNTH if missing)
 data 9 0 00011111 00001010 ...             # id, first word, then up to 8 hex words
+tuning 432 0 1                             # the global tuning: A4 Hz, ROOT (0 = C), adaptive JI
+tuning_data 0 0000000C ...                 # ... its scale and mapping, as words (like a TUNING module's data)
 ```
+
+The `tuning` lines are written only when the tuning isn't the standard;
+without them a patch loads in 12-TET at A = 440.
 
 `data` lines hold a module's own state beyond its knobs: a sequencer's
 steps and patterns, a quantizer's scale. A word's meaning is in the
@@ -1185,8 +1268,12 @@ re-renders the visible panels once.
 | `src/dsp/drum_voice.h/.c` | Model system for SNARE and HAT: voice pool with raised-cosine fades (and choke), oversampled drive, DC blocker, manual hits |
 | `src/dsp/snare.h/.c` | SNARE module and its v1 model (two-mode body with pitch drop, band-passed noise wires) |
 | `src/dsp/hat.h/.c` | HAT module and its v1 model (six PolyBLEP squares + noise, band-pass / high-pass; closed, open, choke) |
-| `src/io/scale_file.h/.c` | Scala `.scl` scale file parser (cents and ratios), with line-numbered errors |
-| `scales/*.scl` | Scale files the QUANTIZER offers (dorian, just major, blues, 19-EDO) |
+| `src/io/scale_file.h/.c` | Scala `.scl` scale and `.kbm` keyboard-mapping parsers (cents and ratios, `x` keys), with line-numbered errors |
+| `scales/*.scl`, `scales/*.kbm` | Scale files and keyboard mappings (the TUNING list and the QUANTIZER's scales) |
+| `src/dsp/tuning.h/.c` | 8: the tuning table (volts and degree per key, sorted keys, nearest note), the global tuning (seqlock hand-off), the per-module key copy, the data-word encoding, adaptive JI offsets |
+| `src/dsp/tuning_mod.h/.c` | 8: TUNING module (scale + mapping words, A, ROOT, JI) and `fw_tuning_of` (an input's tuning: a patched TUNING module or the global one) |
+| `src/dsp/free_pitch.h/.c` | 8: FREE PITCH: unquantized pitch, CV / wheel / stick inputs, GLIDE with CURVE, SNAP to the tuning |
+| `src/dsp/pitch_readout.h/.c` | 8: PITCH READOUT: smoothed pitch to the UI (note, cents, degree) |
 | `src/io/wav_writer.h/.c` | 24-bit PCM WAV writer with TPDF dither |
 | `src/io/recorder.h/.c` | Real-time-safe recorder: audio thread → ring → WAV file on the UI thread |
 | `src/io/patch_list.h/.c` | The LOAD dialog's sections (patches/, mine/, other subfolders) and where SAVE / SAVE AS write |
@@ -1231,7 +1318,7 @@ re-renders the visible panels once.
 | `src/app/midi_ui.h/.c` | MIDI device picker (ports, monitor, clock status), learn menu and knob badges, device autosave |
 | `src/app/rack_ui.h/.c` | The rack: cached panel textures, moving parts, cable layer, drag / pan / zoom / knob / pad input, module browser and menu |
 | `src/app/fastdraw.h/.c` | Batched triangle circles, rings, lines and cable curves; the large multi-buffered render batch |
-| `src/app/main.c` | App: top bar (Load / Save / Save As, REC, CPU, quality, latency, MIDI, keys, cable opacity), status line, piano strip, keys / piano / pad as MIDI messages, F12 graph list, smoke and frame-time modes |
+| `src/app/main.c` | App: top bar (Load / Save / Save As, REC, CPU, quality, latency, MIDI, PLAY, TUNING and its menu, keys, cable opacity), status line, piano strip, keys / piano / pad as MIDI messages, F12 graph list, smoke and frame-time modes |
 | `tools/make_null_ref_m3.c` | Generates the null-test reference from the milestone-3 sources (not built by default) |
 | `tests/test.h` | Minimal CHECK / CHECK_NEAR test macros |
 | `tests/test_util.h/.c` | Test helpers: render a module, RMS/peak/DFT, sine-gain measurement |
@@ -1249,6 +1336,8 @@ re-renders the visible panels once.
 | `tests/test_robust6a.c` | VCO and LADDER under extreme / random inputs: bounded, finite |
 | `tests/test_env.c` | ADSR stage timing, retrigger, smoothed sustain; VCA; mixer; noise spectrum |
 | `tests/test_midi_cv.c` | MIDI-CV: last-note priority, voltages, octave, retrig, glide, bend output |
+| `tests/test_tuning.c` | 8: the standard table bit for bit, cents across 128 keys (A 432, 19- and 31-EDO, ROOT, just major, Bohlen-Pierce, a mapping), A and ROOT changes, `.scl` / `.kbm` parsing (comments, CRLF, sizes 1 / 32 / 33, bad files, short maps, `x`), MIDI-CV / EPIANO / QUANTIZER following it, the TUNING module override (also through the engine), JI ratios of common chords and a smooth retune, FREE PITCH (continuous, SNAP 0 / 50 / 100%, glide timing), PITCH READOUT, the patch lines |
+| `tests/data/null_8.txt` | Milestone-8 null reference: every patch hashed before the tuning work (`test_null_8`) |
 | `tests/tu_engine.h/.c` | Test helpers for engines with patches: default/empty patch, module by label, route MIDI |
 | `tests/null_scenario.h` | The fixed MIDI scenario shared by the null test and its reference generator |
 | `tests/data/null_ref_m3.f32` | Milestone-3 output for that scenario (raw float32) |
@@ -1266,7 +1355,7 @@ re-renders the visible panels once.
 | `tests/test_drums.c` | SNARE and HAT: levels, accent, timing, no DC, click-free choke, manual hits |
 | `tests/test_pads.c` | PADS: click / key velocity, keypad layout, MIDI note mapping, channel, claiming, learn + undo, the pad menu, note repeat timing against the clock (every rate, two tempos, to the sample), live record quantize (swing, skip-once), recording without a PADS clock, one undo step per record pass, pad labels |
 | `tests/test_gamepad.c` | GAMEPAD: button edges (a hold is one press, every one-frame tap seen, chords), hot-plug (unplug releases held buttons, replug in another slot by name, held-at-connect not a hit, a named controller waits, auto moves on), the untouched-trigger fix, OPTIONS / SHARE (one toggle per press, switches off), deadzone / curve / invert / range, semitone quantize with hysteresis, accent threshold (exactly halfway is not), the module's trig / accent / CV outputs and slew, events placed like MIDI, routing (GAMEPAD and PADS only, a stray 0xF4 dropped), the settings line, poll timing and press delay |
-| `tests/test_null_7a.c` | 7a null test: every built-in and saved patch (patches/, patches/mine/) rendered at ECO and HIGH with a MIDI scenario, hashed bit for bit against the pre-7a reference in `tests/data/null_7a.txt` |
+| `tests/test_null_7a.c` | 7a null test: every built-in and saved patch (patches/, patches/mine/) rendered at ECO and HIGH with a MIDI scenario, hashed bit for bit against the pre-7a reference in `tests/data/null_7a.txt`; `test_null_8` the same against the pre-8 reference in `tests/data/null_8.txt` |
 | `tests/test_poly.c` | 7a: channel propagation through every poly-aware module (with ANALOG 0, channel *c* equals a mono module fed channel *c* bit for bit; channel 1 always), per-voice ANALOG, NOISE / LFO channels, VCO voice pitches, summing (OUTPUT, MIXER, POLY SUM), MERGE / SPLIT, MIDI-CV allocation in each mode, stealing without clicks, unison detune / spread, sustain / bend / wheel, the built-in poly patches, the mono rule and feedback through the engine, a live poly-cable edit without a click, 16 voices without allocation, LADDER, VCO and saturator SIMD vs plain C (and simd_math vs dsp_math, bit for bit), voice skipping (the same output up to a wake, releases included; no click and the same level after; the cases where voices must not sleep), the CPU table |
 | `tests/test_steps.c` | Step grid hit-testing, click / drag / menu edits and their undo, playhead, sequencer data through `.fwp` |
 | `tests/test_midi.c` | Parser cases, event placement (incl. callback jitter), keyboard/VCA/VCF MIDI CVs, tempo tracking with jitter, external clock, MIDI-TRIG, router, learn by module id, settings round trip (device, quality), fake MIDI device through the default patch |

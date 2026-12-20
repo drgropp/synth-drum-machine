@@ -1,0 +1,17 @@
+! 10-nine.scl
+!
+! Original: 9 equal steps of a just fifth (3/2). Repeats at the fifth, not the octave.
+! Steps are cents; the period is written as an exact ratio.
+!
+Nine (9 equal steps of 3/2)
+ 9
+!
+ 77.995000
+ 155.990000
+ 233.985000
+ 311.980000
+ 389.975000
+ 467.970001
+ 545.965001
+ 623.960001
+ 3/2

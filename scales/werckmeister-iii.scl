@@ -1,0 +1,21 @@
+! werckmeister-iii.scl
+!
+! Werckmeister III (1691), a well temperament: four fifths (C-G-D-A and
+! B-F#) narrowed by a quarter of the Pythagorean comma, the rest pure, so
+! every key is playable and each has its own colour.
+!
+Werckmeister III
+ 12
+!
+ 90.225000
+ 192.180000
+ 294.135000
+ 390.225000
+ 498.045000
+ 588.270000
+ 696.090000
+ 792.180000
+ 888.270000
+ 996.090000
+ 1092.180000
+ 2/1

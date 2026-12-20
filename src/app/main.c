@@ -40,6 +40,8 @@
 #include "rack/pads.h"
 #include "rack/steps.h"
 #include "rack/window.h"
+#include "dsp/tuning.h"
+#include "dsp/pitch_readout.h"
 #include "io/midi_settings.h"
 #include "raylib.h"
 
@@ -102,6 +104,10 @@ typedef struct {
     // remembered in the settings file.
     bool more_open;
     Rectangle more_rect, more_button;
+    // The TUNING menu (top bar): the global tuning, saved with the patch.
+    bool tuning_open;
+    Rectangle tuning_rect, tuning_button;
+    int tuning_scroll;
     char bar_name[600]; // this frame's patch name for the top bar (the patch hashed once a frame)
     bool bar_modified;
     bool on_top;
@@ -352,6 +358,21 @@ static const char* const k_smoke_gp_patch =
     "cable 2 x 3 trig\n"
     "cable 2 x.a 3 accent\n"
     "cable 3 out 4 l\n";
+
+// Smoke (milestone 8): a TUNING module, FREE PITCH into a PITCH READOUT, an
+// EPIANO played by MIDI-CV through the TUNING module.
+static const char* const k_smoke_tuning_patch =
+    "fernwire-patch 3\n"
+    "module 1 TUNING 0 0 \"TUNING\"\n"
+    "module 2 \"FREE PITCH\" 8 0 \"FREE PITCH\"\n"
+    "module 3 \"PITCH READOUT\" 18 0 \"READOUT\"\n"
+    "module 4 MIDI-CV 26 0 \"MIDI-CV\"\n"
+    "module 5 OUTPUT 54 0 \"OUTPUT\"\n"
+    "param 2 PITCH 9\n"
+    "param 2 FINE 7\n"
+    "param 2 SNAP 0.5\n"
+    "cable 2 pitch 3 pitch\n"
+    "cable 1 tuning 4 tuning\n";
 
 // Smoke: a scripted controller (frames 300-360) instead of raylib's.
 typedef struct {
@@ -658,6 +679,7 @@ static bool is_black(int note) {
 
 static void draw_piano(App* a, float x0, float y0, float ww, bool blocked) {
     const float wh = PIANO_H - 14, bw = ww * 0.6f, bh = 54;
+    const FwTuning* tun = fw_tuning_global_ui(); // (the keys play it: their degrees on the keys)
     FwMidiCv* kb = first_midi_cv();
     const int sounding = kb ? fw_midi_cv_sounding(kb) : -1;
     const int octave = kb ? (int)lroundf(fw_param_target_value(&kb->m.params[FW_MCV_P_OCTAVE])) : 0;
@@ -701,9 +723,22 @@ static void draw_piano(App* a, float x0, float y0, float ww, bool blocked) {
             if (lead) body = UI_FERN;
             DrawRectangleRounded(rects[n], 0.08f, 4, body);
             const Color label = is_black(n) ? UI_TEXT_DIM : (Color){90, 96, 88, 255};
+            const int deg = tun->degree[KB_BASE_NOTE + n];
+            if (!tun->standard && deg < 0) { // a key the tuning leaves unmapped: plays nothing
+                DrawRectangleRounded(rects[n], 0.08f, 4, Fade((Color){10, 11, 10, 255}, 0.6f));
+                ui_text_centered("x", rects[n].x + rects[n].width / 2, rects[n].y + 6, 10, UI_TEXT_DIM);
+            }
             if (ww >= 30 || !is_black(n))
                 ui_text_centered(k_note_key_names[n], rects[n].x + rects[n].width / 2, rects[n].y + rects[n].height - 18, 10,
                                  label);
+            if (!tun->standard) { // the scale's notes: each key's degree, degree 0 marked
+                if (deg < 0) continue;
+                const Color dc = deg == 0 ? (Color){183, 156, 224, 255} : is_black(n) ? UI_TEXT_DIM : (Color){120, 126, 116, 255};
+                if (ww >= 30 || !is_black(n) || deg == 0)
+                    ui_text_centered(TextFormat("%d", deg), rects[n].x + rects[n].width / 2, rects[n].y + rects[n].height - 32,
+                                     10, dc);
+                continue;
+            }
             if (n % 12 == 0) {
                 char name[16];
                 snprintf(name, sizeof name, "C%d", 3 + n / 12 + octave);
@@ -737,8 +772,8 @@ static void draw_piano_strip(App* a, bool blocked) {
 // Items left to right. At narrow widths the least important take a shorter
 // form, then move into a "..." menu (rack/window.h). Each draws itself at
 // (x, y): y is the top of a TOP_H-high row (the bar, or a row of the menu).
-enum { BI_LOGO, BI_FILE, BI_SAVEAS, BI_REC, BI_CPU, BI_QUAL, BI_LAT, BI_MIDI, BI_PLAY, BI_KEYS, BI_CABLES, BI_ZOOM,
-       BI_ONTOP, BI_NAME, BI_COUNT };
+enum { BI_LOGO, BI_FILE, BI_SAVEAS, BI_REC, BI_CPU, BI_QUAL, BI_LAT, BI_MIDI, BI_PLAY, BI_TUNING, BI_KEYS, BI_CABLES,
+       BI_ZOOM, BI_ONTOP, BI_NAME, BI_COUNT };
 #define MORE_W 30.0f
 
 // Once a frame, before the bar is laid out.
@@ -757,6 +792,7 @@ static void bar_items(App* a, RkBarItem* it) {
     it[BI_LAT] = (RkBarItem){102, 52, 10};
     it[BI_MIDI] = (RkBarItem){184, 124, 70};
     it[BI_PLAY] = (RkBarItem){150, 124, RK_BAR_KEEP};
+    it[BI_TUNING] = (RkBarItem){156, 104, 65};
     it[BI_KEYS] = (RkBarItem){60, 0, 30};
     it[BI_CABLES] = (RkBarItem){134, 108, 20};
     it[BI_ZOOM] = (RkBarItem){168, 130, 55};
@@ -870,6 +906,25 @@ static void bar_item(App* a, int id, float x, float y, bool brief) {
         play_button(a, (Rectangle){px + 94, by, 20, bh}, ">", FW_LEARN_PLAY_NEXT);
         break;
     }
+    case BI_TUNING: { // the global tuning: its name; click for the TUNING menu
+        const FwTuningSpec* ts = fw_tuning_global_spec();
+        const float bx = brief ? x : x + 52;
+        if (!brief) DrawText("TUNING", (int)x, ty, 10, UI_TEXT_DIM);
+        char name[80];
+        snprintf(name, sizeof name, "%s%s%s", ts->scale.name, ts->a_hz != 440.0f ? TextFormat(" %.4g", ts->a_hz) : "",
+                 ts->adaptive ? " JI" : "");
+        for (size_t n = strlen(name); n > 3 && MeasureText(name, 10) > 96 - 12; --n)
+            name[n - 4] = '.', name[n - 3] = '.', name[n - 2] = '.', name[n - 1] = '\0';
+        const Rectangle box = {bx, by, 96, bh};
+        const bool standard = fw_tuning_global_ui()->standard && !ts->adaptive;
+        if (ui_button_small(box, name, a->tuning_open ? on : fill, standard ? UI_TEXT : (Color){183, 156, 224, 255})) {
+            a->tuning_open = !a->tuning_open;
+            a->more_open = false;
+            a->tuning_scroll = -1; // (scroll to the current tuning)
+        }
+        a->tuning_button = box;
+        break;
+    }
     case BI_KEYS:
         if (ui_button_small((Rectangle){x, by, 52, bh}, "KEYS", a->show_piano ? on : fill, a->show_piano ? UI_FERN : UI_TEXT_DIM))
             a->show_piano = !a->show_piano;
@@ -978,6 +1033,126 @@ static void draw_more_menu(App* a, bool others_open) {
          !CheckCollisionPointRec(mp, a->more_button)) ||
         IsKeyPressed(KEY_ESCAPE))
         a->more_open = false;
+}
+
+// ---------------------------------------------------------------- TUNING menu
+
+static void set_tuning(App* a, const FwTuningSpec* s, const char* what) {
+    fw_tuning_set_global(s);
+    snprintf(a->status, sizeof a->status, "Tuning: %s%s  (saved with the patch)", what,
+             fw_tuning_global_ui()->standard && !s->adaptive ? " (the standard: 12-TET, A = 440)" : "");
+}
+
+// The global tuning: the scale (12-TET, then scales/*.scl), concert A, the
+// root, the key mapping (scales/*.kbm), adaptive JI.
+static void draw_tuning_menu(App* a, bool others_open) {
+    if (!a->tuning_open || others_open) return;
+    int nt, nk;
+    const FwScale* tl = rack_ui_tunings(&a->rack, &nt);
+    const FwKbm* kl = rack_ui_kbms(&a->rack, &nk);
+    FwTuningSpec s = *fw_tuning_global_spec();
+    const float w = 330, row = 20;
+    const int visible = (int)fmaxf(4.0f, fminf((float)nt, (scr_h() - TOP_H - 200) / row));
+    const float h = 34 + visible * row + 8 + 4 * 32 + 8;
+    Rectangle m = {fminf(a->tuning_button.x, scr_w() - w - 4), TOP_H, w, h};
+    if (m.x < 4) m.x = 4;
+    a->tuning_rect = m;
+    ui_set_blocked(false);
+    DrawRectangleRec(m, (Color){28, 31, 29, 255});
+    DrawRectangleLinesEx(m, 1, UI_PANEL_EDGE);
+    DrawText("TUNING   (saved with the patch)", (int)m.x + 10,
+             (int)m.y + 8, 10, UI_TEXT_DIM);
+    // The list.
+    int cur = -1;
+    for (int i = 0; i < nt; ++i)
+        if (strcmp(tl[i].name, s.scale.name) == 0) cur = i;
+    const int max_scroll = nt > visible ? nt - visible : 0;
+    if (a->tuning_scroll < 0) a->tuning_scroll = cur < 0 ? 0 : cur - visible / 2;
+    const Rectangle list = {m.x + 6, m.y + 26, w - 12, visible * row};
+    if (CheckCollisionPointRec(GetMousePosition(), list)) a->tuning_scroll -= (int)GetMouseWheelMove();
+    a->tuning_scroll = a->tuning_scroll < 0 ? 0 : a->tuning_scroll > max_scroll ? max_scroll : a->tuning_scroll;
+    DrawRectangleRec(list, (Color){14, 16, 15, 255});
+    for (int k = 0; k < visible && a->tuning_scroll + k < nt; ++k) {
+        const int i = a->tuning_scroll + k;
+        const Rectangle r = {list.x, list.y + k * row, list.width, row};
+        const bool hot = CheckCollisionPointRec(GetMousePosition(), r);
+        if (i == cur) DrawRectangleRec(r, (Color){52, 66, 52, 255});
+        else if (hot) DrawRectangleRec(r, (Color){36, 40, 38, 255});
+        DrawText(TextFormat("%s   (%d notes%s)", tl[i].name, tl[i].n,
+                            tl[i].period != 1200.0f ? TextFormat(", period %.1f ct", tl[i].period) : ""),
+                 (int)r.x + 8, (int)r.y + 5, 10, i == cur ? UI_FERN : UI_TEXT);
+        if (hot && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && i != cur) {
+            s.scale = tl[i];
+            set_tuning(a, &s, tl[i].name);
+        }
+    }
+    if (max_scroll) DrawText(TextFormat("%d-%d of %d (wheel)", a->tuning_scroll + 1, a->tuning_scroll + visible, nt),
+                             (int)(list.x + list.width - 110), (int)m.y + 8, 10, UI_TEXT_DIM);
+    // The settings.
+    const Color fill = {44, 48, 46, 255}, on = {52, 66, 52, 255};
+    float y = list.y + list.height + 8;
+    const int lx = (int)m.x + 12, cx = (int)m.x + 110;
+    const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+    DrawText("A4 =", lx, (int)y + 8, 10, UI_TEXT_DIM);
+    const float step = shift ? 0.1f : 1.0f;
+    if (ui_button_small((Rectangle){(float)cx, y, 24, 24}, "-", fill, UI_TEXT) && s.a_hz - step >= FW_TUNING_A_MIN - 1e-3f) {
+        s.a_hz = roundf((s.a_hz - step) * 10.0f) / 10.0f;
+        set_tuning(a, &s, TextFormat("A = %.1f Hz", s.a_hz));
+    }
+    DrawText(TextFormat("%.1f Hz", s.a_hz), cx + 32, (int)y + 8, 10, s.a_hz == 440.0f ? UI_TEXT : (Color){183, 156, 224, 255});
+    if (ui_button_small((Rectangle){(float)cx + 100, y, 24, 24}, "+", fill, UI_TEXT) && s.a_hz + step <= FW_TUNING_A_MAX + 1e-3f) {
+        s.a_hz = roundf((s.a_hz + step) * 10.0f) / 10.0f;
+        set_tuning(a, &s, TextFormat("A = %.1f Hz", s.a_hz));
+    }
+    if (ui_button_small((Rectangle){(float)cx + 130, y, 40, 24}, "432", fill, UI_TEXT_DIM)) {
+        s.a_hz = 432.0f;
+        set_tuning(a, &s, "A = 432 Hz");
+    }
+    if (ui_button_small((Rectangle){(float)cx + 176, y, 40, 24}, "440", fill, UI_TEXT_DIM)) {
+        s.a_hz = 440.0f;
+        set_tuning(a, &s, "A = 440 Hz");
+    }
+    DrawText("(Shift: 0.1)", cx + 222, (int)y + 8, 10, UI_TEXT_DIM);
+    y += 32;
+    static const char* const k_pc[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    DrawText("ROOT", lx, (int)y + 8, 10, UI_TEXT_DIM);
+    if (ui_button_small((Rectangle){(float)cx, y, 24, 24}, "<", fill, UI_TEXT)) {
+        s.root = (s.root + 11) % 12;
+        set_tuning(a, &s, TextFormat("root %s", k_pc[s.root]));
+    }
+    DrawText(k_pc[s.root % 12], cx + 44, (int)y + 8, 10, UI_TEXT);
+    if (ui_button_small((Rectangle){(float)cx + 100, y, 24, 24}, ">", fill, UI_TEXT)) {
+        s.root = (s.root + 1) % 12;
+        set_tuning(a, &s, TextFormat("root %s", k_pc[s.root]));
+    }
+    DrawText("(the key of degree 0)", cx + 132, (int)y + 8, 10, UI_TEXT_DIM);
+    y += 32;
+    DrawText("KEY MAPPING", lx, (int)y + 8, 10, UI_TEXT_DIM);
+    int kc = 0;
+    for (int i = 1; s.has_kbm && i < nk; ++i)
+        if (strcmp(kl[i].name, s.kbm.name) == 0) kc = i;
+    int kn = kc;
+    if (ui_button_small((Rectangle){(float)cx, y, 24, 24}, "<", fill, UI_TEXT)) kn = (kc + nk - 1) % nk;
+    DrawText(s.has_kbm ? s.kbm.name : "none (every key the next note)", cx + 32, (int)y + 8, 10, UI_TEXT);
+    if (ui_button_small((Rectangle){m.x + w - 36, y, 24, 24}, ">", fill, UI_TEXT)) kn = (kc + 1) % nk;
+    if (kn != kc) {
+        s.has_kbm = kn > 0;
+        if (kn > 0) s.kbm = kl[kn];
+        set_tuning(a, &s, kn > 0 ? TextFormat("key mapping %s", kl[kn].name) : "no key mapping");
+    }
+    y += 32;
+    if (ui_button_small((Rectangle){(float)lx, y, 120, 24}, "ADAPTIVE JI", s.adaptive ? on : fill,
+                        s.adaptive ? UI_FERN : UI_TEXT_DIM)) {
+        s.adaptive = !s.adaptive;
+        set_tuning(a, &s, s.adaptive ? "adaptive just intonation on" : "adaptive just intonation off");
+    }
+    DrawText("held chords glide to pure intervals", lx + 130, (int)y + 8, 10, UI_TEXT_DIM);
+    // A click outside closes it.
+    const Vector2 mp = GetMousePosition();
+    if ((IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(mp, m) &&
+         !CheckCollisionPointRec(mp, a->tuning_button)) ||
+        IsKeyPressed(KEY_ESCAPE))
+        a->tuning_open = false;
 }
 
 static void draw_status_line(App* a) {
@@ -1225,8 +1400,8 @@ int main(void) {
         const bool menu = midi_ui_menu_input(&a->midi);
         const bool modal = a->modal != MODAL_NONE;
         const bool others_open = picker || menu || modal || rack_ui_popup_open(&a->rack);
-        if (others_open) a->more_open = false;
-        const bool blocked = others_open || a->more_open;
+        if (others_open) a->more_open = a->tuning_open = false;
+        const bool blocked = others_open || a->more_open || a->tuning_open;
         ui_set_blocked(blocked);
         const bool typing = modal || rack_ui_typing(&a->rack);
         handle_note_keys(a, typing);
@@ -1409,7 +1584,7 @@ int main(void) {
         fw_recorder_pump(&g_engine.rec);
         midi_ui_update(&a->midi);
         gamepad_ui_frame(&a->gamepad, t_frame, a->status, sizeof a->status);
-        rack_ui_update(&a->rack, picker || menu || modal || a->more_open, typing);
+        rack_ui_update(&a->rack, picker || menu || modal || a->more_open || a->tuning_open, typing);
 
         BeginDrawing();
         ClearBackground(UI_BG);
@@ -1421,6 +1596,7 @@ int main(void) {
         draw_top_bar(a, others_open);
         draw_status_line(a);
         draw_more_menu(a, others_open);
+        draw_tuning_menu(a, others_open);
         ui_set_blocked(blocked);
         rack_ui_draw_popups(&a->rack);
         midi_ui_menu_draw(&a->midi);
@@ -1669,6 +1845,47 @@ int main(void) {
                        "allocations on the audio thread: %ld\n",
                        a->rack.view.zoom, rack_ui_is_fitted(&a->rack) ? ", fitted" : "", a->rack.caches_rendered - drag_panels,
                        top_on ? "ok" : "FAILED", top_off ? "ok" : "FAILED", fw_alloc_audio_violations());
+            }
+            // Milestone 8: the global tuning (19-EDO from scales/), the TUNING menu, the modules.
+            if (frame == 1135) {
+                FwPatchLoadInfo ti;
+                const int rc = fw_patch_load_text(&g_engine, k_smoke_tuning_patch, &ti);
+                printf("smoke: tuning patch loaded (%s): %d modules, %d cables, %d skipped\n", rc == 0 ? "ok" : ti.problem,
+                       g_engine.graph.n_nodes, g_engine.graph.n_cables, ti.skipped);
+                int nt;
+                const FwScale* tl = rack_ui_tunings(&a->rack, &nt);
+                FwTuningSpec ts = *fw_tuning_global_spec();
+                for (int i = 0; i < nt; ++i)
+                    if (strstr(tl[i].name, "19")) ts.scale = tl[i];
+                ts.adaptive = 1;
+                set_tuning(a, &ts, ts.scale.name);
+                a->tuning_open = true;
+                a->tuning_scroll = -1;
+                printf("smoke: %d tunings listed (12-TET + scales/*.scl), global now \"%s\", JI on\n", nt,
+                       fw_tuning_global_spec()->scale.name);
+            }
+            if (frame == 1160) {
+                TakeScreenshot(TextFormat("%s-tuning.png", shot_base));
+                const FwNode* rn = fw_graph_find_type(&g_engine.graph, "PITCH READOUT");
+                if (rn) {
+                    const FwPitchReading r = fw_pitch_readout_get((const FwPitchReadout*)rn->m);
+                    char nm[16];
+                    float c;
+                    fw_pitch_name(r.volts, r.a_hz, nm, sizeof nm, &c);
+                    printf("smoke: PITCH READOUT: %s %+.1f ct, %.2f Hz, degree %d of %d (%+.1f ct off it) | TUNING menu %s, "
+                           "%.0fx%.0f\n",
+                           nm, c, fw_pitch_hz(r.volts), r.degree, r.n_degrees, r.deg_cents, a->tuning_open ? "open" : "CLOSED",
+                           a->tuning_rect.width, a->tuning_rect.height);
+                }
+                a->tuning_open = false;
+            }
+            if (frame == 1170) {
+                TakeScreenshot(TextFormat("%s-tuning-rack.png", shot_base));
+                FwTuningSpec d;
+                fw_tuning_spec_default(&d);
+                fw_tuning_set_global(&d);
+                printf("smoke: tuning back to the standard: %s | allocations on the audio thread: %ld\n",
+                       fw_tuning_global_ui()->standard ? "ok" : "FAILED", fw_alloc_audio_violations());
                 break;
             }
         }

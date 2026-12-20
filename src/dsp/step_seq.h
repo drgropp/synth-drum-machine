@@ -24,6 +24,7 @@
 #include <stdint.h>
 
 #include "dsp/module.h"
+#include "dsp/tuning.h"
 #include "dsp/rng.h"
 #include "dsp/seq_transport.h"
 
@@ -45,7 +46,9 @@ static inline uint32_t fw_step_make(int pitch, int gate, int accent, int slide, 
 }
 #define FW_STEP_DEFAULT fw_step_make(0, 1, 0, 0, 1, 100)
 
-enum { FW_SSEQ_IN_CLOCK, FW_SSEQ_IN_RESET, FW_SSEQ_NUM_IN };
+// tuning (milestone 8): a step's pitch (semitones from C4) is that key's
+// pitch in the tuning: the global one, or a TUNING module patched in.
+enum { FW_SSEQ_IN_CLOCK, FW_SSEQ_IN_RESET, FW_SSEQ_IN_TUNING, FW_SSEQ_NUM_IN };
 enum { FW_SSEQ_OUT_PITCH, FW_SSEQ_OUT_GATE, FW_SSEQ_OUT_ACCENT, FW_SSEQ_OUT_TRIG, FW_SSEQ_NUM_OUT };
 enum { FW_SSEQ_P_LENGTH, FW_SSEQ_P_DIRECTION, FW_SSEQ_P_GATE, FW_SSEQ_P_SLIDE, FW_SSEQ_P_PATTERN, FW_SSEQ_NUM_PARAMS };
 enum { FW_DIR_FORWARD, FW_DIR_REVERSE, FW_DIR_PINGPONG, FW_DIR_RANDOM };
@@ -68,6 +71,7 @@ typedef struct {
     int gate, trig_left;
     float accent_v;
     float pitch_v, glide_from, glide_to;
+    const FwTuning* tun; // this process()'s tuning (valid only during it)
     int64_t glide_start, glide_len; // glide_len 0 = no glide
     int prev_slide;     // the previous played step had SLIDE: this one is tied to it
     atomic_int ui_step, ui_pattern; // for the panel

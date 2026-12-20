@@ -29,6 +29,10 @@
 #include "midi/midi_trig.h"
 #include "midi/pads.h"
 #include "dsp/epiano.h"
+#include "dsp/free_pitch.h"
+#include "dsp/pitch_readout.h"
+#include "dsp/quantizer.h"
+#include "dsp/tuning_mod.h"
 
 #define KNOB(px, py, i) {.kind = FW_W_KNOB, .x = (px), .y = (py), .index = (i)}
 #define SKNOB(px, py, i) {.kind = FW_W_KNOB_SMALL, .x = (px), .y = (py), .index = (i)}
@@ -60,6 +64,7 @@ void fw_panel_widget_rect(const FwPanelWidget* w, float* x, float* y, float* wd,
     case FW_W_PAD:
     case FW_W_GRID:
     case FW_W_SCALE:
+    case FW_W_READOUT:
     case FW_W_GAMEPAD: *x = w->x, *y = w->y, *wd = w->w, *ht = w->h; return;
     }
     *x = w->x - hw, *y = w->y - hh, *wd = 2 * hw, *ht = 2 * hh;
@@ -92,7 +97,7 @@ static const FwPanelWidget fw_panel_midi_cv_w[] = {
     LIGHT(100, 34, "GATE", l_gate, FW_LIGHT_LEVEL, 0x9EE08A),
     OUT(22, 262, FW_MCV_OUT_PITCH), OUT(60, 262, FW_MCV_OUT_GATE), OUT(98, 262, FW_MCV_OUT_TRIG),
     OUT(22, 310, FW_MCV_OUT_VEL),   OUT(60, 310, FW_MCV_OUT_MOD),  OUT(98, 310, FW_MCV_OUT_BEND),
-    OUT(60, 358, FW_MCV_OUT_PAN),
+    OUT(60, 358, FW_MCV_OUT_PAN),   IN(98, 358, FW_MCV_IN_TUNING),
 };
 LAYOUT(fw_panel_midi_cv, 8, NULL);
 
@@ -217,17 +222,46 @@ LAYOUT(fw_panel_sample_hold, 4, NULL);
 static const FwPanelWidget fw_panel_quantizer_w[] = {
     {.kind = FW_W_SCALE, .x = 8, .y = 44, .w = 104, .h = 26, .index = -1},
     SKNOB(34, 112, 0), SKNOB(86, 112, 1), // ROOT, TRANSPOSE
+    SWITCH(60, 160, FW_QUANT_P_NOTES),    // SCALE / TUNING
     IN(34, 210, 0), IN(86, 210, 1),       // in, trig
+    IN(60, 270, FW_QUANT_IN_TUNING),
     OUT(34, 340, 0), OUT(86, 340, 1),     // out, changed
 };
 LAYOUT(fw_panel_quantizer, 8, NULL);
+
+// ---------------------------------------------------------------- tuning (8)
+
+static const FwPanelWidget fw_panel_tuning_w[] = {
+    {.kind = FW_W_SCALE, .x = 8, .y = 44, .w = 104, .h = 26, .index = FW_SCW_SCALE},
+    {.kind = FW_W_SCALE, .x = 8, .y = 96, .w = 104, .h = 26, .index = FW_SCW_KBM},
+    KNOB(34, 172, FW_TUN_P_A), CHOICE(86, 176, FW_TUN_P_ROOT),
+    SWITCH(60, 236, FW_TUN_P_JI),
+    OUT(60, 340, FW_TUN_OUT),
+};
+LAYOUT(fw_panel_tuning, 8, NULL);
+
+static const FwPanelWidget fw_panel_free_pitch_w[] = {
+    KNOB(40, 72, FW_FP_P_PITCH),   KNOB(110, 72, FW_FP_P_FINE),
+    SKNOB(30, 134, FW_FP_P_MOD),   SKNOB(75, 134, FW_FP_P_X),     SKNOB(120, 134, FW_FP_P_Y),
+    SKNOB(30, 190, FW_FP_P_GLIDE), SKNOB(75, 190, FW_FP_P_CURVE), SKNOB(120, 190, FW_FP_P_SNAP),
+    IN(30, 254, FW_FP_IN_CV),      IN(75, 254, FW_FP_IN_MOD),     IN(120, 254, FW_FP_IN_X),
+    IN(30, 306, FW_FP_IN_Y),       IN(75, 306, FW_FP_IN_TUNING),
+    OUT(120, 344, FW_FP_OUT_PITCH),
+};
+LAYOUT(fw_panel_free_pitch, 10, NULL);
+
+static const FwPanelWidget fw_panel_pitch_readout_w[] = {
+    {.kind = FW_W_READOUT, .x = 8, .y = 44, .w = 104, .h = 150, .index = -1},
+    IN(34, 300, FW_PR_IN_PITCH), IN(86, 300, FW_PR_IN_TUNING),
+};
+LAYOUT(fw_panel_pitch_readout, 8, NULL);
 
 // ---------------------------------------------------------------- sequencers
 
 static const FwPanelWidget fw_panel_step_seq_w[] = {
     {.kind = FW_W_GRID, .x = 19, .y = 40, .w = 352, .h = 164, .index = FW_GRID_STEP_SEQ},
     SKNOB(40, 238, 0), SKNOB(95, 238, 1), SKNOB(150, 238, 2), SKNOB(205, 238, 3), SKNOB(260, 238, 4),
-    IN(40, 330, 0), IN(95, 330, 1),                                       // clock, reset
+    IN(40, 330, 0), IN(95, 330, 1), IN(150, 330, FW_SSEQ_IN_TUNING),     // clock, reset, tuning
     OUT(200, 340, 0), OUT(250, 340, 1), OUT(300, 340, 2), OUT(350, 340, 3), // pitch, gate, accent, trig
 };
 LAYOUT(fw_panel_step_seq, 26, NULL);
@@ -314,7 +348,7 @@ static const FwPanelWidget fw_panel_epiano_w[] = {
     KNOB(34, 208, FW_EP_P_LEVEL), SKNOB(101, 208, FW_EP_P_CHANNEL), SWITCH(168, 208, FW_EP_P_LISTEN),
     LIGHT(235, 208, "VOICES", l_ep_voices, FW_LIGHT_LEVEL, 0xC9A26B),
     SKNOB(34, 296, FW_EP_P_BEND), OUT(101, 310, FW_EP_OUT_L), OUT(168, 310, FW_EP_OUT_R),
-    CHOICE(235, 296, FW_EP_P_MOD_DEST),
+    CHOICE(235, 296, FW_EP_P_MOD_DEST), IN(235, 352, FW_EP_IN_TUNING),
 };
 LAYOUT(fw_panel_epiano, 18, ep_tag);
 

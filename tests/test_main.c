@@ -128,6 +128,7 @@ int g_failures = 0;
     X(test_pads_record_pass_undo)     \
     X(test_pads_labels)               \
     X(test_null_7a) \
+    X(test_null_8) \
     X(test_poly_channel_propagation) \
     X(test_poly_noise_lfo_channels) \
     X(test_poly_vco_voices) \
@@ -179,6 +180,19 @@ int g_failures = 0;
     X(test_window_top_bar)            \
     X(test_window_bottom_strip)       \
     X(test_window_geometry)           \
+    X(test_tuning_standard_exact)     \
+    X(test_tuning_cents_accuracy)     \
+    X(test_tuning_reference_pitch)    \
+    X(test_tuning_scl_parse)          \
+    X(test_tuning_kbm_parse)          \
+    X(test_tuning_midi_cv)            \
+    X(test_tuning_module_override)    \
+    X(test_tuning_epiano_quantizer)   \
+    X(test_tuning_ji_ratios)          \
+    X(test_tuning_ji_smooth)          \
+    X(test_free_pitch)                \
+    X(test_pitch_readout)             \
+    X(test_tuning_patch_file)         \
     X(test_rack_cable_drag)           \
     X(test_rack_undo_sequences)       \
     X(test_rack_undo_while_playing)   \

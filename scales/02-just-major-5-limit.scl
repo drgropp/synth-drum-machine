@@ -1,0 +1,15 @@
+! 02-just-major-5-limit.scl
+!
+! Just intonation major scale, 5-limit (Ptolemy's intense diatonic).
+! 7 notes per octave: degree 4 is a pure 3/2 fifth, degree 2 a pure 5/4 third.
+!
+Just major (5-limit)
+ 7
+!
+ 9/8
+ 5/4
+ 4/3
+ 3/2
+ 5/3
+ 15/8
+ 2/1

@@ -15,9 +15,17 @@
 //
 // RETRIG on : every new key fires a trigger (envelopes restart).
 // RETRIG off: legato, only the first key of a phrase triggers.
-// BEND      : pitch-bend range in semitones (+/-), 2 by default. The pitch
-//             output includes the bend; the bend output is the bend alone
-//             (+/-5 V).
+// BEND      : pitch-bend range in semitones (+/-), 2 by default, up to 48
+//             (four octaves: big continuous slides). The pitch output
+//             includes the bend; the bend output is the bend alone (+/-5 V).
+//
+// Tuning (milestone 8): a key's pitch comes from the tuning (dsp/tuning.h):
+// the global one, or a TUNING module patched into the tuning input. Keys
+// the tuning leaves unmapped play nothing. With JI (adaptive just
+// intonation) on, the notes held together in poly mode glide toward pure
+// intervals with each other (FW_JI_GLIDE_MS: a held note never jumps); a
+// new note starts where it belongs. Each voice has its own pitch offset for
+// this (FwMcvSlot.ji_now), the place a per-note bend (MPE) would go later.
 //
 // Polyphony (7a). CHANNELS 1 is the mono module above, exactly. CHANNELS
 // N > 1 makes pitch / gate / retrig / vel / pan poly cables of N channels
@@ -46,11 +54,12 @@
 #include <stdint.h>
 
 #include "dsp/module.h"
+#include "dsp/tuning.h"
 
 #define FW_MCV_MAX_HELD 16
 #define FW_MCV_GAP_MS 1.0f // a stolen / restarted voice's gate gap
 
-enum { FW_MCV_NUM_IN = 0 };
+enum { FW_MCV_IN_TUNING, FW_MCV_NUM_IN };
 enum {
     FW_MCV_OUT_PITCH, // 1 V/oct, bend included
     FW_MCV_OUT_GATE,  // 0 / 10 V
@@ -91,6 +100,11 @@ typedef struct {
     int gap_left;        // gate gap before a stolen / restarted note (samples)
     float pend_target;   // ... the note it then plays
     uint32_t on_order, off_order; // when it started / was released (allocation)
+    // Its own pitch offset, cents: adaptive JI now (later also a per-note
+    // bend, MPE). ji_now glides to ji_target; ji_snap: take it at once (a
+    // new note).
+    float ji_now, ji_target;
+    int ji_snap;
 } FwMcvSlot;
 
 typedef struct {
@@ -111,6 +125,10 @@ typedef struct {
     int rot;              // ROTATE's next slot
     uint32_t order;       // allocation clock
     int mono_sustained;   // one-note poly: the last note held on by the pedal
+    // Tuning (8): the key pitches, refreshed in process(); JI.
+    FwTuningKeys keys;
+    int ji_dirty;         // the held notes changed: work the JI offsets out again
+    float ji_coeff;
     float poly[FW_MCV_NUM_OUT][FW_MAX_CHANNELS - 1][FW_BLOCK];
 } FwMidiCv;
 

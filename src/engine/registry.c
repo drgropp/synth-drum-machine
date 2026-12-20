@@ -11,6 +11,9 @@
 #include "dsp/kick.h"
 #include "dsp/lfo.h"
 #include "dsp/quantizer.h"
+#include "dsp/free_pitch.h"
+#include "dsp/pitch_readout.h"
+#include "dsp/tuning_mod.h"
 #include "dsp/sample_hold.h"
 #include "dsp/snare.h"
 #include "dsp/step_seq.h"
@@ -64,6 +67,9 @@ static void i_lfo(FwModule* m, const char* l, float sr, uint32_t s) { fw_lfo_ini
 static void i_cdiv(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_clock_div_init((FwClockDiv*)m, l, sr); }
 static void i_sh(FwModule* m, const char* l, float sr, uint32_t s) { fw_sample_hold_init((FwSampleHold*)m, l, sr, s); }
 static void i_quant(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_quantizer_init((FwQuantizer*)m, l, sr); }
+static void i_tuning(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_tuning_mod_init((FwTuningMod*)m, l, sr); }
+static void i_fpitch(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_free_pitch_init((FwFreePitch*)m, l, sr); }
+static void i_readout(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_pitch_readout_init((FwPitchReadout*)m, l, sr); }
 static void i_sseq(FwModule* m, const char* l, float sr, uint32_t s) { fw_step_seq_init((FwStepSeq*)m, l, sr, s); }
 static void i_dseq(FwModule* m, const char* l, float sr, uint32_t s) { fw_drum_seq_init((FwDrumSeq*)m, l, sr, s); }
 static void i_snare(FwModule* m, const char* l, float sr, uint32_t s) { fw_snare_init((FwSnare*)m, l, sr, s); }
@@ -90,7 +96,15 @@ static const FwModuleType k_types[] = {
     {"S&H", &fw_sample_hold_class, sizeof(FwSampleHold), i_sh, 0x5A4u, FW_CAT_MOD, 0xE0B05A, "S&H",
      "Sample and hold (noise when nothing is patched in)", &fw_panel_sample_hold},
     {"QUANTIZER", &fw_quantizer_class, sizeof(FwQuantizer), i_quant, 0, FW_CAT_MOD, 0xE0B05A, "QUANT",
-     "Snaps pitch CV to a scale (built-in or a .scl file)", &fw_panel_quantizer},
+     "Snaps pitch CV to a scale (built-in or a .scl file), or to the notes of the tuning", &fw_panel_quantizer},
+    {"TUNING", &fw_tuning_class, sizeof(FwTuningMod), i_tuning, 0, FW_CAT_MOD, 0xB79CE0, "TUNING",
+     "A tuning of its own (Scala .scl + .kbm, concert A, root, adaptive just intonation) for what it is patched into",
+     &fw_panel_tuning},
+    {"FREE PITCH", &fw_free_pitch_class, sizeof(FwFreePitch), i_fpitch, 0, FW_CAT_SOURCE, 0xB79CE0, "FREE",
+     "Continuous pitch, no notes: knobs, CV, mod wheel and stick inputs, glide with curve, SNAP to the tuning 0-100%",
+     &fw_panel_free_pitch},
+    {"PITCH READOUT", &fw_pitch_readout_class, sizeof(FwPitchReadout), i_readout, 0, FW_CAT_MOD, 0xB79CE0, "TUNER",
+     "A tuner for pitch CVs: note name and cents, frequency, the degree in the tuning", &fw_panel_pitch_readout},
     {"STEP SEQ", &fw_step_seq_class, sizeof(FwStepSeq), i_sseq, 0x5E0u, FW_CAT_SEQ, 0x6FB7C8, "SEQ",
      "16-step melody sequencer: pitch, gate, accent, slide, ratchet, probability", &fw_panel_step_seq},
     {"DRUM SEQ", &fw_drum_seq_class, sizeof(FwDrumSeq), i_dseq, 0xD5Eu, FW_CAT_SEQ, 0x6FB7C8, "DRUMS",

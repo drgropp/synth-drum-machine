@@ -10,13 +10,13 @@
 
 // The app's top bar (src/app/main.c, bar_items): full width, short form,
 // priority. The patch name as "default.fwp  (modified)".
-enum { N_BAR = 14 };
-static const char* const k_bar_name[N_BAR] = {"logo", "LOAD/SAVE", "SAVE AS", "REC",   "CPU",   "quality", "latency",
-                                              "MIDI", "PLAY",      "KEYS",    "CABLES", "ZOOM", "ON TOP",  "name"};
+enum { N_BAR = 15 };
+static const char* const k_bar_name[N_BAR] = {"logo", "LOAD/SAVE", "SAVE AS", "REC",    "CPU",  "quality", "latency", "MIDI",
+                                              "PLAY", "TUNING",    "KEYS",    "CABLES", "ZOOM", "ON TOP",  "name"};
 static const RkBarItem k_bar[N_BAR] = {
-    {160, 56, 90},  {120, 0, RK_BAR_KEEP}, {74, 0, 40},  {134, 68, RK_BAR_KEEP}, {120, 76, 60},
-    {54, 0, 50},    {102, 52, 10},         {184, 124, 70}, {150, 124, RK_BAR_KEEP}, {60, 0, 30},
-    {134, 108, 20}, {168, 130, 55},        {62, 0, 15},  {130, 92, 5},
+    {160, 56, 90},  {120, 0, RK_BAR_KEEP}, {74, 0, 40},    {134, 68, RK_BAR_KEEP}, {120, 76, 60},
+    {54, 0, 50},    {102, 52, 10},         {184, 124, 70}, {150, 124, RK_BAR_KEEP}, {156, 104, 65},
+    {60, 0, 30},    {134, 108, 20},        {168, 130, 55}, {62, 0, 15},            {130, 92, 5},
 };
 #define MORE 38.0f // the "..." button and its gap
 

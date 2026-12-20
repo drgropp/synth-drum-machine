@@ -1,0 +1,15 @@
+! 11-seven-sixth.scl
+!
+! Original: 7 equal steps of a just major sixth (5/3). Repeats at the sixth.
+! Steps are cents; the period is written as an exact ratio.
+!
+Seven-Sixth (7 equal steps of 5/3)
+ 7
+!
+ 126.336959
+ 252.673918
+ 379.010877
+ 505.347836
+ 631.684795
+ 758.021754
+ 5/3

@@ -59,7 +59,10 @@ int fw_scale_parse(const char* text, const char* fallback_name, FwScale* out, ch
         while (isspace((unsigned char)*t)) ++t;
         if (*t == '!') continue;
         if (state == 0) { // description
-            snprintf(out->name, sizeof out->name, "%s", t);
+            size_t len = strlen(t); // (a long description is cut to the name's size)
+            if (len > sizeof out->name - 1) len = sizeof out->name - 1;
+            memcpy(out->name, t, len);
+            out->name[len] = '\0';
             state = 1;
             continue;
         }
@@ -102,6 +105,109 @@ int fw_scale_parse(const char* text, const char* fallback_name, FwScale* out, ch
     }
     if (!out->name[0] && fallback_name) snprintf(out->name, sizeof out->name, "%s", fallback_name);
     return 0;
+}
+
+// A file's text (NUL-terminated, at most len - 1 bytes) and its name
+// without folders and extension. -1 if it can't be read.
+static int read_text(const char* path, char* buf, int len, char* name, int namelen, char* err, int errlen) {
+    FILE* f = fopen(path, "rb");
+    if (!f) {
+        fail(err, errlen, "can't open the file", 0);
+        return -1;
+    }
+    const size_t n = fread(buf, 1, (size_t)len - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    const char* base = path;
+    for (const char* q = path; *q; ++q)
+        if (*q == '/' || *q == '\\') base = q + 1;
+    snprintf(name, (size_t)namelen, "%s", base);
+    char* dot = strrchr(name, '.');
+    if (dot) *dot = '\0';
+    return 0;
+}
+
+int fw_kbm_parse(const char* text, const char* name, FwKbm* out, char* err, int errlen) {
+    fw_kbm_default(out);
+    static const char* const what[7] = {"the pattern size (0..128)", "the first key (0..127)", "the last key (0..127)",
+                                        "the middle key (0..127)",   "the reference key (0..127)",
+                                        "the reference frequency (Hz)", "the octave degree"};
+    double field[7];
+    int nf = 0, nmap = 0, lineno = 0;
+    char line[256];
+    const char* p = text ? text : "";
+    while ((p = next_line(p, line, sizeof line, &lineno)) != NULL) {
+        const char* t = line;
+        while (isspace((unsigned char)*t)) ++t;
+        if (*t == '!' || !*t) continue;
+        if (nf < 7) {
+            char* end;
+            field[nf] = strtod(t, &end);
+            if (end == t || (*end && !isspace((unsigned char)*end))) {
+                char msg[96];
+                snprintf(msg, sizeof msg, "expected %s", what[nf]);
+                fail(err, errlen, msg, lineno);
+                return -1;
+            }
+            ++nf;
+            if (nf == 1 && !(field[0] >= 0 && field[0] <= FW_KBM_MAX && field[0] == floor(field[0]))) {
+                fail(err, errlen, "the pattern size must be a whole number 0..128", lineno);
+                return -1;
+            }
+            continue;
+        }
+        if (nmap >= (int)field[0]) break; // (anything after the pattern: ignored)
+        if (*t == 'x' || *t == 'X') {
+            out->map[nmap++] = -1;
+            continue;
+        }
+        char* end;
+        const long d = strtol(t, &end, 10);
+        if (end == t || (*end && !isspace((unsigned char)*end)) || d < 0 || d > 127) {
+            fail(err, errlen, "a pattern entry must be a degree (0..127) or x", lineno);
+            return -1;
+        }
+        out->map[nmap++] = (int8_t)d;
+    }
+    if (nf < 7) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "the file ends before %s", what[nf]);
+        fail(err, errlen, msg, 0);
+        return -1;
+    }
+    for (int i = 1; i <= 4; ++i)
+        if (!(field[i] >= 0 && field[i] <= 127 && field[i] == floor(field[i]))) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "%s must be a key 0..127", what[i]);
+            fail(err, errlen, msg, 0);
+            return -1;
+        }
+    if (field[1] > field[2]) {
+        fail(err, errlen, "the first key is above the last", 0);
+        return -1;
+    }
+    if (!(field[5] > 0.0 && field[5] < 100000.0)) {
+        fail(err, errlen, "the reference frequency must be above 0 Hz", 0);
+        return -1;
+    }
+    if (!(field[6] >= 0 && field[6] <= 255 && field[6] == floor(field[6]))) {
+        fail(err, errlen, "the octave degree must be a whole number 0..255", 0);
+        return -1;
+    }
+    out->size = (int)field[0];
+    for (int i = nmap; i < out->size; ++i) out->map[i] = -1; // missing entries: unmapped
+    out->first = (int)field[1], out->last = (int)field[2];
+    out->middle = (int)field[3], out->ref_key = (int)field[4];
+    out->ref_hz = (float)field[5];
+    out->octave_degree = (int)field[6];
+    if (name) snprintf(out->name, sizeof out->name, "%s", name);
+    return 0;
+}
+
+int fw_kbm_load_file(const char* path, FwKbm* out, char* err, int errlen) {
+    char buf[16384], name[FW_SCALE_NAME];
+    if (read_text(path, buf, sizeof buf, name, sizeof name, err, errlen) != 0) return -1;
+    return fw_kbm_parse(buf, name, out, err, errlen);
 }
 
 int fw_scale_load_file(const char* path, FwScale* out, char* err, int errlen) {

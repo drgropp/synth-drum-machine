@@ -1,0 +1,31 @@
+! white-keys-7.kbm
+!
+! A 7-note scale (a just major, a mode, slendro + 2 ...) on the white keys:
+! C D E F G A B play degrees 0..6, the black keys play nothing. Middle C
+! plays degree 0 at its usual pitch (scaled by the A setting).
+!
+! size of the pattern
+12
+! first and last key
+0
+127
+! middle key (degree 0)
+60
+! reference key and its frequency
+60
+261.625565
+! the degree one octave of keys moves by
+7
+! the pattern: C C# D D# E F F# G G# A A# B
+0
+x
+1
+x
+2
+3
+x
+4
+x
+5
+x
+6

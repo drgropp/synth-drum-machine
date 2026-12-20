@@ -12,6 +12,8 @@
 #include "dsp/kick.h"
 #include "dsp/output.h"
 #include "dsp/quantizer.h"
+#include "dsp/pitch_readout.h"
+#include "dsp/tuning_mod.h"
 #include "dsp/snare.h"
 #include "dsp/step_seq.h"
 #include "io/scale_file.h"
@@ -253,7 +255,14 @@ static void draw_art(const FwNode* n, float s, int w_px, int h_px) {
             const Rectangle br = {w->x * s, w->y * s, w->w * s, w->h * s};
             DrawRectangleRounded(br, 0.2f, 4, (Color){20, 23, 21, 255});
             DrawRectangleRoundedLinesEx(br, 0.2f, 4, fmaxf(1.0f, s * 0.75f), (Color){78, 86, 80, 255});
-            art_text(&a, "SCALE", w->x + w->w / 2, w->y + w->h + 3, 8, UI_TEXT_DIM);
+            art_text(&a, w->index == FW_SCW_KBM ? "KEY MAPPING" : n->m->cls == &fw_tuning_class ? "TUNING" : "SCALE",
+                     w->x + w->w / 2, w->y + w->h + 3, 8, UI_TEXT_DIM);
+            break;
+        }
+        case FW_W_READOUT: {
+            const Rectangle br = {w->x * s, w->y * s, w->w * s, w->h * s};
+            DrawRectangleRounded(br, 0.08f, 4, (Color){12, 14, 13, 255});
+            DrawRectangleRoundedLinesEx(br, 0.08f, 4, fmaxf(1.0f, s * 0.75f), (Color){60, 66, 62, 255});
             break;
         }
         case FW_W_PAD: {
@@ -653,9 +662,101 @@ static void list_scales(RackUi* r) {
     UnloadDirectoryFiles(files);
 }
 
-static void draw_scale(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k) {
+static void list_tunings(RackUi* r) {
+    if (r->n_tunings) return;
+    FwTuningSpec d;
+    fw_tuning_spec_default(&d);
+    r->tunings[r->n_tunings++] = d.scale; // 12-TET
+    FwKbm none;
+    fw_kbm_default(&none);
+    snprintf(none.name, sizeof none.name, "no mapping");
+    r->kbms[r->n_kbms++] = none;
+    if (!DirectoryExists("scales")) return;
+    FilePathList files = LoadDirectoryFilesEx("scales", ".scl", false);
+    for (unsigned i = 0; i < files.count && r->n_tunings < RACK_SCALES_MAX; ++i) {
+        char err[96];
+        if (fw_scale_load_file(files.paths[i], &r->tunings[r->n_tunings], err, sizeof err) != 0) continue;
+        int dup = 0; // (a file named like one already listed, e.g. "12-TET": once is enough)
+        for (int k = 0; k < r->n_tunings; ++k) dup |= strcmp(r->tunings[k].name, r->tunings[r->n_tunings].name) == 0;
+        if (!dup) ++r->n_tunings;
+    }
+    UnloadDirectoryFiles(files);
+    files = LoadDirectoryFilesEx("scales", ".kbm", false);
+    for (unsigned i = 0; i < files.count && r->n_kbms < RACK_SCALES_MAX; ++i) {
+        char err[96];
+        if (fw_kbm_load_file(files.paths[i], &r->kbms[r->n_kbms], err, sizeof err) == 0) ++r->n_kbms;
+    }
+    UnloadDirectoryFiles(files);
+}
+
+const FwScale* rack_ui_tunings(RackUi* r, int* n) {
+    list_tunings(r);
+    *n = r->n_tunings;
+    return r->tunings;
+}
+
+const FwKbm* rack_ui_kbms(RackUi* r, int* n) {
+    list_tunings(r);
+    *n = r->n_kbms;
+    return r->kbms;
+}
+
+// The scale / mapping a chooser shows (from the module's data words).
+static const char* chooser_name(const FwNode* n, int which, char* buf, int len) {
+    uint32_t w[FW_TUNING_WORDS] = {0};
+    const int nd = fw_data_count(n->m) < FW_TUNING_WORDS ? fw_data_count(n->m) : FW_TUNING_WORDS;
+    for (int i = 0; i < nd; ++i) w[i] = fw_data_get(n->m, i);
     FwScale s;
-    const char* name = fw_quantizer_get_scale((const FwQuantizer*)n->m, &s) == 0 ? s.name : "?";
+    if (which != FW_SCW_KBM) {
+        snprintf(buf, (size_t)len, "%s", fw_scale_from_words(w, &s) == 0 ? s.name : "?");
+        return buf;
+    }
+    FwKbm k;
+    int has;
+    if (fw_tuning_from_words(w, &s, &has, &k) != 0 || !has) snprintf(buf, (size_t)len, "no mapping");
+    else snprintf(buf, (size_t)len, "%s", k.name[0] ? k.name : "mapping");
+    return buf;
+}
+
+static void draw_readout(RackUi* r, const FwNode* n, const FwPanelWidget* w) {
+    const FwPitchReading pr = fw_pitch_readout_get((const FwPitchReadout*)n->m);
+    const RkRect nr = rk_node_rect(n);
+    const float z = r->view.zoom;
+    const RkVec tl = rk_to_screen(&r->view, (RkVec){nr.x + w->x, nr.y + w->y});
+    const float cx = tl.x + w->w * z / 2;
+    if (!pr.patched) {
+        const char* t = "patch a pitch";
+        DrawText(t, (int)(cx - MeasureText(t, (int)(8 * z)) / 2), (int)(tl.y + 60 * z), (int)(8 * z), UI_TEXT_DIM);
+        return;
+    }
+    char name[16];
+    float cents;
+    fw_pitch_name(pr.volts, pr.a_hz, name, sizeof name, &cents);
+    const int big = (int)(22 * z), mid = (int)(10 * z), small = (int)(8 * z);
+    DrawText(name, (int)(cx - MeasureText(name, big) / 2), (int)(tl.y + 10 * z), big, UI_TEXT);
+    const Color ok = {158, 224, 138, 255};
+    const char* ct = TextFormat("%+.1f ct", cents);
+    DrawText(ct, (int)(cx - MeasureText(ct, mid) / 2), (int)(tl.y + 38 * z), mid, fabsf(cents) < 3.0f ? ok : UI_WARN);
+    // A needle: -50 .. +50 cents.
+    const float bx = tl.x + 8 * z, bw = (w->w - 16) * z, by = tl.y + 56 * z;
+    DrawRectangle((int)bx, (int)by, (int)bw, (int)fmaxf(1.0f, 2 * z), (Color){60, 66, 62, 255});
+    DrawRectangle((int)(bx + bw / 2), (int)(by - 3 * z), (int)fmaxf(1.0f, z), (int)(8 * z), UI_TEXT_DIM);
+    DrawRectangle((int)(bx + bw * (0.5f + cents / 100.0f) - z), (int)(by - 5 * z), (int)fmaxf(2.0f, 2 * z), (int)(12 * z),
+                  fabsf(cents) < 3.0f ? ok : UI_WARN);
+    const char* hz = TextFormat("%.2f Hz", fw_pitch_hz(pr.volts));
+    DrawText(hz, (int)(cx - MeasureText(hz, small) / 2), (int)(tl.y + 72 * z), small, UI_TEXT_DIM);
+    const char* at = TextFormat("A = %.1f Hz", pr.a_hz);
+    DrawText(at, (int)(cx - MeasureText(at, small) / 2), (int)(tl.y + 86 * z), small, UI_TEXT_DIM);
+    const char* dg = pr.degree >= 0 ? TextFormat("degree %d of %d", pr.degree, pr.n_degrees) : "no notes mapped";
+    DrawText(dg, (int)(cx - MeasureText(dg, mid) / 2), (int)(tl.y + 108 * z), mid, UI_TEXT);
+    const char* dc = TextFormat("%+.1f ct off it", pr.deg_cents);
+    DrawText(dc, (int)(cx - MeasureText(dc, small) / 2), (int)(tl.y + 126 * z), small,
+             fabsf(pr.deg_cents) < 3.0f ? ok : UI_TEXT_DIM);
+}
+
+static void draw_scale(RackUi* r, const FwNode* n, const FwPanelWidget* w, int k) {
+    char nb[FW_SCALE_NAME + 8];
+    const char* name = chooser_name(n, w->index, nb, sizeof nb);
     const RkRect pr = rk_node_rect(n);
     const float z = r->view.zoom;
     const RkVec tl = rk_to_screen(&r->view, (RkVec){pr.x + w->x, pr.y + w->y});
@@ -742,8 +843,50 @@ static void open_gamepad_menu(RackUi* r, const FwNode* n) {
     r->step_menu_pos = r->mouse;
 }
 
+// Next (+1) or previous (-1) tuning or mapping on a TUNING: one undo step.
+static void step_tuning(RackUi* r, const FwNode* n, int which, int dir) {
+    list_tunings(r);
+    uint32_t w[FW_TUNING_WORDS];
+    for (int i = 0; i < FW_TUNING_WORDS; ++i) w[i] = fw_data_get(n->m, i);
+    FwScale s;
+    FwKbm k;
+    int has;
+    if (fw_tuning_from_words(w, &s, &has, &k) != 0) s = r->tunings[0], has = 0;
+    const char* what;
+    int next, count;
+    if (which == FW_SCW_KBM) {
+        int at = 0;
+        for (int i = 1; has && i < r->n_kbms; ++i)
+            if (strcmp(r->kbms[i].name, k.name) == 0) at = i;
+        count = r->n_kbms;
+        next = ((at + dir) % count + count) % count;
+        has = next > 0;
+        if (has) k = r->kbms[next];
+        what = has ? k.name : "no mapping";
+    } else {
+        int at = -1;
+        for (int i = 0; i < r->n_tunings; ++i)
+            if (strcmp(r->tunings[i].name, s.name) == 0) at = i;
+        count = r->n_tunings;
+        next = ((at < 0 ? 0 : at + dir) % count + count) % count;
+        s = r->tunings[next];
+        what = s.name;
+    }
+    fw_tuning_to_words(&s, has ? &k : NULL, w);
+    rk_edit_data_begin(&r->edit, which == FW_SCW_KBM ? "change key mapping" : "change tuning");
+    for (int i = 0; i < FW_TUNING_WORDS; ++i) rk_edit_data_put(&r->edit, n->id, i, w[i]);
+    rk_edit_data_end(&r->edit);
+    set_status(r, TextFormat("%s: %s  (%d of %d; Ctrl+Z to undo)", n->label, what, next + 1, count));
+}
+
 // Next (+1) or previous (-1) scale on a QUANTIZER: one undo step.
 static void step_scale(RackUi* r, const FwNode* n, int dir) {
+    if (n->m->cls == &fw_tuning_class) {
+        const FwPanelLayout* pl = rk_panel(n->type);
+        const int which = r->hover.widget >= 0 && r->hover.widget < pl->n ? pl->w[r->hover.widget].index : FW_SCW_SCALE;
+        step_tuning(r, n, which, dir);
+        return;
+    }
     list_scales(r);
     FwScale cur;
     int at = -1;
@@ -1051,6 +1194,7 @@ void rack_ui_draw(RackUi* r) {
                 else draw_grid(r, n, w);
                 break;
             case FW_W_SCALE: draw_scale(r, n, w, k); break;
+            case FW_W_READOUT: draw_readout(r, n, w); break;
             case FW_W_GAMEPAD: draw_gamepad(r, n, w, k); break;
             case FW_W_IN:
             case FW_W_OUT:
@@ -1377,7 +1521,10 @@ static void hover_info(RackUi* r) {
         snprintf(r->hover_text, sizeof r->hover_text, "%.30s: %.50s   (click: choose the controller)",
                  n->label, ((const FwGamepad*)n->m)->status);
     } else if (n && r->hover.kind == RK_HIT_SCALE) {
-        snprintf(r->hover_text, sizeof r->hover_text, "%s: click for the next scale, right-click for the previous (scales/*.scl too)", n->label);
+        snprintf(r->hover_text, sizeof r->hover_text, "%s: click for the next %s, right-click for the previous (scales/*.%s too)",
+                 n->label,
+                 n->m->cls == &fw_tuning_class && rk_panel(n->type)->w[r->hover.widget].index == FW_SCW_KBM ? "key mapping" : "scale",
+                 n->m->cls == &fw_tuning_class && rk_panel(n->type)->w[r->hover.widget].index == FW_SCW_KBM ? "kbm" : "scl");
     } else if (n && r->hover.kind == RK_HIT_PAD) {
         snprintf(r->hover_text, sizeof r->hover_text, "%s: click to hit (higher = harder)", n->label);
     } else if (n) {

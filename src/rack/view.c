@@ -177,7 +177,7 @@ RkVec rk_widget_world(const FwNode* n, const FwPanelWidget* w) {
     fw_panel_widget_rect(w, &x, &y, &wd, &ht);
     const RkRect r = rk_node_rect(n);
     if (w->kind == FW_W_METER || w->kind == FW_W_PAD || w->kind == FW_W_GRID || w->kind == FW_W_SCALE ||
-        w->kind == FW_W_GAMEPAD)
+        w->kind == FW_W_GAMEPAD || w->kind == FW_W_READOUT)
         return (RkVec){r.x + x + wd / 2, r.y + y + ht / 2};
     return (RkVec){r.x + w->x, r.y + w->y};
 }

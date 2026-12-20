@@ -1,0 +1,15 @@
+! 09-slendro-style.scl
+!
+! Slendro-style 5-note scale. Javanese slendro tunings differ from gamelan
+! to gamelan; this is an approximation with slightly uneven steps near
+! 240 cents, not the tuning of any particular set.
+! Values are cents.
+!
+Slendro-style (5 notes)
+ 5
+!
+ 231.0
+ 474.0
+ 717.0
+ 955.0
+ 2/1

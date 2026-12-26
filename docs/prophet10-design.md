@@ -1,4 +1,4 @@
-# Prophet-10 design (draft, no code yet)
+# Prophet-10 design (draft)
 
 Source: SCI operation manual CM1016B, Sept 1981. Chip-level details still need
 the service manual and datasheets before any DSP is written.
@@ -48,8 +48,11 @@ Polyphonic sequencer: after the rest works.
   factory patch diagrams give settings; recordings still need to be found.
 - A/B by ear. Note every known difference here.
 
-## Open questions
-1. Name and look: VISION.md and ROADMAP 11 require original names and panel art.
-   Proposed: same controls and behaviour, Fernwire's own name and look.
-2. With one AKM320: should NORMAL mode split the keyboard, or use two MIDI channels?
-3. Sequencer: needed at all?
+## Decisions (2026-12-26)
+- Same control names, switches and ranges, knobs on the same 0-10 scale, so
+  real settings copy over. Layout and look are Fernwire's own.
+- Keyboard option: SPLIT (octave shift per half) or TWO CHANNELS.
+- Sequencer: wanted, as an on/off option, built after the synth.
+- Faithful by default. Extras are switches in the module, off by default and
+  saved with the patch: velocity (loudness, cutoff, both), more than 5 voices
+  per program, glide while playing chords.

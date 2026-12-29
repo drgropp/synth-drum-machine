@@ -1556,8 +1556,21 @@ static int step_menu_hit(const RackUi* r, Rectangle* out) {
     return -1;
 }
 
+// How many list rows fit in the window.
+static int browser_fit(int rows) {
+    int fit = (int)((GetScreenHeight() - 72) / BROWSER_ROW_H);
+    if (fit < 3) fit = 3;
+    return rows < fit ? rows : fit;
+}
+
+static void browser_clamp_scroll(RackUi* r, int rows) {
+    const int max = rows - browser_fit(rows);
+    if (r->browser_scroll > max) r->browser_scroll = max;
+    if (r->browser_scroll < 0) r->browser_scroll = 0;
+}
+
 static Rectangle browser_rect(const RackUi* r, int rows) {
-    Rectangle b = {r->browser_pos.x, r->browser_pos.y, BROWSER_W, 64 + rows * BROWSER_ROW_H};
+    Rectangle b = {r->browser_pos.x, r->browser_pos.y, BROWSER_W, 64 + browser_fit(rows) * BROWSER_ROW_H};
     if (b.x + b.width > GetScreenWidth() - 4) b.x = GetScreenWidth() - 4 - b.width;
     if (b.y + b.height > GetScreenHeight() - 4) b.y = GetScreenHeight() - 4 - b.height;
     if (b.y < 4) b.y = 4;
@@ -1584,6 +1597,7 @@ static int browser_rows(const RackUi* r, BrowserRow* rows) {
 void rack_ui_set_query(RackUi* r, const char* q) {
     snprintf(r->query, sizeof r->query, "%s", q);
     r->n_results = rk_browser_search(r->query, r->results, RACK_BROWSER_MAX);
+    r->browser_scroll = 0;
     if (r->browser_sel >= r->n_results) r->browser_sel = r->n_results ? r->n_results - 1 : 0;
 }
 
@@ -1636,15 +1650,27 @@ static void browser_input(RackUi* r) {
     }
     BrowserRow rows[2 * RACK_BROWSER_MAX];
     const int n = browser_rows(r, rows);
+    // The arrow keys keep the selection in view; the wheel scrolls freely.
+    if (IsKeyPressed(KEY_DOWN) || IsKeyPressedRepeat(KEY_DOWN) || IsKeyPressed(KEY_UP) || IsKeyPressedRepeat(KEY_UP)) {
+        for (int i = 0; i < n; ++i) {
+            if (rows[i].result != r->browser_sel) continue;
+            const int top = i > 0 && rows[i - 1].result < 0 ? i - 1 : i; // show its header too
+            if (top < r->browser_scroll) r->browser_scroll = top;
+            if (i >= r->browser_scroll + browser_fit(n)) r->browser_scroll = i - browser_fit(n) + 1;
+        }
+    }
+    const float wheel = GetMouseWheelMove();
+    if (wheel != 0.0f) r->browser_scroll -= wheel > 0.0f ? 3 : -3;
+    browser_clamp_scroll(r, n);
     const Rectangle b = browser_rect(r, n);
     const bool click = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
     if ((click || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) && !CheckCollisionPointRec(r->mouse, b)) {
         r->browser_open = false;
         return;
     }
-    for (int i = 0; i < n; ++i) {
+    for (int i = r->browser_scroll; i < r->browser_scroll + browser_fit(n); ++i) {
         if (rows[i].result < 0) continue;
-        const Rectangle row = {b.x + 6, b.y + 56 + i * BROWSER_ROW_H, b.width - 12, BROWSER_ROW_H};
+        const Rectangle row = {b.x + 6, b.y + 56 + (i - r->browser_scroll) * BROWSER_ROW_H, b.width - 12, BROWSER_ROW_H};
         if (!CheckCollisionPointRec(r->mouse, row)) continue;
         if (r->mouse.x != r->last_mouse.x || r->mouse.y != r->last_mouse.y) r->browser_sel = rows[i].result;
         if (click) {
@@ -1733,8 +1759,15 @@ void rack_ui_draw_popups(RackUi* r) {
         DrawText(TextFormat("%s%s", r->query, fmod(GetTime(), 1.0) < 0.5 ? "|" : ""), (int)field.x + 8, (int)field.y + 7,
                  10, UI_TEXT);
         if (n == 0) DrawText("no module matches", (int)b.x + 14, (int)b.y + 62, 10, UI_TEXT_DIM);
-        for (int i = 0; i < n; ++i) {
-            const Rectangle row = {b.x + 6, b.y + 56 + i * BROWSER_ROW_H, b.width - 12, BROWSER_ROW_H};
+        const int fit = browser_fit(n);
+        int first = r->browser_scroll; // the window may have been resized
+        if (first > n - fit) first = n - fit;
+        if (first < n && fit < n) { // scroll bar
+            const float h = fit * BROWSER_ROW_H;
+            DrawRectangleRec((Rectangle){b.x + b.width - 5, b.y + 56 + h * first / n, 3, h * fit / n}, UI_FERN);
+        }
+        for (int i = first; i < first + fit; ++i) {
+            const Rectangle row = {b.x + 6, b.y + 56 + (i - first) * BROWSER_ROW_H, b.width - 12, BROWSER_ROW_H};
             if (rows[i].result < 0) {
                 DrawText(rk_category_name(rows[i].cat), (int)row.x + 4, (int)row.y + 8, 10, UI_TEXT_DIM);
                 continue;

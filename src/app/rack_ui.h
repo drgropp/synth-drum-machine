@@ -132,6 +132,7 @@ typedef struct {
     RkVec browser_world; // where the module goes
     char query[32];
     int browser_sel;
+    int browser_scroll; // first visible list row
     const FwModuleType* results[RACK_BROWSER_MAX];
     int n_results;
 

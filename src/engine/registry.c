@@ -28,6 +28,7 @@
 #include "engine/alloc.h"
 #include "dsp/ladder.h"
 #include "dsp/chorus.h"
+#include "dsp/crush.h"
 #include "dsp/delay.h"
 #include "dsp/drive.h"
 #include "dsp/poly_utils.h"
@@ -63,6 +64,7 @@ static void i_delay(FwModule* m, const char* l, float sr, uint32_t s) { fw_delay
 static void i_chorus(FwModule* m, const char* l, float sr, uint32_t s) { fw_chorus_init((FwChorus*)m, l, sr, s); }
 static void i_reverb(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_reverb_init((FwReverb*)m, l, sr); }
 static void i_drive(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_drive_init((FwDrive*)m, l, sr); }
+static void i_crush(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_crush_init((FwCrush*)m, l, sr); }
 static void i_gamepad(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_gamepad_init((FwGamepad*)m, l, sr); }
 static void i_lfo(FwModule* m, const char* l, float sr, uint32_t s) { fw_lfo_init((FwLfo*)m, l, sr, s); }
 static void i_cdiv(FwModule* m, const char* l, float sr, uint32_t s) { (void)s; fw_clock_div_init((FwClockDiv*)m, l, sr); }
@@ -151,6 +153,8 @@ static const FwModuleType k_types[] = {
      "Algorithmic stereo reverb: plate or hall, size, decay, damping, pre-delay", &fw_panel_reverb, FW_FAM_AUTO, NULL},
     {"DRIVE", &fw_drive_class, sizeof(FwDrive), i_drive, 0, FW_CAT_FX, 0x7FA7C9, "DRIVE",
      "Stereo saturation / distortion: soft, hard, fold, tube; tone", &fw_panel_drive, FW_FAM_AUTO, NULL},
+    {"CRUSH", &fw_crush_class, sizeof(FwCrush), i_crush, 0, FW_CAT_FX, 0x7FA7C9, "CRUSH",
+     "Stereo bitcrusher: bit depth, sample rate, mix", &fw_panel_crush, FW_FAM_AUTO, NULL},
     {"MERGE", &fw_merge_class, sizeof(FwMerge), i_merge, 0, FW_CAT_POLY, 0xA48FD6, "MERGE",
      "Up to 16 mono cables -> one poly cable", &fw_panel_merge, FW_FAM_AUTO, NULL},
     {"SPLIT", &fw_split_class, sizeof(FwSplit), i_split, 0, FW_CAT_POLY, 0xA48FD6, "SPLIT",

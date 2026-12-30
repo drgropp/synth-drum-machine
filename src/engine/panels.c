@@ -18,6 +18,7 @@
 #include "dsp/poly_utils.h"
 #include "dsp/reverb.h"
 #include "dsp/chorus.h"
+#include "dsp/crush.h"
 #include "dsp/delay.h"
 #include "dsp/ladder.h"
 #include "dsp/mixer.h"
@@ -179,6 +180,14 @@ static const FwPanelWidget fw_panel_vcf_w[] = {
     OUT(28, 340, 0),   OUT(75, 340, 1),   OUT(122, 340, 2), // lp, bp, hp
 };
 LAYOUT(fw_panel_vcf, 10, NULL);
+
+static const FwPanelWidget fw_panel_crush_w[] = {
+    KNOB(45, 72, FW_CRUSH_P_BITS),
+    SKNOB(27, 140, FW_CRUSH_P_RATE), SKNOB(63, 140, FW_CRUSH_P_MIX),
+    IN(27, 284, FW_CRUSH_IN_L),      IN(63, 284, FW_CRUSH_IN_R),
+    OUT(27, 352, FW_CRUSH_OUT_L),    OUT(63, 352, FW_CRUSH_OUT_R),
+};
+LAYOUT(fw_panel_crush, 6, NULL);
 
 static const FwPanelWidget fw_panel_vca_w[] = {
     KNOB(45, 72, 0),                       // GAIN
